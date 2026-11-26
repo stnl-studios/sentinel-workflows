@@ -21,9 +21,10 @@ import {executeCase,usageMayBeUnreported}from'../campaign.mjs';import {sha256,va
 const base=fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..'));
 // Entire provider/lifecycle in these tests is SIMULATED, never live qualification.
 function setup(options={}){
- const d=ownTestRoot(fs.mkdtempSync(path.join(base,'temp/campaign-fake-'))),w=d+'/workspace',e=d+'/evidence';fs.mkdirSync(w+'/src',{recursive:true});fs.mkdirSync(e);fs.writeFileSync(w+'/src/a.mjs','export const a=1');fs.writeFileSync(w+'/package.json','{}');const profile=JSON.parse(fs.readFileSync(path.join(base,'bench/profiles/default.json')));profile.contextPolicy='stage';let threadCounter=0,currentSlice='slice-01';let op='PLAN',calls=[],turns=0,captures=[],attempts=0,approvals=0;
- const authority=()=>({specPath:w+'/specs/rename',lifecycle:{exitCode:0,output:op==='CLOSED'?{lifecycle_status:'closed',execution_state:'NOT_APPLICABLE',normal_handoff:null}:{lifecycle_status:'ready',execution_state:op==='PLAN'?'EMPTY':'ACTIVE',legal_execution_operations:['PLAN']}},current:{exitCode:0,output:{state:op==='PLAN'?'NO_EXECUTION':op==='CLOSE'?'COMPLETE':op==='CLOSED'?'SPEC_CLOSED':'ACTIVE',normalHandoff:['PLAN','CLOSE','CLOSED'].includes(op)?null:{operation:op,slice:currentSlice}}}});
- const srv={active:null,async start(){calls.push('start')},async stop(){calls.push('stop')},async modelList(){return{data:Object.values(profile.roles).map(r=>({model:r.model}))}},async startThread(o){calls.push('startThread');return{thread:{id:o.sandbox==='read-only'?'review-'+(approvals+1):'root-'+(++threadCounter)},model:o.model,reasoningEffort:o.config.model_reasoning_effort,cwd:w,approvalPolicy:'never',sandbox:{type:o.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false,excludeSlashTmp:true,writableRoots:[]}}},async resumeThread(o){calls.push('resumeThread');return{thread:{id:o.threadId},model:o.model,reasoningEffort:o.config.model_reasoning_effort,cwd:w,approvalPolicy:'never',sandbox:{type:'workspaceWrite',networkAccess:false,excludeSlashTmp:true,writableRoots:[]}}},async runTurn(o){let name;if(o.threadId.startsWith('review')){name='APPROVE';approvals++;}else if(op==='PLAN')name=o.input[0].text.includes('REVIEW_PLAN')?'REVIEW':'AUTHOR';else name=op;calls.push(name);const id='turn-'+(++turns);o.onAccepted({threadId:o.threadId,turnId:id});if(name==='AUTHOR'&&options.busyAfterAuthor)srv.active={turnId:id};if(name==='AUTHOR'&&options.incompleteAuthor)return{status:'interrupted',threadId:o.threadId,turnId:id};if(name==='REVIEW')op='EXECUTE_SLICE';else if(op==='EXECUTE_SLICE')op='VALIDATE_SLICE';else if(op==='VALIDATE_SLICE'){if(options.twoSlices&&currentSlice==='slice-01'){currentSlice='slice-02';op='EXECUTE_SLICE';}else op='CLOSE';}else if(op==='CLOSE')op='CLOSED';return{status:'completed',threadId:o.threadId,turnId:id}},async readThread(id){const reject=options.rejectFirst&&approvals===1;return{thread:{id,turns:[{id:'turn-'+(options.staleApproval&&approvals>1?turns-1:turns),status:'completed',items:[{type:'agentMessage',text:JSON.stringify({decision:reject?'REJECT':'APPROVE',reasons:['simulation'],missingCriteria:reject?['missing criterion']:[]})}]}]}}}};
+ const temp=path.resolve(base,'../../benchmark-temp');fs.mkdirSync(temp,{recursive:true});
+ const d=ownTestRoot(fs.mkdtempSync(path.join(temp,'campaign-fake-'))),w=d+'/workspace',e=d+'/evidence';fs.mkdirSync(w+'/src',{recursive:true});fs.mkdirSync(e);fs.writeFileSync(w+'/src/a.mjs','export const a=1');fs.writeFileSync(w+'/package.json','{}');const profile=JSON.parse(fs.readFileSync(path.join(base,'bench/profiles/default.json')));profile.contextPolicy='stage';let threadCounter=0,currentSlice='slice-01';let op='PLAN',calls=[],turns=0,captures=[],attempts=0,approvals=0;
+ const authority=()=>op==='INIT'?{specPath:w+'/specs/rename',lifecycle:null,current:null}:({specPath:w+'/specs/rename',lifecycle:{exitCode:0,output:op==='READINESS'?{lifecycle_status:'draft'}:op==='CLOSED'?{lifecycle_status:'closed',execution_state:'NOT_APPLICABLE',normal_handoff:null}:{lifecycle_status:'ready',execution_state:op==='PLAN'?'EMPTY':'ACTIVE',legal_execution_operations:['PLAN']}},current:{exitCode:0,output:{state:op==='PLAN'?'NO_EXECUTION':op==='CLOSE'?'COMPLETE':op==='CLOSED'?'SPEC_CLOSED':'ACTIVE',normalHandoff:['PLAN','CLOSE','CLOSED'].includes(op)?null:{operation:op,slice:currentSlice}}}});
+ const srv={active:null,async start(){calls.push('start')},async stop(){calls.push('stop')},async modelList(){return{data:Object.values(profile.roles).map(r=>({model:r.model}))}},async startThread(o){calls.push('startThread');return{thread:{id:o.sandbox==='read-only'?'review-'+(approvals+1):'root-'+(++threadCounter)},model:o.model,reasoningEffort:o.config.model_reasoning_effort,cwd:w,approvalPolicy:'never',sandbox:{type:o.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false,excludeSlashTmp:true,writableRoots:[]}}},async resumeThread(o){calls.push('resumeThread');return{thread:{id:o.threadId},model:o.model,reasoningEffort:o.config.model_reasoning_effort,cwd:w,approvalPolicy:'never',sandbox:{type:'workspaceWrite',networkAccess:false,excludeSlashTmp:true,writableRoots:[]}}},async runTurn(o){let name;if(o.threadId.startsWith('review')){name='APPROVE';approvals++;}else if(op==='PLAN')name=o.input[0].text.includes('REVIEW_PLAN')?'REVIEW':'AUTHOR';else name=op;calls.push(name);const id='turn-'+(++turns);o.onAccepted({threadId:o.threadId,turnId:id});if(name==='AUTHOR'&&options.busyAfterAuthor)srv.active={turnId:id};if(name==='AUTHOR'&&options.incompleteAuthor)return{status:'interrupted',threadId:o.threadId,turnId:id};if(name==='INIT'&&!options.stall?.(op))op='READINESS';else if(name==='READINESS'&&!options.stall?.(op))op='PLAN';else if(name==='REVIEW'&&!options.stall?.('REVIEW_PLAN'))op='EXECUTE_SLICE';else if((op==='EXECUTE_SLICE'||op==='VALIDATE_SLICE')&&options.stall?.(op)){}else if(op==='EXECUTE_SLICE')op='VALIDATE_SLICE';else if(op==='VALIDATE_SLICE'){if(options.twoSlices&&currentSlice==='slice-01'){currentSlice='slice-02';op='EXECUTE_SLICE';}else op='CLOSE';}else if(op==='CLOSE'&&!options.stall?.(op))op='CLOSED';return{status:'completed',threadId:o.threadId,turnId:id}},async readThread(id){const reject=options.rejectFirst&&approvals===1;return{thread:{id,turns:[{id:'turn-'+(options.staleApproval&&approvals>1?turns-1:turns),status:'completed',items:[{type:'agentMessage',text:JSON.stringify({decision:reject?'REJECT':'APPROVE',reasons:['simulation'],missingCriteria:reject?['missing criterion']:[]})}]}]}}}};
  // SIMULATED source contract fixture: real bytes/path/hash, never a real model invocation.
  const runnerPath=path.join(d,'source/agents/codex/.codex/agents/stnl_validation_runner.toml');
  fs.mkdirSync(path.dirname(runnerPath),{recursive:true});
@@ -104,4 +105,137 @@ test('SIMULATED fresh case still stops and propagates uncertain exit after a buf
  f.srv.stop=async()=>{stopped++;throw uncertainty;};
  await assert.rejects(f.run(),error=>error===uncertainty);
  assert.equal(stopped,1);assert.ok(fs.existsSync(event+'.preserved'));
+});
+
+test('SIMULATED settled unchanged checkpoint gets one real corrective turn, in any normal operation',async()=>{
+ for(const operation of ['INIT','READINESS','REVIEW_PLAN','EXECUTE_SLICE','VALIDATE_SLICE','CLOSE']){
+  let stalled=0;const f=setup({stall:op=>op===operation&&stalled++===0});
+  f.setOp('INIT');f.m.profile.limits.maxNoProgress=1;
+  const oraclePaths=new Set();
+  f.services.verifyCase=async ({evidenceDir})=>{assert.ok(!oraclePaths.has(evidenceDir));oraclePaths.add(evidenceDir);return{status:'PASS'};};
+  const result=await f.run();assert.equal(result.status,'PASS',result.error);
+  const attempts=requests(f).filter(r=>r.stage===operation);
+  assert.equal(attempts.length,2);assert.equal(attempts[0].threadId,attempts[1].threadId);
+  assert.match(attempts[1].prompt,/Retomada do mesmo checkpoint/);
+  assert.deepEqual(result.automaticRecovery.map(r=>r.event),['planned','dispatched','settled']);
+  assert.ok(result.automaticRecovery[1].turnId);
+  assert.equal(result.automaticRecovery[2].outcome,'CHECKPOINT_CHANGED');
+ }
+});
+test('SIMULATED failed correction does not loop or dispatch a replacement owner',async()=>{
+ const f=setup({stall:op=>op==='EXECUTE_SLICE'});const result=await f.run();
+ assert.equal(result.error,'NO_PROGRESS');
+ assert.equal(f.calls.filter(c=>c==='EXECUTE_SLICE').length,2);
+ assert.deepEqual(result.automaticRecovery.map(r=>r.event),['planned','dispatched','settled']);
+ assert.equal(result.automaticRecovery.at(-1).outcome,'NO_PROGRESS');
+});
+test('SIMULATED read-only wait permits progress only when authority confirms, never counts as dispatch',async()=>{
+ for(const publish of [true,false]){
+  const f=setup();let blocked=true,waits=0;
+  f.services.inspectAuthority=()=>{const a=f.authority();if(blocked)a.current={exitCode:1,output:{code:'OWNER_UNCERTAIN'}};return a;};
+  f.services.wait=async ms=>{assert.equal(ms,1000);waits++;if(publish)blocked=false;};
+  const result=await f.run();assert.equal(waits,1);
+  assert.equal(result.status,publish?'PASS':'BLOCKED');
+  if(!publish){assert.equal(result.errorCode,'OWNER_UNCERTAIN');assert.equal(result.failure.domain,'sentinel-boundary');assert.equal(result.turns,0);}
+  assert.deepEqual(result.automaticRecovery.map(r=>r.event),['planned','observed']);
+ }
+});
+test('SIMULATED permanent guard does not dispatch or report a false retry',async()=>{
+ const f=setup();f.services.inspectAuthority=()=>({...f.authority(),current:{exitCode:1,output:{code:'EVIDENCE_STALE'}}});
+ f.services.wait=async()=>assert.fail('independent wait not applicable to stale proof');
+ const result=await f.run();assert.equal(result.status,'BLOCKED');assert.equal(result.turns,0);
+ assert.equal(result.errorCode,'EVIDENCE_STALE');assert.deepEqual(result.automaticRecovery,[]);
+});
+test('SIMULATED active receipt resumes exact previous coordinator or refuses unsafe next action',async()=>{
+ for(const nextAction of ['await-same-agent','reserve-dispatch','publish','bind-same-agent-or-block']){
+  const f=setup();let ownerOpen=false,resumes=0;const run=f.srv.runTurn.bind(f.srv);
+  const spec=f.authority().specPath,scope={spec,operation:'EXECUTE_SLICE',slice:'slice-01',activationId:'fixture-activation',deliveryId:'fixture-delivery',
+    handleFile:path.join(f.m.tmpDir,'original-handle.json')};
+  f.services.inspectAuthority=()=>{const authority=f.authority();if(ownerOpen)authority.current={exitCode:1,output:{code:'OWNER_UNCERTAIN'}};return authority;};
+  f.services.nativeReceiptScope=(_m,a)=>a.current?.output?.normalHandoff?.operation==='EXECUTE_SLICE'?scope:null;
+  f.services.readNativeReceipt=s=>{assert.equal(s,scope);return {rawSha256:'fixture-receipt',handleFile:scope.handleFile};};
+  f.services.readNativeOwner=(_m,s)=>{assert.equal(s,scope);return{exitCode:0,output:{nextAction,phase:nextAction==='await-same-agent'?'running':'working',agentId:'same-agent'}};};
+  f.services.wait=async()=>{};
+  f.srv.runTurn=async o=>{
+   if(o.input[0].text.startsWith('Retome apenas a tentativa')){
+    resumes++;
+    assert.match(o.input[0].text,/original-handle\.json/);
+    assert.match(o.input[0].text,/Não use begin/);
+    ownerOpen=false;
+    return run(o);
+   }
+   if(f.authority().current.output.normalHandoff?.operation==='EXECUTE_SLICE'){
+    const r=await run(o);f.setOp('EXECUTE_SLICE');ownerOpen=true;return r;
+   }
+   return run(o);
+  };
+  const r=await f.run();
+  if(nextAction==='bind-same-agent-or-block'){
+   assert.equal(r.status,'BLOCKED');assert.equal(resumes,0);
+   assert.ok(r.automaticRecovery.some(e=>e.event==='refused'&&e.code==='NATIVE_NEXT_ACTION_UNSAFE'));
+  }else{
+   assert.equal(r.status,'PASS',r.error);assert.equal(resumes,1);
+   const req=requests(f).filter(row=>row.stage==='EXECUTE_SLICE');
+   assert.equal(req.length,2);assert.equal(req[0].threadId,req[1].threadId);
+   assert.equal(req[1].recovery.action,nextAction==='await-same-agent'?'WAIT_NATIVE_RESULT':'RESUME_NATIVE_OWNER');
+   assert.ok(r.automaticRecovery.some(e=>e.event===(nextAction==='await-same-agent'?'wait-settled':'settled')&&e.outcome==='AUTHORITY_READABLE'));
+   assert.equal(r.automaticRecovery.filter(e=>e.event==='dispatched').length,nextAction==='await-same-agent'?0:1);
+  }
+ }
+});
+test('SIMULATED failed exact turn retries only if transport settled and no effect changed',async()=>{
+ for(const mode of ['known-clean','dirty','foreign-ack']){
+  const f=setup();let failed=false;const run=f.srv.runTurn.bind(f.srv);
+  f.srv.runTurn=async o=>{
+   if(!failed&&f.authority().current.output.normalHandoff?.operation==='EXECUTE_SLICE'){
+    failed=true;const id='failed-exact';
+    o.onAccepted({threadId:o.threadId,turnId:id});
+    if(mode==='dirty')fs.appendFileSync(path.join(f.m.workspace,'src/a.mjs'),'\n// effect');
+    return {threadId:o.threadId,turnId:mode==='foreign-ack'?'foreign':id,status:'failed',turn:{id,status:'failed'}};
+   }
+   return run(o);
+  };
+  const result=await f.run();
+  if(mode==='known-clean'){
+   assert.equal(result.status,'PASS',result.error);
+   assert.ok(result.automaticRecovery.some(r=>r.action==='CHECK_FAILED_TURN'&&r.event==='observed'));
+   assert.ok(result.automaticRecovery.some(r=>r.action==='RETRY_CHECKPOINT'&&r.event==='dispatched'));
+  }else{
+   assert.equal(result.status,'BLOCKED');assert.ok(result.pending);
+   assert.deepEqual(result.automaticRecovery,[]);
+  }
+ }
+});
+test('SIMULATED two empty waits still leave the full corrective retry on the same receipt',async()=>{
+ const f=setup();let ownerOpen=false,waits=0,fixes=0;const run=f.srv.runTurn.bind(f.srv);
+ const scope={spec:f.authority().specPath,operation:'EXECUTE_SLICE',slice:'slice-01',activationId:'fixture-activation',
+  deliveryId:'fixture-delivery',handleFile:path.join(f.m.tmpDir,'existing-handle.json')};
+ f.m.profile.limits.maxNoProgress=1;
+ f.services.inspectAuthority=()=>{const a=f.authority();if(ownerOpen)a.current={exitCode:1,output:{code:'OWNER_UNCERTAIN'}};return a;};
+ f.services.nativeReceiptScope=(_m,a)=>a.current?.output?.normalHandoff?.operation==='EXECUTE_SLICE'?scope:null;
+ f.services.readNativeReceipt=()=>({rawSha256:'same-receipt',handleFile:scope.handleFile});
+ f.services.readNativeOwner=()=>({exitCode:0,output:{nextAction:waits<2?'await-same-agent':'reserve-dispatch',phase:waits<2?'running':'captured',agentId:'same-agent'}});
+ f.services.wait=async()=>{};
+ f.srv.runTurn=async o=>{
+  if(o.input[0].text.startsWith('Retome apenas a tentativa')){
+   if(waits<2){
+    const turnId='wait-'+(++waits);o.onAccepted({threadId:o.threadId,turnId});
+    return{status:'completed',threadId:o.threadId,turnId};
+   }
+   fixes++;ownerOpen=false;return run(o);
+  }
+  if(f.authority().current.output.normalHandoff?.operation==='EXECUTE_SLICE'){
+   const completed=await run(o);f.setOp('EXECUTE_SLICE');ownerOpen=true;return completed;
+  }
+  return run(o);
+ };
+ const result=await f.run();assert.equal(result.status,'PASS',result.error);
+ assert.equal(waits,2);assert.equal(fixes,1);
+ const deadlines=result.automaticRecovery.filter(e=>e.event==='wait-dispatched').map(e=>e.waitUntil);
+ assert.equal(deadlines.length,2);assert.equal(deadlines[0],deadlines[1]);assert.ok(deadlines[0]<=f.checkpoint().deadline);
+ const dispatched=result.automaticRecovery.filter(e=>e.event==='wait-dispatched'||e.event==='dispatched');
+ assert.deepEqual(dispatched.map(r=>r.action),['WAIT_NATIVE_RESULT','WAIT_NATIVE_RESULT','RESUME_NATIVE_OWNER']);
+ assert.equal(dispatched.filter(r=>r.event==='dispatched').length,1);
+ assert.equal(new Set(dispatched.map(r=>r.threadId)).size,1);
+ assert.equal(new Set(dispatched.map(r=>r.rawSha256)).size,1);
 });

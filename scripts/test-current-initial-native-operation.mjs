@@ -1,3 +1,5 @@
+import {readApplyFindings} from '../benchmarks/sentinel/bench/apply-findings-read.mjs';
+import {beginWithReceipt,readNativeReceipt} from '../benchmarks/sentinel/bench/native-operation-receipt.mjs';
 import {preparationDraftPaths} from '../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs';
 import {installCurrentInitial,publishPreparationCandidate,approveSyntheticPreparation} from './fixtures/synthetic-preparation-approval.mjs';
 import test from 'node:test';
@@ -5,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {execFile} from 'node:child_process';
+import {execFile,execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
 import {initialArtifacts,REQUIREMENTS} from './fixtures/current-initial-preparation.mjs';
@@ -32,8 +34,8 @@ const run=promisify(execFile);
 const repo=path.resolve('.');
 const operationCli=path.join(repo,'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
 const digest=bytes=>`sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false}={}) {
-  const root=await fs.mkdtemp(path.join(repo,'tmp/stnl Initial test '));
+async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,scratchRoot=path.join(repo,'tmp')}={}) {
+  const root=await fs.mkdtemp(path.join(scratchRoot,'stnl Initial test '));
   await run('git',['-C',root,'init','-q']);
   await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
   const specDirectory=sharedAncestor?'docs/spec':'specs/pay';
@@ -83,6 +85,15 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       return '- Recipe: '+JSON.stringify(recipe);
     }).join('\n');
     if((inputTest||blockedInput) && /^(plans|tasks)\/slice-/u.test(name))content=content.replace('## Existing Inputs\n\n- none\n\n','## Existing Inputs\n\n'+[...(inputTest?['- `../../../../src/pay.test.mjs`']:[]),...(blockedInput?['- `../../../../docs/qa.html`']:[])].join('\n')+'\n\n');
+    if(downstreamTestInput && ['plans/slice-02.md','tasks/slice-02.md'].includes(name)) {
+      content=content.replace('## Existing Inputs\n\n- none\n\n',
+        '## Existing Inputs\n\n- `../../../../src/pay.test.mjs`\n\n').split('\n').map(line=>{
+        if(!line.startsWith('- Recipe: '))return line;
+        const recipe=JSON.parse(line.slice('- Recipe: '.length));
+        recipe.checks[0].args[1].file.kind='input';
+        return '- Recipe: '+JSON.stringify(recipe);
+      }).join('\n');
+    }
     if(otherInput && ['plans/slice-02.md','tasks/slice-02.md'].includes(name)) content=content
       .replace('## Existing Inputs\n\n- none\n\n','## Existing Inputs\n\n- `../../../../src/other.txt`\n\n');
     return [name,Buffer.from(content)];
@@ -115,6 +126,58 @@ async function reserved(f,responseVariant) {
   const dispatch=await reserveDispatch(started.handle,responseVariant?{responseVariant}:undefined);
   return {started,dispatch};
 }
+
+for(const editBeforeReserve of [true,false])
+test(`Initial shared review input is frozen at reservation (${editBeforeReserve?'edit before reserve':'edit after reserve'})`,async t=>{
+  const scratch=path.join(repo,'benchmark-temp');
+  await fs.mkdir(scratch,{recursive:true});
+  const f=await fixture({downstreamTestInput:true,scratchRoot:scratch});
+  t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  const pristine=await inspectCurrentExecution(f.specPath);
+  const scope={workspace:f.root,root:f.root,runtime:operationCli,spec:f.specPath,activationId:pristine.activationId,
+    operation:pristine.normalHandoff.operation,slice:pristine.normalHandoff.slice,deliveryId:pristine.normalHandoff.deliveryId,
+    raw:path.join(f.root,'begin.raw'),handleFile:path.join(f.root,'begin.handle.json')};
+  const receipt=beginWithReceipt(scope);
+  assert.deepEqual(readNativeReceipt(scope),receipt);
+  assert.throws(()=>beginWithReceipt(scope),/NATIVE_RECEIPT_EXISTS/);
+  const started={handle:JSON.parse(await fs.readFile(receipt.handleFile,'utf8'))};
+  assert.equal((await resume(started.handle)).nextAction,'reserve-dispatch');
+  const edit=async()=>{
+    await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n');
+    await fs.appendFile(path.join(f.root,'src/pay.test.mjs'),'// selected output and next delivery input\n');
+  };
+  if(editBeforeReserve)await edit();
+  const dispatch=await reserveDispatch(started.handle,{responseVariant:'stnl-current-native-judgment-v1'});
+  if(!editBeforeReserve)await edit();
+  const agentId='mechanical-initial-shared-input';
+  await bindNative(started.handle,agentId);
+  if(!editBeforeReserve){
+    await assert.rejects(verifyNative(dispatch.originFile),error=>error.code==='EVIDENCE_STALE'
+      && /another Initial delivery changed outside selected output: src\/pay\.test\.mjs/u.test(error.message));
+    await assert.rejects(fs.lstat(path.join(path.dirname(dispatch.originFile),'round-1.receipt.json')),
+      error=>error.code==='ENOENT');
+    return;
+  }
+  const measured=await verifyNative(dispatch.originFile);
+  const {head,...result}=initialPayload(1);
+  const response=path.join(f.root,'tool-result.json');
+  const finalResponse=JSON.stringify({format:'stnl-current-native-judgment-v1',result:{...result,commands:measured.commands}});
+  await fs.writeFile(response,JSON.stringify({agentId,status:'completed',finalResponse}));
+  await captureNative(started.handle,response);
+  assert.equal((await publish(started.handle)).publication,'confirmed');
+  const after=await inspectCurrentExecution(f.specPath);
+  assert.equal(after.deliveries[0].auxiliaryStatus,'TESTS_PASS');
+  assert.equal(after.normalHandoff.operation,'VALIDATE_SLICE');
+  const prior=await bConclude(f,'VALIDATE_SLICE');
+  assert.equal(prior.image.inspection.deliveries[0].formalStatus,'PASS');
+  assert.equal(prior.image.inspection.normalHandoff.slice,'slice-02');
+  await bConclude(f,'EXECUTE_SLICE',{slice:'slice-02',editBeforeReserve:true,
+    edit:()=>fs.writeFile(path.join(f.root,'src/second.mjs'),'export const second=true;\n')});
+  const completed=await bConclude(f,'VALIDATE_SLICE',{slice:'slice-02',terminal:true});
+  assert.equal(completed.image.inspection.state,'COMPLETE');
+  assert.deepEqual(completed.image.inspection.deliveries.map(delivery=>delivery.formalStatus),['PASS','PASS']);
+});
 
 test('EC-1 EXECUTE generic inspection does not prove a different owner or replace native observation',async t=>{
   const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
@@ -286,6 +349,59 @@ async function sealedBlockingFormal(f) {
   assert.equal(inspection.normalHandoff.operation,'APPLY_FINDINGS');
   return inspection;
 }
+
+test('bench APPLY reads official findings, resumes one owner and publishes a scoped correction',async t=>{
+  const scratch=path.join(repo,'benchmark-temp');
+  await fs.mkdir(scratch,{recursive:true});
+  const f=await fixture({kind:'lifecycle',entry:'directory',scratchRoot:scratch});
+  t.after(async()=>{
+    const bytesBefore=await run('/usr/bin/du',['-sk',f.root]);
+    await fs.rm(f.root,{recursive:true,force:true});
+    await assert.rejects(fs.lstat(f.root),{code:'ENOENT'});
+    t.diagnostic(`Released ${bytesBefore.stdout.trim().split(/\s+/u)[0]} KiB of isolated fixture; 0 KiB remains`);
+  });
+  const predecessor=await sealedBlockingFormal(f);
+  const authority={specPath:f.specPath,current:{exitCode:0,output:predecessor}};
+  const inspectEvidence=(spec,id)=>JSON.parse(execFileSync(process.execPath,
+    [operationCli,'inspect-evidence','--spec-path',spec,'--delivery-id',id],{cwd:f.root,encoding:'utf8'}));
+  const findings=readApplyFindings({workspace:f.root,authority,inspectEvidence});
+  assert.equal(findings.activationId,predecessor.activationId);
+  assert.equal(findings.evidenceSha256,predecessor.deliveries[0].evidenceSha256);
+  assert.deepEqual(findings.findings.map(({id,relatedAuthority,expectedCorrection})=>({id,relatedAuthority,expectedCorrection})),[
+    {id:'finding-01',relatedAuthority:'AC-001',expectedCorrection:'Restore the pay result to paid.'}
+  ]);
+  const scope={workspace:f.root,root:f.root,runtime:operationCli,spec:f.specPath,activationId:findings.activationId,
+    operation:'APPLY_FINDINGS',slice:findings.slice,deliveryId:findings.deliveryId,
+    raw:path.join(f.root,'apply-begin.raw'),handleFile:path.join(f.root,'apply-begin.handle.json')};
+  const receipt=beginWithReceipt(scope);
+  assert.throws(()=>beginWithReceipt(scope,()=>assert.fail('Must not spawn begin twice')),/NATIVE_RECEIPT_EXISTS/);
+  assert.deepEqual(readNativeReceipt(scope),receipt);
+  const handle=JSON.parse(await fs.readFile(receipt.handleFile,'utf8'));
+  const resumed=await resume(handle);
+  assert.equal(resumed.nextAction,'reserve-dispatch');
+  assert.equal(resumed.phase,'working');
+  const {owner}=JSON.parse(await fs.readFile(scope.raw,'utf8'));
+  assert.equal(owner.deliveryId,findings.deliveryId);
+  assert.equal(owner.operation,'APPLY_FINDINGS');
+  await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n');
+  const dispatch=await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'});
+  const agentId='verified-findings-apply';
+  await bindNative(handle,agentId);
+  const observed=await verifyNative(dispatch.originFile);
+  const {head,...correction}=applyPayload(1,'TESTS_PASS',0);
+  correction.commands=observed.commands;
+  correction.findingsVerified=findings.findings[0].id;
+  correction.unsupportedActiveFindings='none';
+  const envelope=path.join(f.root,'verified-findings-apply.json');
+  await fs.writeFile(envelope,JSON.stringify({agentId,status:'completed',
+    finalResponse:JSON.stringify({format:'stnl-current-native-judgment-v1',result:correction})})+'\n');
+  await captureNative(handle,envelope);
+  await publish(handle);
+  const next=await inspectCurrentExecution(f.specPath);
+  assert.equal(next.state,'FINDINGS_CORRECTED');
+  assert.equal(next.normalHandoff.operation,'VALIDATE_SLICE');
+  assert.equal(next.deliveries[0].counters.findingsChecks,1);
+});
 
 test('Initial first APPLY semantic refusal publishes from the same captured bytes after partial failure',async t=>{
   const f=await fixture();
@@ -1875,13 +1991,14 @@ test('lifecycle-family common barrier excludes controller with no orphan operati
 
 
 // These carriers are synthetic mechanical tool results, never native qualification.
-async function bConclude(f,kind,{edit=null,status='PASS',terminal=false,cliResume=false,resolved=false,successor=false,invalid=false,slice='slice-01',captureOnly=false,newFindings=[],retryBlocked=false}={}) {
+async function bConclude(f,kind,{edit=null,status='PASS',terminal=false,cliResume=false,resolved=false,successor=false,invalid=false,slice='slice-01',captureOnly=false,newFindings=[],retryBlocked=false,editBeforeReserve=false}={}) {
   const image=await inspectCurrentExecution(f.specPath);
   const start={specPath:f.specPath,slice,expectedActivationId:image.activationId,operation:kind,retryBlocked};
   const started=successor?await normalizeSuccessor(start):await begin(start);
+  if(edit&&editBeforeReserve)await edit();
   const dispatch=await reserveDispatch(started.handle,{responseVariant:'stnl-current-native-judgment-v1',terminal});
   const requestBefore=await fs.readFile(dispatch.requestFile);
-  if(edit)await edit();
+  if(edit&&!editBeforeReserve)await edit();
   const agentId='mechanical-initial-operation-'+started.handle.operationId;
   await bindNative(started.handle,agentId);
   const measured=await verifyNative(dispatch.originFile);

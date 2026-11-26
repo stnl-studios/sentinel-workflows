@@ -1,16 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { AppServer } from './app-server.mjs';
-import { confined, digest, treeHashes } from './core.mjs';
 import { inspectAuthority } from './workflow.mjs';
 import { decideRecovery } from './recovery.mjs';
+import { semanticFingerprint as recoveryFingerprint } from './checkpoint-fingerprint.mjs';
+export { recoveryFingerprint };
 
-// Same semantic inputs as the campaign. No import of its orchestration module.
-export function recoveryFingerprint(workspace, authority) {
-  const l = authority.lifecycle?.output, c = authority.current?.output;
-  const semantics = { lifecycle: l?.lifecycle_status ?? null, execution: l?.execution_state ?? null, lifecycleExit: authority.lifecycle?.exitCode ?? null, currentExit: authority.current?.exitCode ?? null, state: c?.state ?? null, handoff: c?.normalHandoff ?? null };
-  return digest({ semantics, src: treeHashes(confined(workspace, 'src')), package: fs.readFileSync(confined(workspace, 'package.json'), 'utf8') });
-}
 const blocked = reason => ({ outcome: 'BLOCKED', reason, nextStage: null, dispatchAllowed: false, replayAllowed: false });
 /** Read-only inspection of an existing dispatch. Never start/resume a thread or
  * submit a turn; never write receipts/checkpoints or clear a pending marker.

@@ -115,3 +115,11 @@ For parallel qualification, the campaign descriptor includes `turnProofs`, keyed
 `{request: {ref, sha256}, result: {ref, sha256}}` pointing to its original cell's
 `turn-N-request.json` and `turn-N-result.json`. The verifier checks both file bytes,
 request and completion IDs, and exact observed timestamps before counting overlap.
+
+### Recuperação durante a execução
+
+A bancada usa o estado oficial e o checkpoint observado, não o nome do caso, para decidir como continuar. Ausência de resultado enquanto o mesmo revisor está pendente é espera; leituras e esperas ficam separadas de uma tentativa corretiva. Com um turno confirmado e o mesmo checkpoint ainda autorizado, cabe uma retomada limitada do menor passo. O prazo, a fila e os limites de turno originais continuam valendo.
+
+Para uma operação já aberta, a bancada preserva o recibo de `begin` e usa `resume` oficial para conferir o mesmo handle. Ela não abre outro owner nem repete publicação ou verificação já concluída para compensar um recibo ausente. Se a identidade, a autorização da ação ou os efeitos pendentes não puderem ser comprovados, conserva o checkpoint e informa o motivo. O comando público de retomada de processo interrompido continua restrito; uma parada sem prova de quiescência não autoriza nova execução.
+
+Nos resultados, uma consulta, uma espera, um despacho e a conclusão observada são eventos diferentes. A conclusão de um turno não é aprovação: `PASS` ainda exige o fechamento oficial e aceitação independente. Os testes determinísticos cobrem retornos pendentes, provas recusadas, correção no mesmo checkpoint e recusas por estado incerto; não certificam a disponibilidade nem o comportamento do modelo ao vivo.
