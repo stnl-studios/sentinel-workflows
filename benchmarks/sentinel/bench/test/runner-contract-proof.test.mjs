@@ -16,6 +16,19 @@ test('framed copy proof rejects unsafe roots, altered output and unproved comman
 // diagnostic-direct-source-import-01. Only source path, content and IDs vary.
 function twoLine(t){const f=fixture(t),text=fs.readFileSync(f.file,'utf8'),body='cat '+f.file+'\nshasum -a 256 '+f.file;f.events=[row("/bin/zsh -lc '"+body+"'",text+sha256(text)+'  '+f.file+'\n')];return{...f,text,body};}
 test('observed literal two-line source read plus trailing digest matches exact bytes',t=>{for(const wrapped of [true,false]){const f=twoLine(t);if(!wrapped)f.events[0].payload.params.item.command=f.body;const r=collectRunnerContractProof(f);assert.equal(r.status,'MATCH');assert.equal(r.children[0].evidence[0].byteProof,'full-output-exact-with-trailing-source-digest');}});
+// Public command shape from the first Query formal verifier in diagnostic v12.
+test('transport-quoted source and digest proves the exact full independent read',t=>{
+ for(const mode of ['exact','second-path','truncated','extra-command','wrong-thread','unmatched-quote']){
+  const f=twoLine(t),event=f.events[0],item=event.payload.params.item;
+  item.command=`/bin/zsh -lc "cat '${f.file}'\nshasum -a 256 '${f.file}'"`;
+  if(mode==='second-path')item.command=item.command.replace("256 '"+f.file+"'","256 '"+f.file+".other'");
+  if(mode==='truncated')item.aggregatedOutput=item.aggregatedOutput.slice(1);
+  if(mode==='extra-command')item.command=item.command.replace('\nshasum','\necho inserted\nshasum');
+  if(mode==='wrong-thread')event.payload.params.threadId='parent';
+  if(mode==='unmatched-quote')item.command=item.command.replace("cat '","cat ");
+  assert.equal(collectRunnerContractProof(f).status,mode==='exact'?'MATCH':'INCOMPLETE',mode);
+ }
+});
 test('exact public cat and sha256sum frame proves the full read without loosening byte checks',t=>{
  for(const mode of ['exact','short','other-path','wrong-hash','extra-command']){
   const f=twoLine(t),item=f.events[0].payload.params.item;
