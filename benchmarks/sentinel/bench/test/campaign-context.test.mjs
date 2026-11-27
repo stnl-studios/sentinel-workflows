@@ -171,6 +171,8 @@ test('SIMULATED active receipt resumes exact previous coordinator or refuses uns
     return run(o);
    }
    if(f.authority().current.output.normalHandoff?.operation==='EXECUTE_SLICE'){
+    assert.ok(o.input[0].text.includes('--bind-wait-until '+o.deadline+'.'));
+    assert.match(o.input[0].text,/ativa sem stdout é pendente/);
     if(coverage){
      assert.match(o.input[0].text,/encerre este turno antes de editar/);
      assert.match(o.input[0].text,/sem renovar o prazo original do caso nem o limite nativo/);

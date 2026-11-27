@@ -1099,9 +1099,12 @@ async function opFromOrigin(originFile) {
     fail('OWNER_MISMATCH','native origin does not belong to reserved dispatch');
   return {op,origin,round};
 }
-async function boundAgent(op,originFile,round) {
-  const deadline=Date.now()+30000;
+async function boundAgent(op,originFile,round,bindWaitUntil=null) {
+  const start=Date.now(),deadline=bindWaitUntil===null?start+30000:Math.min(bindWaitUntil,start+12*60000);
+  const admit=()=>{if(Date.now()>=deadline)fail('OWNER_UNCERTAIN',bindWaitUntil===null
+    ?'native bind did not complete within 30 seconds':'native bind did not complete by the authorized wait deadline');};
   while(true) {
+    admit();
     const current=await load(op.handle);
     const agentFile=path.join(current.root,`round-${round}.agent.json`);
     if(current.record.runner?.agentId && await maybe(agentFile)) {
@@ -1109,10 +1112,11 @@ async function boundAgent(op,originFile,round) {
       if(agent.agentId!==current.record.runner.agentId || agent.originFile!==originFile
         || current.record.runner.status!=='running')
         fail('OWNER_MISMATCH','native agent binding differs');
+      admit();
       return current.record.runner.agentId;
     }
-    if(Date.now()>=deadline) fail('OWNER_UNCERTAIN','native bind did not complete within 30 seconds');
-    await new Promise(resolve=>setTimeout(resolve,100));
+    const now=Date.now(),interval=bindWaitUntil===null||now-start<2000?100:1000;
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,Math.min(interval,deadline-now))));
   }
 }
 function preflightCorrection(baseline,current,info) {
@@ -1335,14 +1339,15 @@ async function nativeCorrectionFeedback(op,image,round) {
   return {operation:op.owner.operation,diagnostic,previousResponse:bytes.toString('utf8'),previousResponseSha256:sha(bytes)};
 }
 
-export async function verifyNative(originFile) {
+export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
+  if(bindWaitUntil!==null&&(!Number.isSafeInteger(bindWaitUntil)||bindWaitUntil<1))fail('INVALID_ARGUMENTS','invalid absolute native bind wait deadline');
   // CLI and API callers may use cwd-relative paths; ownership still uses the
   // absolute lexical path, never realpath (symlink aliases remain rejected).
   if(typeof originFile==='string') originFile=path.resolve(originFile);
   const {op,origin,round}=await opFromOrigin(originFile);
   const continuation=op.record.preVerificationContinuation?.round===round?op.record.preVerificationContinuation:null;
   const generation=op.record.preVerificationContinuation?.id??null;
-  const agentId=await boundAgent(op,originFile,round);
+  const agentId=await boundAgent(op,originFile,round,bindWaitUntil);
   const image=await requireA1(op);
   if(op.owner.operation==='VALIDATE_SLICE'&&image.inspection.deliveries.find(item=>item.deliveryId===op.owner.deliveryId)?.formalStatus==='BLOCKED')
     blockedRevalidation(image,op.owner.slice,op.owner.operation,{activeOwner:op.owner});
@@ -1400,6 +1405,8 @@ export async function verifyNative(originFile) {
     captureChangedState:async()=>workState((await requireA1(op)).observedByDelivery.get(op.owner.deliveryId)),
     startGuard:action=>withExecutionPublicationLock(op.workspace,async()=>{
       const current=await load(op.handle);
+      if(bindWaitUntil!==null&&Date.now()>=bindWaitUntil)
+        fail('OWNER_UNCERTAIN','native verification cannot start after the authorized wait deadline');
       if(current.record.phase!=='working'||current.record.terminalTransition?.outcome==='aborted')
         fail('OWNER_UNCERTAIN','verification producer is closed or aborting');
       if((current.record.preVerificationContinuation?.id??null)!==generation)
@@ -2646,7 +2653,7 @@ function commandArguments(argv) {
     'install-documentary-resumption':[['--handle','--review-file'],[]],
     'recover-documentary-resumption':[['--handle','--allocation'],[]],inspect:[['--spec-path'],[]],begin:[['--spec-path','--slice','--expected-activation-id','--operation'],['--documentary-request-file','--retry-blocked']],
     'reserve-dispatch':[['--handle'],['--response-variant','--terminal']],
-    'bind-native':[['--handle','--agent-id'],[]],'verify-native':[['--origin-file'],[]],
+    'bind-native':[['--handle','--agent-id'],[]],'verify-native':[['--origin-file'],['--bind-wait-until']],
     'validate-native-response':[['--origin-file','--response-json'],[]],
     'capture-native':[['--handle','--tool-result-file'],['--review-triage-file']],abort:[['--handle'],['--tool-result-file']],
     publish:[['--handle'],['--historical-evidence-file']],cleanup:[['--handle'],[]],resume:[['--handle'],[]],
@@ -2690,7 +2697,11 @@ export async function main(argv=process.argv.slice(2)) {
     else if(command==='reserve-dispatch') result=await reserveDispatch(handle,
       {responseVariant:flag('--response-variant'),terminal:options['--terminal']??false});
     else if(command==='bind-native') result=await bindNative(handle,flag('--agent-id'));
-    else if(command==='verify-native') result=await verifyNative(flag('--origin-file'));
+    else if(command==='verify-native') {
+      const until=flag('--bind-wait-until');
+      if(until!==null&&!/^\d{13}$/u.test(until))fail('INVALID_ARGUMENTS','invalid absolute native bind wait deadline');
+      result=await verifyNative(flag('--origin-file'),{bindWaitUntil:until===null?null:Number(until)});
+    }
     else if(command==='validate-native-response') result=await validateNativeResponse(flag('--origin-file'),flag('--response-json'));
     else if(command==='capture-native') result=await captureNative(handle,flag('--tool-result-file'),{reviewTriageFile:flag('--review-triage-file')});
     else if(command==='normalize' && handle) result=await normalize(handle);

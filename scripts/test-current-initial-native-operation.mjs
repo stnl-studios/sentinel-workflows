@@ -204,6 +204,37 @@ test('EC-1 launches one native turn and verify-native waits for its immediate au
   assert.equal((await resume(started.handle)).captureSource,'observation');
 });
 
+test('absolute native bind wait accepts a late matching bind without a second check',async t=>{
+  const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  const {started,dispatch}=await reserved(f,'stnl-current-native-judgment-v1');
+  const until=Date.now()+3000,verification=path.join(path.dirname(dispatch.originFile),'round-1.verification.json');
+  const processResult=run(process.execPath,[operationCli,'verify-native','--origin-file',dispatch.originFile,
+    '--bind-wait-until',String(until)],{cwd:f.root});
+  await new Promise(resolve=>setTimeout(resolve,300));
+  await assert.rejects(fs.lstat(verification),error=>error.code==='ENOENT');
+  await bindNative(started.handle,'first-verify-after-late-bind');
+  const result=JSON.parse((await processResult).stdout);
+  assert.equal(result.status,'completed');
+  assert.equal(result.agentId,'first-verify-after-late-bind');
+  assert.ok(result.commands.length);
+  assert.equal((await resume(started.handle)).captureSource,'observation');
+});
+
+test('expired native bind wait cannot start a recipe, even after the exact late bind',async t=>{
+  const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  const {started,dispatch}=await reserved(f,'stnl-current-native-judgment-v1');
+  const until=Date.now()+250;
+  await assert.rejects(verifyNative(dispatch.originFile,{bindWaitUntil:until}),error=>
+    error.code==='OWNER_UNCERTAIN'&&error.message.includes('authorized wait deadline'));
+  await bindNative(started.handle,'bound-after-pending-deadline');
+  await assert.rejects(verifyNative(dispatch.originFile,{bindWaitUntil:until}),error=>error.code==='OWNER_UNCERTAIN');
+  await assert.rejects(verifyNative(dispatch.originFile,{bindWaitUntil:Number.NaN}),error=>error.code==='INVALID_ARGUMENTS');
+  await assert.rejects(fs.lstat(path.join(path.dirname(dispatch.originFile),'round-1.verification.json')),error=>error.code==='ENOENT');
+  assert.equal((await resume(started.handle)).captureSource,null);
+});
+
 test('EC-1 EXECUTE generic inspection does not prove a different owner or replace native observation',async t=>{
   const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   await installCurrentInitial(f);
