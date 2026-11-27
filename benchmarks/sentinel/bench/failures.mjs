@@ -8,7 +8,8 @@ export function nativeRejectionObservation({method,params}={}){
  if(!operation)return null;
  try{
   const {code}=JSON.parse(text);
-  return nativeRejectionCodes.has(code)?{source:'provider-command-observation',threadId:params.threadId,turnId:params.turnId,itemId:item.id,operation,code}:null;
+  const missingNativeInput=code==='ENOENT'&&['bind-native','verify-native','capture-native','publish'].includes(operation);
+  return (missingNativeInput||nativeRejectionCodes.has(code))?{source:'provider-command-observation',threadId:params.threadId,turnId:params.turnId,itemId:item.id,operation,code}:null;
  }catch{return null;}
 }
 

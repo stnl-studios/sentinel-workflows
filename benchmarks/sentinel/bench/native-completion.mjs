@@ -34,8 +34,13 @@ export function observeNativeConclusion(events,{parentThreadId,parentTurnId,agen
  return {status:'concluded',completion:{threadId,turnId,itemId,agentId,text,sha256:sha256(text)}};
 }
 
+export function nativeCompletionPath(scope,completion){
+ const revision=sha256(JSON.stringify([completion.threadId,completion.turnId,completion.sha256]));
+ return confined(scope.root,path.basename(scope.handleFile)+'.'+revision+'.completion.json');
+}
+
 export function stageNativeCompletion(scope,completion){
- const file=confined(scope.root,path.basename(scope.handleFile)+'.completion.json');
+ const file=nativeCompletionPath(scope,completion);
  const {text,...source}=completion;
  writeOnce(file,{agentId:source.agentId,status:'completed',finalResponse:text});
  return {...source,file};

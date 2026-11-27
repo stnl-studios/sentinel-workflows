@@ -10,6 +10,7 @@ import{UsageBudgetMonitor}from'./budget-monitor.mjs';
 import{collectCommunicationProof}from'./communication-proof.mjs';
 import{buildCycleReport,toCycleCsv}from'./cycle-report.mjs';
 import{renderReport}from'./report.mjs';
+import{recoveryAccounting}from'./recovery-accounting.mjs';
 import{classifyFailure,assessHarnessObservation,failureObservation,nativeRejectionObservation}from'./failures.mjs';
 import{Ledger,atomicJson,writeOnce,treeHashes,digest,safeId,validateProfile,budgetDecision,acquireLock,classifyMeasurement,confined,sha256}from'./core.mjs';
 import{materializeSourceSnapshot}from'./source-snapshot.mjs';
@@ -19,19 +20,18 @@ export {semanticFingerprint,trajectoryProductHashes} from './checkpoint-fingerpr
 import{readApplyFindings}from'./apply-findings-read.mjs';
 import{readPriorProof}from'./prior-proof.mjs';
 import{nativeReceiptScope,readNativeReceipt,readNativeSuccessor}from'./native-operation-receipt.mjs';
-import{observeNativeConclusion,selectNativeCompletion,stageNativeCompletion}from'./native-completion.mjs';
+import{nativeCompletionPath,observeNativeConclusion,selectNativeCompletion,stageNativeCompletion}from'./native-completion.mjs';
 import{planReviewCorrection}from'./plan-review-correction.mjs';
 import{prepareCase,configureRunner}from'./prepare.mjs';import{AppServer}from'./app-server.mjs';import{CASES,verifyCase}from'./scenarios.mjs';import{collectUsage}from'./telemetry.mjs';
 import{inspectAuthority,nextOperation,allocatePlan,capturePlan,isEditableDraftCaptureError,recoverUncapturedDraft,reviseRejectedPlan,reviseAfterIndependentReview,approvePlan,stagePrompt,nativeBindPrompt,nativeInitialWorkPrompt,nativeCoverageRepairPrompt,NATIVE_AUXILIARY_FINAL,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
 const MAX_PENDING_RESULT_MS=5*60_000;
-const MAX_PLAN_CORRECTIONS_PER_KIND=2;
-// Legacy checkpoints retain the conservative old shared limit. Fresh plans
-// track typed capture repairs separately from independently rejected content.
+const checkpointLimit=limits=>Math.max(2,limits.maxNoProgress);
+// Keep typed counters for reporting, separate from the repeated-obstacle policy.
 const captureRepairs=plan=>plan.captureRepairs??plan.corrections??0;
 const reviewRepairs=plan=>plan.reviewRepairs??plan.corrections??0;
 function nextPlanDraft(plan,draftRoot,feedback){
  return {candidateExecutionRoot:plan.candidateExecutionRoot,draftRoot,phase:'AUTHOR',feedback,
-  corrections:(plan.corrections??0)+1,captureRepairs:captureRepairs(plan),reviewRepairs:reviewRepairs(plan)+1};
+  corrections:(plan.corrections??0)+1,captureRepairs:captureRepairs(plan),reviewRepairs:reviewRepairs(plan)+1,obstacle:plan.obstacle};
 }
 export const BASE=fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'));
 // Field completeness covers collected response records, not exhaustive consumption.
@@ -135,6 +135,15 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
   const observation=failureObservation(payload);if(observation)observedFailures.push(observation);const rejection=nativeRejectionObservation(payload);if(rejection){state.nativeRejections??=[];if(state.nativeRejections.length<64&&!state.nativeRejections.some(previous=>previous.threadId===rejection.threadId&&previous.turnId===rejection.turnId&&previous.itemId===rejection.itemId)){state.nativeRejections.push(rejection);ledger.append('native-rejection-observed',rejection);}}}});
  let usage=null,oracle=null,closedObserved=false,completeProof=state.preCloseComplete??null,lastPreCloseCheckpoint=null;
  const noteRecovery=(event,data)=>{ledger.append('recovery-'+event,data);state.automaticRecovery??=[];state.automaticRecovery.push({event,...data});save();};
+ const recordPlanObstacle=(source,reason,code)=>{
+  const signature=digest({source,reason,code});
+  const previous=state.plan.obstacle,occurrences=previous?.signature===signature?previous.occurrences+1:1;
+  const limit=checkpointLimit(m.profile.limits);
+  state.plan.obstacle={signature,occurrences,source,code};
+  const feedback={action:'CORRECT_PLAN',source,code,checkpoint:semanticFingerprint(m.workspace,authorityNow()),obstacle:signature,occurrences,limit};
+  noteRecovery('observed',feedback);
+  return {permitted:occurrences<limit,feedback};
+ };
  const effect=(name,args,action)=>durableEffect({state,ledger,save,evidence:m.evidence,deadline:activeDeadline},name,args,action);
  async function measure(){const threadConfigurations=fs.readdirSync(m.evidence).filter(name=>/^(coordinator|plan-approver)-thread-effective.*\.json$/.test(name)).map(name=>{const file=confined(m.evidence,name),bytes=fs.readFileSync(file);return{...JSON.parse(bytes),source:{file,sha256:sha256(bytes),kind:'observed-app-server-thread-configuration'}};});usage=await api.collectUsage({roleAuthority:'native',authorizedTempRoots:[m.tmpDir],threadConfigurations,sessionRoot:path.join(m.codexHome,'sessions'),eventFiles:[eventsFile],rootThreads:roots,roleRules,expectedProfile:{roles:Object.fromEntries(Object.entries(m.profile.roles).map(([role,config])=>[role,{...config,sandbox:role==='plan_approver'?'read-only':'workspace-write',approval:'never',network:false}]))}});usage.observedAt=new Date().toISOString();usage.freshness={collectedAt:usage.observedAt,refreshPolicy:'between-turns-and-finalization',inFlightUsageMayBeMissing:true,hardTokenCap:false};atomicJson(path.join(m.evidence,'usage.json'),usage);if(campaignBudget)atomicJson(path.join(m.evidence,'campaign-budget-observed.json'),campaignBudget.observe(budgetCell,usage));}
  const authorityNow=()=>{admitDeadline(activeDeadline);const a=api.inspectAuthority(m);admitDeadline(activeDeadline);return a;};
@@ -164,7 +173,11 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
   const nativeRetry=['RESUME_NATIVE_OWNER','CORRECT_NATIVE_COVERAGE','SETTLE_NATIVE_RESULT','WAIT_NATIVE_RESULT'].includes(retry?.action);
   const coordinated=threadId===null||nativeRetry;
   await measure();if(campaignBudget&&!campaignBudget.admit())throw Error('CAMPAIGN_OBSERVED_TOKEN_LIMIT');const reportedTokens=observeOnly?null:observedBudgetTokens(usage,state.completedTurns);
-  const decision=budgetDecision({campaignDeadline,caseDeadline:activeDeadline,turns:state.turns,unchanged:state.unchanged,reportedTokens},m.profile.limits);if(decision!=='ALLOW'&&!(decision==='NO_PROGRESS'&&retry&&budgetDecision({campaignDeadline,caseDeadline:activeDeadline,turns:state.turns,unchanged:0,reportedTokens},m.profile.limits)==='ALLOW'))throw Error(decision);
+  const o={campaignDeadline,caseDeadline:activeDeadline,turns:state.turns,unchanged:state.unchanged,reportedTokens};
+  const limits=retry?.action==='RETRY_CHECKPOINT'?{...m.profile.limits,maxNoProgress:checkpointLimit(m.profile.limits)}:m.profile.limits;
+  const decision=budgetDecision(o,limits);
+  if(decision!=='ALLOW'&&!(decision==='NO_PROGRESS'&&retry&&retry.action!=='RETRY_CHECKPOINT'&&
+     budgetDecision({...o,unchanged:0},limits)==='ALLOW'))throw Error(decision);
   const authorityBefore=authorityNow();
   if(retry&&(semanticFingerprint(m.workspace,authorityBefore)!==retry.checkpoint||(!nativeRetry&&nextOperation(authorityBefore)!==retry.authorityOperation)))throw Error('RECOVERY_CHECKPOINT_CHANGED');
   if(nativeRetry){
@@ -196,30 +209,49 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
   result={...result,timing,...(providerWindow?{providerWindow}:{}),...(acceptedApproval?{approvalDispatch:{index,captureSha256,promptSha256:sha256(prompt),...acceptedApproval}}:{})};
   if(result.status==='interrupted'&&turnStopReason)result={...result,stopReason:turnStopReason};
   writeOnce(path.join(m.evidence,`turn-${index}-result.json`),result);ledger.append('dispatch-result',result);await measure();
-  if(result.status==='failed'&&allowFailedCheckpoint&&!retry&&providerAcceptance&&
+  if(retry&&providerWindow){
+   const cost={event:'cost-observed',action:retry.action,checkpoint:retry.checkpoint,turnId:result.turnId,
+    durationMs:providerWindow.finishedAt-providerWindow.startedAt};
+   state.recoveryCosts??=[];state.recoveryCosts.push(cost);ledger.append('recovery-cost-observed',cost);
+  }
+  if(result.status==='failed'&&allowFailedCheckpoint&&(!retry||retry.action==='RETRY_CHECKPOINT')&&providerAcceptance&&
      result.threadId===threadId&&result.turnId===providerAcceptance.turnId&&result.turn?.id===result.turnId&&
      result.turn?.status==='failed'&&server.active==null&&!server.closed){
    const failedAfter=authorityNow();
    if(semanticFingerprint(m.workspace,failedAfter)===before&&nextOperation(failedAfter)===nextOperation(authorityBefore)){
     const fact={checkpoint:before,operation:stage,threadId,turnId:result.turnId,outcome:'EXACT_FAILED_TURN_WITHOUT_PROGRESS'};
+    state.recoveryFeedback={...fact,index,code:'EXACT_FAILED_TURN_WITHOUT_PROGRESS'};
     state.pending=null;state.unchanged++;noteRecovery('observed',{action:'CHECK_FAILED_TURN',...fact});
     return result;
    }
   }
   if(result.status!=='completed'){state.status='BLOCKED';state.stopReason=result.stopReason??null;save();const reason=result.stopReason??('UNCERTAIN_TRANSPORT_'+result.status);throw Object.assign(Error(reason),{code:result.stopReason??null,operation:stage});}
-  state.completedTurns++;const afterAuthority=authorityNow();const after=semanticFingerprint(m.workspace,afterAuthority);if(coordinated){const snapshot={index,stage,slice:context.slice,threadId,turnId:result.turnId,beforeAuthority:authorityBefore,afterAuthority,productBefore,productAfter:trajectoryProductHashes(m.workspace),...(nativeRetry?{nativeSourceIndex:retry.sourceIndex}:{})};writeOnce(path.join(m.evidence,`turn-${index}-authority-after.json`),snapshot);state.trajectorySnapshots??=[];state.trajectorySnapshots.push(snapshot);ledger.append('authority-after',snapshot);}if(coordinated)state.unchanged=before===after?state.unchanged+1:0;state.pending=null;save();return result;
+  state.completedTurns++;const afterAuthority=authorityNow();const after=semanticFingerprint(m.workspace,afterAuthority);
+  if(coordinated&&retry?.action!=='WAIT_NATIVE_RESULT'){
+   const rejections=(state.nativeRejections??[]).filter(e=>e.turnId===result.turnId&&e.threadId===threadId)
+    .map(({operation,code,itemId})=>({operation,code,itemId}));
+   state.recoveryFeedback=before===after?{checkpoint:after,operation:stage,index,threadId,turnId:result.turnId,
+    code:afterAuthority.current?.output?.code??'NO_OBSERVED_PROGRESS',rejections}:null;
+  }
+  if(coordinated){const snapshot={index,stage,slice:context.slice,threadId,turnId:result.turnId,beforeAuthority:authorityBefore,afterAuthority,productBefore,productAfter:trajectoryProductHashes(m.workspace),...(nativeRetry?{nativeSourceIndex:retry.sourceIndex}:{})};writeOnce(path.join(m.evidence,`turn-${index}-authority-after.json`),snapshot);state.trajectorySnapshots??=[];state.trajectorySnapshots.push(snapshot);ledger.append('authority-after',snapshot);}if(coordinated){if(before!==after)state.unchanged=0;else if(retry?.action!=='WAIT_NATIVE_RESULT')state.unchanged++;}state.pending=null;save();return result;
  }
  async function advance(operation,authority,prompt,stageInput=null){
    let retry=null;
    if(state.unchanged>0&&!state.pending&&!state.pendingEffect&&server.active==null){
     const checkpoint=semanticFingerprint(m.workspace,authority);
-    const previous=state.automaticRecovery?.some(e=>e.action==='RETRY_CHECKPOINT'&&e.checkpoint===checkpoint);
-    if(previous)throw Error('NO_PROGRESS');
-    retry={action:'RETRY_CHECKPOINT',checkpoint,operation,authorityOperation:nextOperation(authority)};
-    noteRecovery('planned',retry);
+    if(state.unchanged>=checkpointLimit(m.profile.limits))throw Error('NO_PROGRESS');
+    const feedback=state.recoveryFeedback?.checkpoint===checkpoint&&state.recoveryFeedback.operation===operation?state.recoveryFeedback:null;
+    retry={action:'RETRY_CHECKPOINT',checkpoint,operation,authorityOperation:nextOperation(authority),feedback,
+     unchanged:state.unchanged,limit:checkpointLimit(m.profile.limits)};
+   }else if(operation==='PLAN'&&state.plan?.feedback&&state.plan.obstacle&&
+     !state.pending&&!state.pendingEffect&&server.active==null&&!server.closed){
+    retry={action:'CORRECT_PLAN',checkpoint:semanticFingerprint(m.workspace,authority),operation,
+     authorityOperation:nextOperation(authority),feedback:{source:state.plan.obstacle.source,code:state.plan.obstacle.code}};
    }
-   const outcome=await turn(operation,retry?prompt+'\nRetomada do mesmo checkpoint por ausência de progresso verificado. Confira o estado e o que falta antes de agir. Reaproveite resultados e recibos válidos. Execute apenas o menor passo ainda autorizado pela ferramenta oficial. Nunca duplique tentativa, despacho ou publicação.':prompt,'coordinator',null,null,retry,stageInput,null,true);
-   if(retry)noteRecovery('settled',{...retry,turnId:outcome.turnId,outcome:nextOperation(authorityNow())==='BLOCKED'?'AUTHORITY_BLOCKED':state.unchanged===0?'CHECKPOINT_CHANGED':'NO_PROGRESS'});
+   if(retry)noteRecovery('planned',retry);
+   const outcome=await turn(operation,retry?.action==='RETRY_CHECKPOINT'?prompt+'\nRetomada do mesmo checkpoint por ausência de progresso verificado. Confira o estado e o que falta antes de agir. Reaproveite resultados e recibos válidos. Execute apenas o menor passo ainda autorizado pela ferramenta oficial. Nunca duplique tentativa, despacho ou publicação. Diagnóstico observado, não é autorização: '+JSON.stringify(retry.feedback??{code:'NO_OBSERVED_PROGRESS',checkpoint:retry.checkpoint}):prompt,'coordinator',null,null,retry,stageInput,null,true);
+   if(retry)noteRecovery('settled',{...retry,turnId:outcome.turnId,outcome:nextOperation(authorityNow())==='BLOCKED'?'AUTHORITY_BLOCKED':
+    retry.action==='CORRECT_PLAN'?'DRAFT_AUTHOR_RETURNED_REQUIRES_CAPTURE':state.unchanged===0?'CHECKPOINT_CHANGED':'NO_PROGRESS'});
   return outcome;
  }
  try{
@@ -255,7 +287,13 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
        catch(error){noteRecovery('refused',{action:'RESUME_NATIVE_OWNER',code:error.code??error.message});}
        const nextAction=owner?.output?.nextAction;
        const ownerWaiting=nextAction==='await-same-agent'&&owner?.output?.phase==='running'&&typeof owner.output.agentId==='string'&&owner.output.agentId.length>0;
-       const observed=ownerWaiting&&!owner.output.priorTestCoverageClarification?observeNativeConclusion(nativeCompletionEvents,{parentThreadId:previous.threadId,parentTurnId:previous.turnId,agentId:owner.output.agentId}):null;
+       const parentTurns=[last,...(last.turnId===previous.turnId?[]:[previous])];
+       const observations=ownerWaiting&&!owner.output.priorTestCoverageClarification?parentTurns.map(parent=>{
+        const binding={parentThreadId:parent.threadId,parentTurnId:parent.turnId,agentId:owner.output.agentId};
+        return {binding,...observeNativeConclusion(nativeCompletionEvents,binding)};
+       }):[];
+       const conclusions=observations.filter(r=>r.status==='concluded');
+       const observed=observations.some(r=>r.status==='uncertain')||conclusions.length>1?{status:'uncertain'}:conclusions[0];
        const completion=observed?.completion??null;
        if(proof&&observed?.status==='uncertain'){
         noteRecovery('refused',{action:'SETTLE_NATIVE_RESULT',code:'NATIVE_CONCLUSION_UNCERTAIN',activationId:scope.activationId,deliveryId:scope.deliveryId});
@@ -269,17 +307,21 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
        const settlement=completion||nextAction==='publish';
        const coverage=owner?.exitCode===0?nativeCoverageRepairPrompt(scope,owner.output):'';
        const reserveAction=coverage?'CORRECT_NATIVE_COVERAGE':'RESUME_NATIVE_OWNER';
-       const alreadyDispatched=action=>state.automaticRecovery?.some(row=>['dispatched','settlement-dispatched'].includes(row.event)&&row.action===action&&row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId);
+       const nativeStateSha256=owner?.exitCode===0?digest(owner.output):null;
+       const alreadyDispatched=(action,stateSha=nativeStateSha256)=>state.automaticRecovery?.some(row=>
+        ['dispatched','settlement-dispatched'].includes(row.event)&&row.action===action&&
+        row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId&&
+        (!row.nativeStateSha256||row.nativeStateSha256===stateSha));
        if(proof&&owner?.exitCode===0&&(waiting||settlement&&!alreadyDispatched('SETTLE_NATIVE_RESULT')||
           nextAction==='reserve-dispatch'&&!alreadyDispatched(reserveAction))){
         const root=roots.find(row=>row.threadId===previous.threadId),input=JSON.parse(fs.readFileSync(confined(m.evidence,`turn-${previous.index}-request.json`),'utf8')).stageInput;
         if(root&&(contextPolicy==='persistent'||loadedStageThreads.has(previous.threadId))&&
            (scope.operation!=='APPLY_FINDINGS'||input?.activationId===scope.activationId&&input?.deliveryId===scope.deliveryId)){
-         const firstWait=waiting?state.automaticRecovery?.find(row=>row.action==='WAIT_NATIVE_RESULT'&&row.event==='planned'&&row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId):null;
+         const firstWait=waiting?state.automaticRecovery?.find(row=>row.action==='WAIT_NATIVE_RESULT'&&row.event==='planned'&&row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId&&row.agentId===owner.output.agentId):null;
          const waitUntil=waiting?firstWait?.waitUntil??Math.min(activeDeadline,Date.now()+MAX_PENDING_RESULT_MS):null;
          if(waiting&&Date.now()>=waitUntil)throw Object.assign(Error('NATIVE_RESULT_WAIT_DEADLINE'),{code:'NATIVE_RESULT_WAIT_DEADLINE',operation:scope.operation});
-         const conclusionFile=completion?confined(scope.root,path.basename(scope.handleFile)+'.completion.json'):null;
-         const retry={action:waiting?'WAIT_NATIVE_RESULT':settlement?'SETTLE_NATIVE_RESULT':reserveAction,checkpoint:semanticFingerprint(m.workspace,latest),activationId:scope.activationId,deliveryId:scope.deliveryId,slice:scope.slice,sourceIndex:previous.index,nextAction,rawSha256:proof.rawSha256,...(waiting?{waitUntil}:{})};
+         const conclusionFile=completion?nativeCompletionPath(scope,completion):null;
+         const retry={action:waiting?'WAIT_NATIVE_RESULT':settlement?'SETTLE_NATIVE_RESULT':reserveAction,checkpoint:semanticFingerprint(m.workspace,latest),activationId:scope.activationId,deliveryId:scope.deliveryId,slice:scope.slice,sourceIndex:previous.index,nextAction,rawSha256:proof.rawSha256,nativeStateSha256,...(waiting?{waitUntil,agentId:owner.output.agentId}:{})};
          noteRecovery('planned',retry);
          const prompt='Retome apenas a tentativa oficial já aberta, com o mesmo handle. Não use begin, não refaça uma receita anterior e não substitua um agente pendente ou já concluído. Um filho independente novo só cabe se uma nova reserva corretiva legítima retornar spawn-and-bind. Consulte resume com o handle exato e siga somente as ações que o controlador confirmar no mesmo escopo, mantendo revisão independente, prazos e limites. Se await-same-agent e não houver envelope de conclusão explícito neste pedido, use uma espera nativa longa dentro do prazo pelo mesmo agente. Se ainda estiver pendente não registre falha nem abra outra tentativa. Capture só a resposta literal verificada. Se o controlador já confirmar nextAction publish, publique pelo mesmo handle e siga a limpeza que ele autorizar, sem novo agente ou verificação. Capture não encerra a etapa. Se o próximo passo não estiver comprovado, pare e informe o motivo. Dados oficiais: '+JSON.stringify({scope:{operation:scope.operation,slice:scope.slice,deliveryId:scope.deliveryId,specPath:scope.spec},handleFile:proof.handleFile,nextAction,waitUntil,stageInput:input??null});
          const captureCommand=completion?[process.execPath,scope.runtime,'capture-native','--handle',proof.handleFile,'--tool-result-file',conclusionFile]
@@ -290,7 +332,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
           if(freshProof.rawSha256!==proof.rawSha256||freshProof.handleFile!==proof.handleFile||
              freshOwner.exitCode!==0||digest(freshOwner.output)!==digest(owner.output))throw Error('RECOVERY_OWNER_BINDING_CHANGED');
           if(completion){
-           const selected=selectNativeCompletion(nativeCompletionEvents,{parentThreadId:previous.threadId,parentTurnId:previous.turnId,agentId:freshOwner.output.agentId});
+           const selected=selectNativeCompletion(nativeCompletionEvents,observed.binding);
            if(!selected||digest(selected)!==digest(completion))throw Error('NATIVE_COMPLETION_BINDING_CHANGED');
            noteRecovery('conclusion-observed',{...retry,completion:stageNativeCompletion(scope,completion)});
           }
@@ -304,9 +346,11 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
           // the resulting correction or publication is not another Initial retry.
           const checked=api.readNativeReceipt(scope),captured=api.readNativeOwner(m,scope);
           if(checked.rawSha256===proof.rawSha256&&checked.handleFile===proof.handleFile&&
-             captured?.exitCode===0&&captured.output?.phase==='captured'&&(
-              captured.output.nextAction==='publish'&&!alreadyDispatched('SETTLE_NATIVE_RESULT')||
-              !alreadyDispatched('CORRECT_NATIVE_COVERAGE')&&nativeCoverageRepairPrompt(scope,captured.output)))continue;
+             captured?.exitCode===0&&captured.output?.phase==='captured'){
+           const changed=digest(captured.output);
+           if(changed!==nativeStateSha256&&(captured.output.nextAction==='publish'&&!alreadyDispatched('SETTLE_NATIVE_RESULT',changed)||
+              !alreadyDispatched('CORRECT_NATIVE_COVERAGE',changed)&&nativeCoverageRepairPrompt(scope,captured.output)))continue;
+          }
          }
         }
        }else if(proof)noteRecovery('refused',{action:'RESUME_NATIVE_OWNER',code:owner?.output?.code??'NATIVE_NEXT_ACTION_UNSAFE'});
@@ -326,10 +370,11 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
      try{await effect('capture-plan',{specPath:authority.specPath,root:state.plan.candidateExecutionRoot},async()=>{const captured=await api.capturePlan(m,authority.specPath,state.plan.candidateExecutionRoot);state.plan={...state.plan,...captured,phase:'CAPTURED'};return captured;});}
      catch(error){
       ledger.append('capture-refused',{pendingEffect:state.pendingEffect,code:error.code??null,operation:error.operation??null,reasonCode:error.reasonCode??null,message:error.message});
-      if(!isEditableDraftCaptureError(error)||captureRepairs(state.plan)>=MAX_PLAN_CORRECTIONS_PER_KIND)throw error;
+      if(!isEditableDraftCaptureError(error)||!recordPlanObstacle('controller-draft-capture',
+       [error.reasonCode??null,error.message],error.code).permitted)throw error;
       const rejected=structuredClone(state.pendingEffect);ledger.append('draft-recovery-intent',{rejected,turnId:authored.turnId,threadId:authored.threadId});
       const recovered=api.recoverUncapturedDraft(m,authority.specPath,state.plan.candidateExecutionRoot,error,{providerTurnCompleted:authored.status==='completed',transportIdle:server.active==null});
-      ledger.append('draft-recovery-confirmed',{rejected,recovered});state.resolvedEffects??=[];state.resolvedEffects.push({rejected,recovered,reason:error.message});state.pendingEffect=null;state.plan.reviewRepairs=reviewRepairs(state.plan);state.plan.captureRepairs=captureRepairs(state.plan)+1;state.plan.corrections=(state.plan.corrections??0)+1;state.plan.feedback=`Erro oficial de capturePreparationDraft (${error.code}): ${JSON.stringify(error.message)}. Corrija a classe de erro apontada em todos os artefatos de Plan/Tasks globais e detalhados da mesma alocação existente, não somente a primeira ocorrência indicada. Confira ocorrências equivalentes preservando os requisitos, critérios e significado técnico; não amplie o escopo nem crie outra alocação. Não substitua a validação oficial por parser próprio, não edite controles/capturas/aprovações e não publique nada. A próxima captura oficial continua obrigatória; o limite de duas correções de captura e os prazos/orçamentos não mudam.`;state.unchanged=0;save();continue;
+      ledger.append('draft-recovery-confirmed',{rejected,recovered});state.resolvedEffects??=[];state.resolvedEffects.push({rejected,recovered,reason:error.message});state.pendingEffect=null;state.plan.reviewRepairs=reviewRepairs(state.plan);state.plan.captureRepairs=captureRepairs(state.plan)+1;state.plan.corrections=(state.plan.corrections??0)+1;state.plan.feedback=`Erro oficial de capturePreparationDraft (${error.code}): ${JSON.stringify(error.message)}. Corrija a classe de erro apontada em todos os artefatos de Plan/Tasks globais e detalhados da mesma alocação existente, não somente a primeira ocorrência indicada. Confira ocorrências equivalentes preservando os requisitos, critérios e significado técnico; não amplie o escopo nem crie outra alocação. Não substitua a validação oficial por parser próprio, não edite controles/capturas/aprovações e não publique nada. A próxima captura oficial continua obrigatória. Corrija o problema comprovado sem renovar o prazo ou o orçamento.`;state.unchanged=0;save();continue;
      }
      state.unchanged=0;save();writeOnce(path.join(m.evidence,'plan-capture'+suffix+'-'+(state.plan.corrections??0)+'.json'),state.plan);
     }
@@ -360,7 +405,8 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
      }
      if(delegated.decision.decision==='BLOCKED')throw Error('APPROVAL_OPERATIONALLY_BLOCKED');
      if(delegated.decision.decision==='REJECT'){
-      if(reviewRepairs(state.plan)>=MAX_PLAN_CORRECTIONS_PER_KIND)throw Error('PLAN_REJECTION_LIMIT');
+      if(!recordPlanObstacle('delegated-approval',
+       [delegated.decision.missingCriteria,delegated.decision.reasons],'PLAN_REJECTION_LIMIT').permitted)throw Error('PLAN_REJECTION_LIMIT');
       await effect('revise-rejected-plan',{captureSha256:capture.captureSha256,decision:delegated.decision},()=>{const revised=api.reviseRejectedPlan(m,authority.specPath,capture.candidateExecutionRoot,capture,delegated.decision,{providerTurnCompleted:delegated.completionStatus==='completed',transportIdle:server.active==null});state.planHistory??=[];state.planHistory.push(state.plan);state.plan=nextPlanDraft(capture,revised.draftRoot,JSON.stringify(delegated.decision));state.unchanged=0;return revised;});continue;
      }
      assertCapture();await effect('approve-plan',{specPath:authority.specPath,root:state.plan.candidateExecutionRoot,captureSha256:capture.captureSha256,decision:delegated.decision},async()=>{const approved=await api.approvePlan(m,authority.specPath,state.plan.candidateExecutionRoot,capture,delegated.decision);state.plan={...state.plan,phase:'APPROVED',approvalResult:approved,approvedCaptureSha256:capture.captureSha256};return approved;});
@@ -373,9 +419,9 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
      if(nextStage!=='PLAN'){state.plan.phase='REVIEWED';save();continue;}
      const correction=planReviewCorrection(nativeCompletionEvents,review,plan,m.profile.roles.plan_review);
      if(correction&&nextAuthority.specPath===authority.specPath&&server.active==null&&!server.closed){
-      if(reviewRepairs(plan)>=MAX_PLAN_CORRECTIONS_PER_KIND)throw Error('PLAN_REJECTION_LIMIT');
-      assertCapture();
       const {verdict,completion}=correction;
+      if(!recordPlanObstacle('independent-plan-review',verdict.reason,'PLAN_REJECTION_LIMIT').permitted)throw Error('PLAN_REJECTION_LIMIT');
+      assertCapture();
       const receipt='plan-review-correction-'+state.turns+'.json';
       writeOnce(confined(m.evidence,receipt),{verdict,completion,parentThreadId:review.threadId,parentTurnId:review.turnId});
       await effect('revise-independently-reviewed-plan',{captureSha256:plan.captureSha256,receipt},()=>{
@@ -444,7 +490,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
   }
  }catch(error){state.status=state.status==='FAIL'?'FAIL':'BLOCKED';state.error=error.message;state.errorCode=error.code??null;state.errorOperation=error.operation??null;ledger.append('stop',{error:error.message,errorCode:state.errorCode,errorOperation:state.errorOperation,pending:state.pending,pendingEffect:state.pendingEffect});}finally{try{contexts.finish();}finally{await server.stop();}await measure().catch(error=>{state.telemetryError=error.message;});state.finishedAt=Date.now();save();if(usage){const cycles=buildCycleReport({usage,events:fs.readFileSync(eventsFile,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)});atomicJson(path.join(m.evidence,'cycle-report'+suffix+'.json'),cycles);fs.writeFileSync(path.join(m.evidence,'cycles'+suffix+'.csv'),toCycleCsv(cycles),{flag:'wx'});try{const communications=await collectCommunicationProof({events:fs.readFileSync(eventsFile,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse),workspace:m.workspace,tmpDir:m.tmpDir,home:m.home,sessionRoot:path.join(m.codexHome,'sessions')});atomicJson(path.join(m.evidence,'communication-proof'+suffix+'.json'),communications);}catch(error){atomicJson(path.join(m.evidence,'communication-proof'+suffix+'.json'),{status:'INCOMPLETE',error:error.message});}}}
  const trajectory=buildTrajectoryReport({caseId:m.caseId,trajectory:m.trajectory??{minSlices:1},snapshots:state.trajectorySnapshots??[]});writeOnce(path.join(m.evidence,'trajectory-report'+suffix+'.json'),trajectory);
- const result={effectiveProfileDigest:digest(m.profile),trajectoryStatus:trajectory.status,sharedFileChange:trajectory.sharedFileChange,caseId:m.caseId,repetition:m.repetition,status:state.status,error:state.error??null,errorCode:state.errorCode??null,errorOperation:state.errorOperation??null,stopReason:state.stopReason??null,durationMs:state.finishedAt-state.startedAt,turns:state.turns,measurement:'diagnostic',oracle:oracle?.status??null,complete:!!completeProof,pending:state.pending,pendingEffect:state.pendingEffect,automaticRecovery:state.automaticRecovery??[],nativeRejections:state.nativeRejections??[],observedTokens:usage?.observedTotals?.totalTokens?.value??null,tokenMetrics:usage?.observedTotals??null,usageScope:'reported-responses-only',unreportedUsagePossible:usageMayBeUnreported(usage,state.pending),tokenBudgetIsHardCap:false,failure:classifyFailure({error:state.error,errorCode:state.errorCode,stopReason:state.stopReason,status:state.status,oracle:oracle?.status,providerEvents:observedFailures,terminalAttempt:state.pending}),closed:closedObserved,usage};writeOnce(path.join(m.evidence,resuming?`recovery-${recoveryIndex}-result.json`:'result.json'),result);atomicJson(path.join(m.evidence,'result-latest.json'),result);return result;
+ const result={effectiveProfileDigest:digest(m.profile),trajectoryStatus:trajectory.status,sharedFileChange:trajectory.sharedFileChange,caseId:m.caseId,repetition:m.repetition,status:state.status,error:state.error??null,errorCode:state.errorCode??null,errorOperation:state.errorOperation??null,stopReason:state.stopReason??null,durationMs:state.finishedAt-state.startedAt,turns:state.turns,measurement:'diagnostic',oracle:oracle?.status??null,complete:!!completeProof,pending:state.pending,pendingEffect:state.pendingEffect,automaticRecovery:state.automaticRecovery??[],recovery:recoveryAccounting([...(state.automaticRecovery??[]),...(state.recoveryCosts??[])],usage,state.status),nativeRejections:state.nativeRejections??[],observedTokens:usage?.observedTotals?.totalTokens?.value??null,tokenMetrics:usage?.observedTotals??null,usageScope:'reported-responses-only',unreportedUsagePossible:usageMayBeUnreported(usage,state.pending),tokenBudgetIsHardCap:false,failure:classifyFailure({error:state.error,errorCode:state.errorCode,stopReason:state.stopReason,status:state.status,oracle:oracle?.status,providerEvents:observedFailures,terminalAttempt:state.pending}),closed:closedObserved,usage};writeOnce(path.join(m.evidence,resuming?`recovery-${recoveryIndex}-result.json`:'result.json'),result);atomicJson(path.join(m.evidence,'result-latest.json'),result);return result;
 }
 export async function runCampaign({id,profile,caseIds=profile.suiteCases??CASES.map(c=>c.id),repetitions=profile.repetitions,admission=null}){
  safeId(id);if(!Number.isSafeInteger(repetitions)||repetitions<1)throw Error('invalid repetitions');

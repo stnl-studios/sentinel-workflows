@@ -18,6 +18,7 @@ cleanupAfterSuite(()=>{
 });
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import {fileURLToPath}from'node:url';
 import {executeCase,usageMayBeUnreported}from'../campaign.mjs';import {sha256,validateProfile}from'../core.mjs';
+import {nativeCompletionPath} from '../native-completion.mjs';
 const base=fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..'));
 // Entire provider/lifecycle in these tests is SIMULATED, never live qualification.
 function setup(options={}){
@@ -122,6 +123,16 @@ test('SIMULATED settled unchanged checkpoint gets one real corrective turn, in a
   assert.equal(result.automaticRecovery[2].outcome,'CHECKPOINT_CHANGED');
  }
 });
+test('SIMULATED checkpoint recovery can make progress after several admitted turns',async()=>{
+ let unchanged=0;const f=setup({stall:stage=>stage==='EXECUTE_SLICE'&&unchanged++<3});
+ f.m.profile.limits.maxNoProgress=5;
+ const r=await f.run();assert.equal(r.status,'PASS',r.error);
+ assert.equal(r.recovery.outcome,'PASS_WITH_RECOVERY');
+ const turns=requests(f).filter(x=>x.stage==='EXECUTE_SLICE');
+ assert.equal(turns.length,4);assert.equal(new Set(turns.map(x=>x.threadId)).size,1);
+ assert.match(turns.at(-1).prompt,/NO_OBSERVED_PROGRESS/);
+ assert.equal(r.recovery.attempts.at(-1).outcome,'CHECKPOINT_CHANGED');
+});
 test('SIMULATED failed correction does not loop or dispatch a replacement owner',async()=>{
  const f=setup({stall:op=>op==='EXECUTE_SLICE'});const result=await f.run();
  assert.equal(result.error,'NO_PROGRESS');
@@ -202,7 +213,7 @@ test('SIMULATED active receipt resumes exact previous coordinator or refuses uns
   }
  }
 });
-for(const outcome of ['correctable','changed-receipt','clarification','unchanged'])test('SIMULATED an Initial resume can yield a distinct, bounded coverage correction: '+outcome,async()=>{
+for(const outcome of ['correctable','changed-receipt','clarification','unchanged','distinct-controller-progress'])test('SIMULATED an Initial resume can yield a distinct, bounded coverage correction: '+outcome,async()=>{
  const f=setup(),run=f.srv.runTurn.bind(f.srv);let phase='closed',corrections=0;
  const scope={spec:f.authority().specPath,operation:'EXECUTE_SLICE',slice:'slice-01',activationId:'fixture-activation',
   deliveryId:'fixture-delivery',handleFile:path.join(f.m.tmpDir,'existing-handle.json')};
@@ -210,7 +221,8 @@ for(const outcome of ['correctable','changed-receipt','clarification','unchanged
  f.services.nativeReceiptScope=(_m,a)=>a.current?.output?.normalHandoff?.operation==='EXECUTE_SLICE'?scope:null;
  f.services.readNativeReceipt=()=>({rawSha256:phase==='captured'&&outcome==='changed-receipt'?'changed':'same',handleFile:scope.handleFile});
  f.services.readNativeOwner=()=>({exitCode:0,output:{phase,nextAction:'reserve-dispatch',...(phase==='captured'?{
-  testCoverageCorrection:{paths:['test/service.test.mjs']},...(outcome==='clarification'?{testCoverageClarification:{reason:'needs-clarification'}}:{})
+  testCoverageCorrection:{paths:['test/service.test.mjs']},...(outcome==='clarification'?{testCoverageClarification:{reason:'needs-clarification'}}:{}),
+  ...(outcome==='distinct-controller-progress'?{responseSha256:'proof-'+corrections}:{})
  }:{})}});
  f.services.wait=async()=>{};
  f.srv.runTurn=async o=>{
@@ -221,7 +233,7 @@ for(const outcome of ['correctable','changed-receipt','clarification','unchanged
     corrections++;assert.match(prompt,/já é o turno corretivo separado/);
     assert.match(prompt,/noVerificationCommandConfirmation e nonApplicabilityRationale, não use valores vazios/);
     assert.match(prompt,/exatamente os bytes do JSON conferido/);
-    if(outcome==='correctable'){phase='closed';return run(o);}
+    if(outcome==='correctable'||outcome==='distinct-controller-progress'&&corrections===2){phase='closed';return run(o);}
    }
    const turnId='resume-coverage-'+corrections;o.onAccepted({threadId:o.threadId,turnId});
    return {status:'completed',threadId:o.threadId,turnId};
@@ -232,11 +244,11 @@ for(const outcome of ['correctable','changed-receipt','clarification','unchanged
   return run(o);
  };
  const result=await f.run();
- const shouldCorrect=['correctable','unchanged'].includes(outcome);
- assert.equal(result.status,outcome==='correctable'?'PASS':'BLOCKED',result.error);
- assert.equal(corrections,shouldCorrect?1:0);
+ const planned=outcome==='distinct-controller-progress'?2:['correctable','unchanged'].includes(outcome)?1:0;
+ assert.equal(result.status,['correctable','distinct-controller-progress'].includes(outcome)?'PASS':'BLOCKED',result.error);
+ assert.equal(corrections,planned);
  const sent=result.automaticRecovery.filter(r=>r.event==='dispatched');
- assert.deepEqual(sent.map(r=>r.action),['RESUME_NATIVE_OWNER',...(shouldCorrect?['CORRECT_NATIVE_COVERAGE']:[])]);
+ assert.deepEqual(sent.map(r=>r.action),['RESUME_NATIVE_OWNER',...Array(planned).fill('CORRECT_NATIVE_COVERAGE')]);
  assert.equal(new Set(sent.map(r=>r.rawSha256)).size,1);
  assert.equal(new Set(sent.map(r=>r.threadId)).size,1);
 });
@@ -347,9 +359,10 @@ for(const disposition of ['observation','no-source','ambiguous'])test('SIMULATED
   if(o.input[0].text.startsWith('Retome apenas a tentativa')){
    assert.equal(o.threadId,sourceTurn.threadId);
    assert.match(o.input[0].text,/envelope oficial já materializado/);
-   assert.ok(o.input[0].text.includes("'capture-native' '--handle' '"+scope.handleFile+"' '--tool-result-file' '"+scope.handleFile+".completion.json'"));
+   const file=nativeCompletionPath(scope,{threadId:'child',turnId:'child-turn',sha256:sha256(literal)});
+   assert.ok(o.input[0].text.includes("'capture-native' '--handle' '"+scope.handleFile+"' '--tool-result-file' '"+file+"'"));
    assert.doesNotMatch(o.input[0].text,/SHA-256 [a-f0-9]{64}/);
-   assert.deepEqual(JSON.parse(fs.readFileSync(scope.handleFile+'.completion.json')),{agentId,status:'completed',finalResponse:literal});
+   assert.deepEqual(JSON.parse(fs.readFileSync(file)),{agentId,status:'completed',finalResponse:literal});
    ownerOpen=false;return run(o);
   }
   if(f.authority().current.output.normalHandoff?.operation==='EXECUTE_SLICE'){
@@ -368,7 +381,10 @@ for(const disposition of ['observation','no-source','ambiguous'])test('SIMULATED
   assert.equal(res.status,'BLOCKED');
   assert.equal(res.errorCode,disposition==='no-source'?'NATIVE_CONCLUDED_WITHOUT_CAPTURE_SOURCE':'NATIVE_CONCLUSION_UNCERTAIN');
   assert.deepEqual(res.automaticRecovery.filter(e=>e.event.endsWith('dispatched')),[]);
-  if(disposition==='no-source')assert.deepEqual(JSON.parse(fs.readFileSync(scope.handleFile+'.completion.json')),{agentId,status:'completed',finalResponse:literal});
+  if(disposition==='no-source'){
+   const stored=res.automaticRecovery.find(row=>row.completion)?.completion;
+   assert.deepEqual(JSON.parse(fs.readFileSync(stored.file)),{agentId,status:'completed',finalResponse:literal});
+  }
   return;
  }
  assert.equal(res.status,'PASS',res.error);
@@ -384,6 +400,7 @@ for(const mode of ['bound','after-capture-repairs','wrong-digest','wrong-model',
  let offered=false,emit;
  const success=['bound','after-capture-repairs'].includes(mode),captureFailures=mode==='after-capture-repairs'?2:0;
  const f=setup({captureFailures,stall:stage=>stage==='REVIEW_PLAN'&&!offered}),run=f.srv.runTurn.bind(f.srv);
+ if(captureFailures)f.m.profile.limits.maxNoProgress=5;
  f.services.serverFactory=o=>{emit=o.onEvent;return f.srv;};
  let revised=0;
  f.services.reviseAfterIndependentReview=(_m,_spec,root,plan,verdict,quiet)=>{
