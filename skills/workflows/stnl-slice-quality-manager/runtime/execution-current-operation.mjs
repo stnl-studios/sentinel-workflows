@@ -863,7 +863,16 @@ export async function reserveDispatch(handle,{responseVariant=null,terminal=fals
     }
     const dispatchId=previousRound?now.record.runner.dispatchId:randomUUID();
     const inputPrevious=stalePrefix?{scopePaths:[],stale:stalePrefix.divergence}:previous;
-    const {request,info,observed}=await requestInputs(image,now,dispatchId,round,inputPrevious,terminal);
+    const {request,info,observed,current}=await requestInputs(image,now,dispatchId,round,inputPrevious,terminal);
+    if(process.env.SENTINEL_BENCH_REQUIRE_AUTHORED_WORK==='1'&&
+       request.format==='stnl-current-initial-dispatch-v1'&&request.round===1&&
+       now.owner.operation==='EXECUTE_SLICE'&&!now.binding.normalization) {
+      // In the benchmark every first execution is an implementation. Ignore
+      // inputs, mode-only changes, directories and out-of-scope scratch.
+      const files=manifest=>removalCandidates(manifest,info).map(({path,sha256})=>({path,sha256}));
+      if(same(files(current.baseline),files(observed.manifest)))
+        fail('AUTHORING_REQUIRED','complete the authorized implementation before the first reservation; the same handle is still working');
+    }
     if(staleRetry) {
       preflightCorrection(stalePrefix.baseline.manifest,observed.manifest,info);
     }

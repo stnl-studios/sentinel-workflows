@@ -159,7 +159,7 @@ export function stagePrompt({manifest:m,operation,authority,plan,stageInput=null
   const quote=s=>"'"+String(s).replaceAll("'", "'\\''")+"'";
   const cmd=[process.execPath,nativeScope.runtime,'reserve-dispatch','--handle',nativeScope.handleFile,
    '--response-variant','stnl-current-native-judgment-v1'];
-  guard+='Quando a reserva estiver admitida, use esta chamada literal. O formato do request Initial não é a variante da resposta: '+cmd.map(quote).join(' ')+'\n';
+  guard+='Quando a reserva estiver admitida, use esta chamada literal. Se a primeira reserva responder AUTHORING_REQUIRED, nenhum check foi consumido: complete a implementação autorizada no mesmo handle, confira o diff e só então tente reservar. Não reabra a operação nem despache verificador sem reserva. O formato do request Initial não é a variante da resposta: '+cmd.map(quote).join(' ')+'\n';
  }
  if(nativeScope)guard+='Para bind-native use apenas --handle e --agent-id com os valores oficiais; não passe --dispatch-id.\n';
  const slice=authority.current?.output?.normalHandoff?.slice;

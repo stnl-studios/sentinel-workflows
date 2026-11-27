@@ -835,6 +835,31 @@ test('Initial valid BLOCKED is distinct from semantic refusal and remains outsid
   assert.equal((await captureNative(started.handle,file)).replayed,true);
 });
 
+test('Benchmark first EXECUTE refuses an unchanged baseline without consuming the same owner',async t=>{
+  const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  const image=await inspectCurrentExecution(f.specPath);
+  const started=await begin({specPath:f.specPath,slice:image.normalHandoff.slice,
+    operation:'EXECUTE_SLICE',expectedActivationId:image.activationId});
+  const flag='SENTINEL_BENCH_REQUIRE_AUTHORED_WORK',before=process.env[flag];
+  process.env[flag]='1';
+  try {
+    const opts={responseVariant:'stnl-current-native-judgment-v1'};
+    await assert.rejects(reserveDispatch(started.handle,opts),{code:'AUTHORING_REQUIRED'});
+    const working=await resume(started.handle);
+    assert.equal(working.phase,'working');assert.equal(working.nextAction,'reserve-dispatch');
+    await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n// authored change after the owner opened\n');
+    const first=await reserveDispatch(started.handle,opts);
+    assert.equal(JSON.parse(await fs.readFile(first.requestFile)).round,1);
+    const agentId='same-owner-first-authoring-check';
+    await bindNative(started.handle,agentId);
+    assert.equal((await verifyNative(first.originFile)).commands[0].exit,0);
+    await assert.rejects(reserveDispatch(started.handle,opts),{code:'OWNER_UNCERTAIN'});
+  } finally {
+    if(before===undefined)delete process.env[flag];else process.env[flag]=before;
+  }
+});
+
 for(const malformedHistory of [false,true])test(`Initial failed check then proved missing test ${malformedHistory?'rejects invalid round history':'uses only the existing third invocation'}`,async t=>{
   const f=await fixture({single:true,coverageOmission:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   await installCurrentInitial(f);const {started,dispatch:first}=await reserved(f,'stnl-current-native-judgment-v1');

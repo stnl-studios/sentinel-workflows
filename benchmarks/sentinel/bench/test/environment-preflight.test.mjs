@@ -9,14 +9,14 @@ function setup(t,mode='ok'){
  assert.equal(o.home,m.codexHome);assert.equal(o.tmpDir,m.tmpDir);
  if(mode==='rpcfail')throw Error('command failed');
  fs.writeFileSync(path.join(m.tmpDir,'environment-preflight/heredoc.txt'),mode==='badfile'?'bad':'sentinel-environment-heredoc-proof\n');
- return{exitCode:mode==='exit'?1:0,stdout:mode==='env'?'TMPDIR=/tmp\n':'TMPDIR='+m.tmpDir+'\nTMPPREFIX='+m.tmpDir+'/zsh\n',stderr:mode==='stderr'?'untrusted output':''};
+ return{exitCode:mode==='exit'?1:0,stdout:mode==='env'?'TMPDIR=/tmp\n':'TMPDIR='+m.tmpDir+'\nTMPPREFIX='+m.tmpDir+'/zsh\nSENTINEL_BENCH_REQUIRE_AUTHORED_WORK='+(mode==='authored-policy'?'0':'1')+'\n',stderr:mode==='stderr'?'untrusted output':''};
  }})};return{manifest:m,deadline:Date.now()+20000,services,calls};
 }
 test('zero-model simulated probe proves actual response and file, with restricted sandbox',async t=>{
- const f=setup(t),r=await environmentPreflight(f);assert.equal(r.status,'PASS');assert.equal(r.scope,'SIMULATED');assert.equal(r.modelTurnsStarted,0);assert.deepEqual(f.calls,['start','command/exec','stop']);assert.equal(r.proof.contentMatches,true);
+ const f=setup(t),r=await environmentPreflight(f);assert.equal(r.status,'PASS');assert.equal(r.scope,'SIMULATED');assert.equal(r.modelTurnsStarted,0);assert.deepEqual(f.calls,['start','command/exec','stop']);assert.equal(r.proof.contentMatches,true);assert.equal(r.environment.SENTINEL_BENCH_REQUIRE_AUTHORED_WORK,'1');
 });
 test('failure persists once and never retries same cell',async t=>{
- for(const mode of ['startfail','rpcfail','badfile','exit','env','stderr']){
+ for(const mode of ['startfail','rpcfail','badfile','exit','env','authored-policy','stderr']){
  const f=setup(t,mode);await assert.rejects(environmentPreflight(f));const saved=JSON.parse(fs.readFileSync(path.join(f.manifest.evidence,'environment-preflight.json')));assert.equal(saved.status,'BLOCKED');assert.equal(f.calls.at(-1),'stop');const before=f.calls.length;await assert.rejects(environmentPreflight(f),/ALREADY_ATTEMPTED/);assert.equal(f.calls.length,before);
  }
 });

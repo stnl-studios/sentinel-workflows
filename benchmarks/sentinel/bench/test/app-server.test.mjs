@@ -30,6 +30,7 @@ test('SIMULATED: early terminal buffered, old and foreign turns ignored', async 
   const r = await f.server.runTurn({ threadId: 't', input: [], onAccepted: x => { accepted = x; } });
   assert.equal(r.status, 'completed'); assert.equal(accepted.turnId, 'new');
   assert.ok(f.spawnArgs.includes('sandbox_workspace_write.exclude_slash_tmp=true'));assert.equal(f.options.env.TMPDIR,'/scratch');assert.equal(f.options.env.TMPPREFIX,'/scratch/zsh');assert.ok(f.spawnArgs.includes('shell_environment_policy.set.TMPPREFIX="/scratch/zsh"'));assert.equal(f.options.env.CODEX_HOME, '/isolated'); assert.equal(f.options.env.HOME, process.env.HOME);
+  assert.ok(f.spawnArgs.includes('shell_environment_policy.set.SENTINEL_BENCH_REQUIRE_AUTHORED_WORK="1"'));
   await f.server.stop();
 });
 test('SIMULATED: inbound approval ID collision is denied, not a response', async () => {

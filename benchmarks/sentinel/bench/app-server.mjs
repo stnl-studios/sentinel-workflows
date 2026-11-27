@@ -77,7 +77,7 @@ export class AppServer {
     if (this.started && !this.closed) return this;
     if (this.child || this.closed) throw Error('App Server instance cannot be restarted');
     this.exit = deferred();
-    this.child = this.spawnImpl(this.cli, ['-c', 'web_search="disabled"', '-c', 'features.multi_agent=true', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'shell_environment_policy.set.TMPDIR='+JSON.stringify(this.tmpDir), '-c', 'shell_environment_policy.set.TMPPREFIX='+JSON.stringify(this.tmpDir+'/zsh'), 'app-server', '--listen', 'stdio://'], {
+    this.child = this.spawnImpl(this.cli, ['-c', 'web_search="disabled"', '-c', 'features.multi_agent=true', '-c', 'sandbox_workspace_write.network_access=false', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true', '-c', 'shell_environment_policy.set.TMPDIR='+JSON.stringify(this.tmpDir), '-c', 'shell_environment_policy.set.TMPPREFIX='+JSON.stringify(this.tmpDir+'/zsh'), '-c', 'shell_environment_policy.set.SENTINEL_BENCH_REQUIRE_AUTHORED_WORK="1"', 'app-server', '--listen', 'stdio://'], {
       cwd: this.cwd, env: { ...process.env, CODEX_HOME: this.home, TMPDIR: this.tmpDir, TMPPREFIX: this.tmpDir+'/zsh', TMP: this.tmpDir, TEMP: this.tmpDir }, stdio: ['pipe', 'pipe', 'pipe'],
     });
     let buffer = '';
