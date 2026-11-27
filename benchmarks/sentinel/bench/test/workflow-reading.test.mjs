@@ -11,6 +11,9 @@ test('reading guard preserves state-sensitive rereads and independent child fide
 });
 test('PLAN preserves official structure and explicit canonical YAML spacing without approval',()=>{
  const p=stagePrompt({manifest,operation:'PLAN',authority,plan:{candidateExecutionRoot:'/isolated/draft'}});
+ for(const rule of ['sem marcadores angulares do template','sem prefixos file: ou directory:',
+  'exatamente cinco pipes por linha de obrigação','nunca com pipes em condition ou proof'])
+  assert(p.includes(rule),rule);
  assert(p.includes('exatamente uma linha em branco'));assert(p.includes('Não aloque outro candidato'));assert(p.includes('NÃO aprove, revise, ative ou execute'));assert(p.includes('preencha o conteúdo sem renomear sua estrutura'));
 });
 test('delegated validation retains complete candidate runner contract and stopping boundary',()=>{
