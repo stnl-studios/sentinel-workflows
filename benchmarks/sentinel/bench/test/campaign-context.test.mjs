@@ -217,6 +217,8 @@ for(const outcome of ['correctable','changed-receipt','clarification','unchanged
    if(phase==='working'){assert.match(prompt,/Retomada da implementação inicial/);phase='captured';}
    else{
     corrections++;assert.match(prompt,/já é o turno corretivo separado/);
+    assert.match(prompt,/noVerificationCommandConfirmation e nonApplicabilityRationale, não use valores vazios/);
+    assert.match(prompt,/exatamente os bytes do JSON conferido/);
     if(outcome==='correctable'){phase='closed';return run(o);}
    }
    const turnId='resume-coverage-'+corrections;o.onAccepted({threadId:o.threadId,turnId});
