@@ -1467,8 +1467,16 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
   if(await maybe(observationFile)) {
     if(!same(await readJson(observationFile),observation)) fail('OWNER_UNCERTAIN','native recipe observation differs on replay');
   } else await put(observationFile,observation);
+  // Offer the independent verifier a compact reference to the existing
+  // observed hashes; this is not an attestation that coverage is missing.
+  const coverageProofFiles=op.owner.operation==='EXECUTE_SLICE'&&request.format==='stnl-current-initial-dispatch-v1'
+    ? removalCandidates(observation.after,recipe).filter(file=>recipe.recipe.checks.some((check,index)=>
+      check.args.some((arg,argIndex)=>arg.file?.kind==='product'&&path.resolve(recipe.resolved.checks[index].cwd,
+        recipe.resolved.checks[index].args[argIndex])===path.resolve(op.context.productRoot,file.path))))
+      .map(({path,sha256})=>({testPath:path,testedFileSha256:sha256}))
+    : null;
   return {status:'completed',agentId,commands:result.checks.map(item=>({command:verificationCommand(item.request),exit:item.exit})),
-    observationFile,...(result.format==='stnl-runner-verification-v1'?{replayContext:'legacy-unbound',diagnostic:'Legacy completed verification has no environment/executable fingerprint. Continue only the original same-operation capture with its original observed result, or preserve and diagnose; do not delete output or rerun checks.'}:{}),...(correctionFeedback?{correctionFeedback}:{})};
+    observationFile,...(coverageProofFiles?{coverageProofFiles}:{}),...(result.format==='stnl-runner-verification-v1'?{replayContext:'legacy-unbound',diagnostic:'Legacy completed verification has no environment/executable fingerprint. Continue only the original same-operation capture with its original observed result, or preserve and diagnose; do not delete output or rerun checks.'}:{}),...(correctionFeedback?{correctionFeedback}:{})};
 }
 
 // Local draft-envelope check BEFORE the agent's first concluded response.

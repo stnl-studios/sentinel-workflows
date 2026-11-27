@@ -867,9 +867,15 @@ for(const malformedHistory of [false,true])test(`Initial failed check then prove
   async function conclude(dispatch,round,status,omissions) {
     const agentId=`controlled-coverage-round-${round}`;await bindNative(started.handle,agentId);
     const measured=await verifyNative(dispatch.originFile);
+    const authenticated=JSON.parse(await fs.readFile(measured.observationFile));
+    const observedTest=authenticated.after.entries.find(file=>file.path==='src/pay.test.mjs');
+    assert.deepEqual(measured.coverageProofFiles,[{testPath:observedTest.path,testedFileSha256:observedTest.sha256}]);
     const {head,...result}=initialPayload(round,status);result.commands=measured.commands;
     result.blockers=status==='BLOCKED'?'The approved zero-amount assertion is missing.':'none';
-    if(omissions)result.testCoverageOmissions=omissions;
+    if(omissions) {
+      assert.deepEqual(measured.coverageProofFiles,omissions.map(({testPath,testedFileSha256})=>({testPath,testedFileSha256})));
+      result.testCoverageOmissions=omissions;
+    }
     if(malformedHistory&&round===2){result.priorRoundFailure='none';result.correctionApplied='none; runner is read-only.';}
     const finalResponse=JSON.stringify({format:'stnl-current-native-judgment-v1',result});
     const file=path.join(f.root,`coverage-result-${round}.json`);await fs.writeFile(file,JSON.stringify({agentId,status:'completed',finalResponse})+'\n');
