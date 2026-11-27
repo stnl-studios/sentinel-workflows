@@ -271,7 +271,8 @@ test('SIMULATED confirmed child conclusion replaces waiting with one exact same-
  const res=await f.run();
  assert.equal(res.status,'PASS',res.error);
  const dispatched=res.automaticRecovery.filter(e=>e.event.endsWith('dispatched'));
- assert.deepEqual(dispatched.map(e=>e.action),['RESUME_NATIVE_OWNER']);
+ assert.deepEqual(dispatched.map(e=>e.action),['SETTLE_NATIVE_RESULT']);
+ assert.equal(dispatched[0].event,'settlement-dispatched');
  const proof=res.automaticRecovery.find(e=>e.completion)?.completion;
  assert.equal(proof.sha256,sha256(literal));
  assert.equal(proof.text,undefined);

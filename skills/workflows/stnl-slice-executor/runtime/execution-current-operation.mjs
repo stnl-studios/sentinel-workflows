@@ -2340,7 +2340,15 @@ export async function inspectEvidence({specPath=null,originFile=null,deliveryId,
     if(!item)fail('EVIDENCE_SELECTION_NOT_FOUND','object ID absent from selected evidence');
     return {...header,selection:'object',objectId:item.id,size:Buffer.from(item.bytesBase64,'base64').length,bytesBase64:item.bytesBase64};
   }
-  return {...header,selection:'index',records:records.map(item=>({id:item.id??null,kind:item.kind,
+  const handoff=image.inspection.normalHandoff,normalization=delivery.normalization,attempt=image.activation.lastAttempt;
+  // Report only the settled refusal selected by the current quiet handoff.
+  // Admission still belongs to normalizeSuccessor, including native budgets and ownership.
+  const successor=!originFile && handoff?.deliveryId===deliveryId && handoff.operation===normalization?.operation
+    && normalization.status==='settled' && attempt?.outcome==='rejected'
+    && attempt.operationAttemptId===delivery.lastDiagnostic?.operationAttemptId
+    ?{operationAttemptId:attempt.operationAttemptId,episodeId:normalization.episodeId,operation:handoff.operation}
+    :null;
+  return {...header,selection:'index',...(successor?{successor}:{}),records:records.map(item=>({id:item.id??null,kind:item.kind,
     origin:item.origin,...(item.kind==='rejection'?{operationAttemptId:item.operationAttemptId,round:item.round,recordTextAvailable:false}
       :{recordTextAvailable:true,recordSha256:sha(Buffer.from(item.recordUtf8,'utf8')),size:Buffer.byteLength(item.recordUtf8,'utf8')}),
     sources:item.sources})),objects:bundle.objects.map(item=>({id:item.id,size:Buffer.from(item.bytesBase64,'base64').length}))};

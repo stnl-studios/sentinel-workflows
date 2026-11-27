@@ -17,7 +17,8 @@ import{runPool}from'./pool.mjs';
 import{semanticFingerprint,trajectoryProductHashes}from'./checkpoint-fingerprint.mjs';
 export {semanticFingerprint,trajectoryProductHashes} from './checkpoint-fingerprint.mjs';
 import{readApplyFindings}from'./apply-findings-read.mjs';
-import{nativeReceiptScope,readNativeReceipt}from'./native-operation-receipt.mjs';
+import{readPriorProof}from'./prior-proof.mjs';
+import{nativeReceiptScope,readNativeReceipt,readNativeSuccessor}from'./native-operation-receipt.mjs';
 import{selectNativeCompletion,stageNativeCompletion}from'./native-completion.mjs';
 import{prepareCase,configureRunner}from'./prepare.mjs';import{AppServer}from'./app-server.mjs';import{CASES,verifyCase}from'./scenarios.mjs';import{collectUsage}from'./telemetry.mjs';
 import{inspectAuthority,nextOperation,allocatePlan,capturePlan,recoverUncapturedDraft,reviseRejectedPlan,approvePlan,stagePrompt,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
@@ -92,7 +93,7 @@ export function createCampaignBudget(limit){
  };
 }
 export async function executeCase({manifest:m,campaignDeadline,requirements,campaignBudget,providerWindows=null,resumeState=null,resumeAuthorization=null,services={}}){
- const api={serverFactory:options=>new AppServer(options),collectUsage,inspectAuthority,verifyCase,allocatePlan,capturePlan,recoverUncapturedDraft,reviseRejectedPlan,approvePlan,configureRunner,readApplyFindings,nativeReceiptScope,readNativeReceipt,readNativeOwner:(m,scope)=>runtime(m,scope.operation==='VALIDATE_SLICE'?'stnl-slice-quality-manager':'stnl-slice-executor','execution-current-operation.mjs',['resume','--handle',scope.handleFile]),inspectEvidence:(m,spec,id)=>{
+ const api={serverFactory:options=>new AppServer(options),collectUsage,inspectAuthority,verifyCase,allocatePlan,capturePlan,recoverUncapturedDraft,reviseRejectedPlan,approvePlan,configureRunner,readApplyFindings,readPriorProof,nativeReceiptScope,readNativeReceipt,readNativeOwner:(m,scope)=>runtime(m,scope.operation==='VALIDATE_SLICE'?'stnl-slice-quality-manager':'stnl-slice-executor','execution-current-operation.mjs',['resume','--handle',scope.handleFile]),inspectEvidence:(m,spec,id)=>{
   const result=runtime(m,'stnl-slice-executor','execution-current-operation.mjs',['inspect-evidence','--spec-path',spec,'--delivery-id',id]);
   if(result.exitCode!==0)throw Object.assign(Error(result.output?.reason??'Evidence inspection failed'),{code:result.output?.code});
   return result.output;
@@ -150,7 +151,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
   state.threadId=entry.threadId;save();return entry;
  }
  async function turn(stage,prompt,role='coordinator',threadId=null,captureSha256=null,retry=null,stageInput=null,revalidate=null,allowFailedCheckpoint=false){
-  const nativeRetry=['RESUME_NATIVE_OWNER','WAIT_NATIVE_RESULT'].includes(retry?.action);
+  const nativeRetry=['RESUME_NATIVE_OWNER','SETTLE_NATIVE_RESULT','WAIT_NATIVE_RESULT'].includes(retry?.action);
   const coordinated=threadId===null||nativeRetry;
   await measure();if(campaignBudget&&!campaignBudget.admit())throw Error('CAMPAIGN_OBSERVED_TOKEN_LIMIT');const reportedTokens=observeOnly?null:observedBudgetTokens(usage,state.completedTurns);
   const decision=budgetDecision({campaignDeadline,caseDeadline:activeDeadline,turns:state.turns,unchanged:state.unchanged,reportedTokens},m.profile.limits);if(decision!=='ALLOW'&&!(decision==='NO_PROGRESS'&&retry&&budgetDecision({campaignDeadline,caseDeadline:activeDeadline,turns:state.turns,unchanged:0,reportedTokens},m.profile.limits)==='ALLOW'))throw Error(decision);
@@ -174,7 +175,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
   const scheduledAt=Date.now(),turnDeadline=Math.min(turnDeadlineFor(scheduledAt,activeDeadline,m.profile.limits.turnMs),retry?.waitUntil??Infinity);
   const timing={scheduledAt,deadlineAt:turnDeadline};
   const deadlineTimer=setTimeout(()=>{activeStopReason??=turnDeadline===activeDeadline?'CASE_DEADLINE':turnDeadline===retry?.waitUntil?'NATIVE_RESULT_WAIT_DEADLINE':'TURN_DEADLINE';timing.policyDeadlineFiredAt=Date.now();activeAbort?.abort();},Math.max(0,turnDeadline-Date.now()));
-  try{result=await server.runTurn({threadId,input:[{type:'text',text:prompt}],...m.profile.roles[role],deadline:turnDeadline,signal:activeAbort.signal,timing,onAccepted:accepted=>{if(accepted.threadId===threadId&&accepted.turnId)providerAcceptance??={startedAt:Date.now(),threadId,turnId:accepted.turnId};if(captureSha256){if(acceptedApproval||accepted.threadId!==threadId||!accepted.turnId)throw Error('APPROVAL_DISPATCH_IDENTITY_MISMATCH');acceptedApproval={...accepted};}state.pending={...state.pending,...accepted};ledger.append('dispatch-accepted',state.pending);save();contexts.accept(accepted);if(retry&&providerAcceptance&&!retry.accepted){retry.accepted=true;noteRecovery(retry.action==='WAIT_NATIVE_RESULT'?'wait-dispatched':'dispatched',{...retry,threadId,turnId:accepted.turnId});}}});}finally{clearTimeout(deadlineTimer);turnStopReason=activeStopReason;contexts.finish();activeAbort=null;activeStopReason=null;atomicJson(path.join(m.evidence,'operational-budget-monitor.json'),monitor.snapshot());}
+  try{result=await server.runTurn({threadId,input:[{type:'text',text:prompt}],...m.profile.roles[role],deadline:turnDeadline,signal:activeAbort.signal,timing,onAccepted:accepted=>{if(accepted.threadId===threadId&&accepted.turnId)providerAcceptance??={startedAt:Date.now(),threadId,turnId:accepted.turnId};if(captureSha256){if(acceptedApproval||accepted.threadId!==threadId||!accepted.turnId)throw Error('APPROVAL_DISPATCH_IDENTITY_MISMATCH');acceptedApproval={...accepted};}state.pending={...state.pending,...accepted};ledger.append('dispatch-accepted',state.pending);save();contexts.accept(accepted);if(retry&&providerAcceptance&&!retry.accepted){retry.accepted=true;noteRecovery(retry.action==='WAIT_NATIVE_RESULT'?'wait-dispatched':retry.action==='SETTLE_NATIVE_RESULT'?'settlement-dispatched':'dispatched',{...retry,threadId,turnId:accepted.turnId});}}});}finally{clearTimeout(deadlineTimer);turnStopReason=activeStopReason;contexts.finish();activeAbort=null;activeStopReason=null;atomicJson(path.join(m.evidence,'operational-budget-monitor.json'),monitor.snapshot());}
   const providerWindow=result.status==='completed'&&providerAcceptance&&providerAcceptance.threadId===result.threadId&&providerAcceptance?.turnId===result.turnId?{...providerAcceptance,index,finishedAt:Date.now()}:null;
   if(providerWindow&&providerWindow.finishedAt>providerWindow.startedAt)providerWindows?.push(providerWindow);
   if(retry&&result.status==='completed'&&(!providerAcceptance||result.threadId!==threadId||result.turnId!==providerAcceptance.turnId))throw Error('RECOVERY_COMPLETION_IDENTITY_MISMATCH');
@@ -243,8 +244,9 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
        const ownerWaiting=nextAction==='await-same-agent'&&owner?.output?.phase==='running'&&typeof owner.output.agentId==='string'&&owner.output.agentId.length>0;
        const completion=ownerWaiting&&!owner.output.priorTestCoverageClarification?selectNativeCompletion(nativeCompletionEvents,{parentThreadId:previous.threadId,parentTurnId:previous.turnId,agentId:owner.output.agentId}):null;
        const waiting=ownerWaiting&&!completion;
-       const correctionUsed=state.automaticRecovery?.some(row=>row.event==='dispatched'&&row.action==='RESUME_NATIVE_OWNER'&&row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId);
-       if(proof&&owner?.exitCode===0&&(waiting||!correctionUsed&&(completion||['reserve-dispatch','publish'].includes(nextAction)))){
+       const alreadyDispatched=action=>state.automaticRecovery?.some(row=>['dispatched','settlement-dispatched'].includes(row.event)&&row.action===action&&row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId);
+       if(proof&&owner?.exitCode===0&&(waiting||completion&&!alreadyDispatched('SETTLE_NATIVE_RESULT')||
+          ['reserve-dispatch','publish'].includes(nextAction)&&!alreadyDispatched('RESUME_NATIVE_OWNER'))){
         const root=roots.find(row=>row.threadId===previous.threadId),input=JSON.parse(fs.readFileSync(confined(m.evidence,`turn-${previous.index}-request.json`),'utf8')).stageInput;
         if(root&&(contextPolicy==='persistent'||loadedStageThreads.has(previous.threadId))&&
            (scope.operation!=='APPLY_FINDINGS'||input?.activationId===scope.activationId&&input?.deliveryId===scope.deliveryId)){
@@ -252,7 +254,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
          const waitUntil=waiting?firstWait?.waitUntil??Math.min(activeDeadline,Date.now()+MAX_PENDING_RESULT_MS):null;
          if(waiting&&Date.now()>=waitUntil)throw Object.assign(Error('NATIVE_RESULT_WAIT_DEADLINE'),{code:'NATIVE_RESULT_WAIT_DEADLINE',operation:scope.operation});
          const conclusionFile=completion?confined(scope.root,path.basename(scope.handleFile)+'.completion.json'):null;
-         const retry={action:waiting?'WAIT_NATIVE_RESULT':'RESUME_NATIVE_OWNER',checkpoint:semanticFingerprint(m.workspace,latest),activationId:scope.activationId,deliveryId:scope.deliveryId,slice:scope.slice,sourceIndex:previous.index,nextAction,rawSha256:proof.rawSha256,...(waiting?{waitUntil}:{})};
+         const retry={action:waiting?'WAIT_NATIVE_RESULT':completion?'SETTLE_NATIVE_RESULT':'RESUME_NATIVE_OWNER',checkpoint:semanticFingerprint(m.workspace,latest),activationId:scope.activationId,deliveryId:scope.deliveryId,slice:scope.slice,sourceIndex:previous.index,nextAction,rawSha256:proof.rawSha256,...(waiting?{waitUntil}:{})};
          noteRecovery('planned',retry);
          const prompt='Retome apenas a tentativa oficial já aberta, com o mesmo handle. Não use begin, não refaça uma receita anterior e não crie outro agente para substituir o já vinculado. Consulte resume com o handle exato; faça apenas a próxima ação que ele autorizar no mesmo escopo, mantendo revisão independente, prazos e limites. Se await-same-agent e não houver envelope de conclusão explícito neste pedido, use uma espera nativa longa dentro do prazo pelo mesmo agente. Se ainda estiver pendente não registre falha nem abra outra tentativa. Depois capture só a resposta literal verificada. Se o próximo passo mudou para algo não comprovado, pare e informe o motivo. Dados oficiais: '+JSON.stringify({scope:{operation:scope.operation,slice:scope.slice,deliveryId:scope.deliveryId,specPath:scope.spec},handleFile:proof.handleFile,nextAction,waitUntil,stageInput:input??null});
          const continuation=completion?'\nO transporte registrou conclusão real do mesmo filho. O envelope oficial já materializado em '+conclusionFile+' preserva o texto literal do evento final (SHA-256 '+completion.sha256+'). Confirme o mesmo handle/agentId com resume, use diretamente esse arquivo em capture-native, sem nova espera, cópia, agente ou receita. Depois siga apenas as transições legais do controlador; um capture não é PASS.':'';
@@ -267,7 +269,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
           }
          });
          const nextAfter=nextOperation(authorityNow());
-         noteRecovery(waiting?'wait-settled':'settled',{...retry,turnId:outcome.turnId,outcome:nextAfter==='BLOCKED'?(waiting?'AUTHORITY_STILL_UNAVAILABLE':'AUTHORITY_BLOCKED'):'AUTHORITY_READABLE'});
+         noteRecovery(waiting?'wait-settled':completion?'settlement-finished':'settled',{...retry,turnId:outcome.turnId,outcome:nextAfter==='BLOCKED'?(waiting?'AUTHORITY_STILL_UNAVAILABLE':'AUTHORITY_BLOCKED'):'AUTHORITY_READABLE'});
          if(nextAfter!=='BLOCKED'||waiting)continue;
         }
        }else if(proof)noteRecovery('refused',{action:'RESUME_NATIVE_OWNER',code:owner?.output?.code??'NATIVE_NEXT_ACTION_UNSAFE'});
@@ -360,8 +362,31 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
      stageInput=read();noteRecovery('observed',{...entry,outcome:'EVIDENCE_READ'});
     }
    }
-   const nativeScope=api.nativeReceiptScope(m,authority);
-   const prompt=stagePrompt({manifest:m,operation,authority,plan:state.plan,stageInput,nativeScope});
+   let nativeScope=api.nativeReceiptScope(m,authority);
+   const priorProof=nativeScope?.workspace?await api.readPriorProof({manifest:m,authority}):null;
+   const selected=nativeScope&&authority.current.output.deliveries?.find(row=>row.deliveryId===nativeScope.deliveryId);
+   if(selected?.evidenceSha256){
+    const index=api.inspectEvidence(m,nativeScope.spec,nativeScope.deliveryId);
+    const successor=readNativeSuccessor(nativeScope,authority,index);
+    if(successor){
+     nativeScope={...nativeScope,successor};
+     const retry={action:'NORMALIZE_REJECTED_OWNER',checkpoint:semanticFingerprint(m.workspace,authority),
+      authorityOperation:operation,slice:nativeScope.slice,deliveryId:nativeScope.deliveryId,activationId:nativeScope.activationId,...successor};
+     if(state.automaticRecovery?.some(r=>r.action===retry.action&&r.episodeId===retry.episodeId&&r.event==='successor-reserved'))
+      throw Object.assign(Error('NATIVE_SUCCESSOR_BENCH_LIMIT'),{operation});
+     const prompt=stagePrompt({manifest:m,operation,authority,plan:state.plan,stageInput,nativeScope,priorProof});
+     noteRecovery('planned',retry);
+     const outcome=await turn(operation,prompt,'coordinator',null,null,retry,stageInput,()=>{
+      const fresh=authorityNow(),read=api.inspectEvidence(m,nativeScope.spec,nativeScope.deliveryId);
+      if(digest(readNativeSuccessor(nativeScope,fresh,read))!==digest(successor))throw Error('NATIVE_SUCCESSOR_BINDING_CHANGED');
+     });
+     // Transport ACK alone does not prove an actual native successor or its result.
+     const proof=api.readNativeReceipt(nativeScope);
+     noteRecovery('successor-reserved',{...retry,turnId:outcome.turnId,rawSha256:proof.rawSha256,outcome:nextOperation(authorityNow())});
+     continue;
+    }
+   }
+   const prompt=stagePrompt({manifest:m,operation,authority,plan:state.plan,stageInput,nativeScope,priorProof});
    await advance(operation,authority,prompt,stageInput);
   }
  }catch(error){state.status=state.status==='FAIL'?'FAIL':'BLOCKED';state.error=error.message;state.errorCode=error.code??null;state.errorOperation=error.operation??null;ledger.append('stop',{error:error.message,errorCode:state.errorCode,errorOperation:state.errorOperation,pending:state.pending,pendingEffect:state.pendingEffect});}finally{try{contexts.finish();}finally{await server.stop();}await measure().catch(error=>{state.telemetryError=error.message;});state.finishedAt=Date.now();save();if(usage){const cycles=buildCycleReport({usage,events:fs.readFileSync(eventsFile,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)});atomicJson(path.join(m.evidence,'cycle-report'+suffix+'.json'),cycles);fs.writeFileSync(path.join(m.evidence,'cycles'+suffix+'.csv'),toCycleCsv(cycles),{flag:'wx'});try{const communications=await collectCommunicationProof({events:fs.readFileSync(eventsFile,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse),workspace:m.workspace,tmpDir:m.tmpDir,home:m.home,sessionRoot:path.join(m.codexHome,'sessions')});atomicJson(path.join(m.evidence,'communication-proof'+suffix+'.json'),communications);}catch(error){atomicJson(path.join(m.evidence,'communication-proof'+suffix+'.json'),{status:'INCOMPLETE',error:error.message});}}}

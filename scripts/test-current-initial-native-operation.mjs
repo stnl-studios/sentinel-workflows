@@ -1,5 +1,6 @@
 import {readApplyFindings} from '../benchmarks/sentinel/bench/apply-findings-read.mjs';
-import {beginWithReceipt,readNativeReceipt} from '../benchmarks/sentinel/bench/native-operation-receipt.mjs';
+import {readPriorProof} from '../benchmarks/sentinel/bench/prior-proof.mjs';
+import {beginWithReceipt,readNativeReceipt,readNativeSuccessor} from '../benchmarks/sentinel/bench/native-operation-receipt.mjs';
 import {preparationDraftPaths} from '../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs';
 import {installCurrentInitial,publishPreparationCandidate,approveSyntheticPreparation} from './fixtures/synthetic-preparation-approval.mjs';
 import test from 'node:test';
@@ -16,7 +17,7 @@ import {resolveCurrentExecutionContext} from '../skills/workflows/stnl-slice-exe
 import {inspectCurrentExecution,captureCurrentExecution,captureCurrentActiveExecution} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-reader.mjs';
 import {inspectCurrentExecution as inspectQualityExecution} from '../skills/workflows/stnl-slice-quality-manager/runtime/execution-current-reader.mjs';
 import {recoverCurrentInitialPublication} from '../skills/workflows/stnl-slice-executor/runtime/install-current-initial.mjs';
-import {begin,reserveDispatch,bindNative,verifyNative,captureNative,publish,normalize,normalizeSuccessor,resume,abort,prepareNativeContinuation} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
+import {begin,reserveDispatch,bindNative,verifyNative,captureNative,publish,normalize,normalizeSuccessor,resume,abort,prepareNativeContinuation,inspectEvidence} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
 import {payload as initialPayload} from './fixtures/current-initial-evidence.mjs';
 import {parseSemanticExecutionPayload,formalRecoveryBudget} from '../skills/workflows/stnl-slice-executor/runtime/runner-result-contract.mjs';
 import {applyPayload} from './fixtures/current-findings-evidence.mjs';
@@ -1089,6 +1090,46 @@ test('Initial malformed native response persists a refusal without granting acce
   const row=JSON.parse(Buffer.from(image.files.get('continuity.json'))).deliveries[0];
   const bundle=JSON.parse(Buffer.from(image.files.get(row.evidence.path)));
   assert.ok(bundle.objects.some(item=>Buffer.from(item.bytesBase64,'base64').toString('utf8')==='{"invalid":'));
+});
+
+test('Benchmark uses quiet native refusal to reserve and verify an independent successor',async t=>{
+ const f=await fixture();t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+ await installCurrentInitial(f);
+ const {started,dispatch}=await reserved(f,'stnl-current-native-judgment-v1');
+ await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n');
+ await bindNative(started.handle,'malformed-first-child');
+ await verifyNative(dispatch.originFile);
+ const firstFile=path.join(f.root,'bench-first-literal.json'),firstFinal='{"bad":"JSON"}"}';
+ await fs.writeFile(firstFile,JSON.stringify({agentId:'malformed-first-child',status:'completed',finalResponse:firstFinal}));
+ assert.equal((await captureNative(started.handle,firstFile)).captureClass,'initial-rejection');
+ assert.equal((await publish(started.handle)).transition.outcome,'rejected');
+ const quiet=await inspectCurrentExecution(f.specPath),{operation,slice,deliveryId}=quiet.normalHandoff;
+ const index=await inspectEvidence({specPath:f.specPath,deliveryId}),activationId=quiet.activationId;
+ const selected=readNativeSuccessor({operation,slice,deliveryId,activationId},{current:{output:quiet}},index);
+ assert.equal(selected.operationAttemptId,started.owner.operationAttemptId);
+ assert.throws(()=>readNativeSuccessor({operation,slice,deliveryId,activationId:'wrong'},{current:{output:quiet}},index),/BINDING_MISMATCH/);
+ await assert.rejects(()=>begin({specPath:f.specPath,slice,operation,expectedActivationId:activationId}));
+ const stockPath=new URL('../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs',import.meta.url);
+ const scope={operation,slice,deliveryId,activationId,spec:f.specPath,workspace:f.root,root:f.root,
+   runtime:stockPath.pathname,successor:selected,raw:path.join(f.root,'bench-normalize.raw'),handleFile:path.join(f.root,'bench-normalize.handle.json')};
+ const receipt=beginWithReceipt(scope);
+ assert.deepEqual(readNativeReceipt(scope),receipt);
+ const normalized=JSON.parse(await fs.readFile(scope.raw)),handle=normalized.handle;
+ assert.notEqual(normalized.owner.operationAttemptId,selected.operationAttemptId);
+ const next=await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'});
+ assert.equal(JSON.parse(await fs.readFile(next.requestFile)).round,2);
+ await bindNative(handle,'independent-corrective-child');
+ const measured=await verifyNative(next.originFile);
+ const {head,...judgment}=initialPayload(2,'TESTS_PASS');judgment.commands=measured.commands;judgment.automaticCheckRound='2/5';
+ const successful=path.join(f.root,'bench-successor-literal.json');
+ await fs.writeFile(successful,JSON.stringify({agentId:'independent-corrective-child',status:'completed',
+   finalResponse:JSON.stringify({format:'stnl-current-native-judgment-v1',result:judgment})}));
+ await captureNative(handle,successful);
+ assert.equal((await publish(handle)).transition.outcome,'recorded');
+ const after=await inspectCurrentExecution(f.specPath);
+ assert.equal(after.normalHandoff?.operation,'VALIDATE_SLICE');
+ assert.equal(after.deliveries[0].counters.implementationChecks,1);
+ assert.equal((await inspectEvidence({specPath:f.specPath,deliveryId})).successor,undefined);
 });
 
 for(const {priorPass,terminal,blockedTerminal,blockedLocal,retryScenario} of [
@@ -2634,6 +2675,12 @@ test(`Initial composer publishes verified prior PASS overlap (${scenario})`,asyn
   const continuity=JSON.parse(Buffer.from(prior.image.files.get('continuity.json')));
   const first=continuity.deliveries[0],priorEvidence=Buffer.from(prior.image.files.get(first.evidence.path));
   assert.equal(prior.image.inspection.normalHandoff.slice,'slice-02');
+  const beforeNext={specPath:f.specPath,current:{exitCode:0,output:prior.image.inspection}};
+  const packet=await readPriorProof({manifest:{workspace:f.root},authority:beforeNext,
+    capture:(_m,spec)=>captureCurrentExecution(spec)});
+  assert.equal(packet.dependencies.length,1);
+  assert.equal(packet.dependencies[0].deliveryId,first.deliveryId);
+  assert.equal(packet.dependencies[0].recordUtf8,JSON.parse(priorEvidence.toString('utf8')).validation.recordUtf8);
   const overlap=scenario.endsWith('overlap'),changed=overlap?'src/pay.mjs':'src/second.mjs';
   const current=await bConclude(f,'EXECUTE_SLICE',{slice:'slice-02',captureOnly:scenario==='v1-overlap',edit:()=>fs.writeFile(path.join(f.root,changed),
     overlap?'export const pay=()=>"paid"; // second delivery\n':'export const second=true;\n')});
