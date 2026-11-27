@@ -208,14 +208,23 @@ test('EC-1 launches one native turn and verify-native waits for its immediate au
 test('absolute native bind wait accepts a late matching bind without a second check',async t=>{
   const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   await installCurrentInitial(f);
-  const {started,dispatch}=await reserved(f,'stnl-current-native-judgment-v1');
-  const until=Date.now()+3000,verification=path.join(path.dirname(dispatch.originFile),'round-1.verification.json');
-  const processResult=run(process.execPath,[operationCli,'verify-native','--origin-file',dispatch.originFile,
-    '--bind-wait-until',String(until)],{cwd:f.root});
-  await new Promise(resolve=>setTimeout(resolve,300));
-  await assert.rejects(fs.lstat(verification),error=>error.code==='ENOENT');
+  const image=await inspectCurrentExecution(f.specPath);
+  const started=await begin({specPath:f.specPath,slice:image.normalHandoff.slice,
+    expectedActivationId:image.activationId,operation:'EXECUTE_SLICE'});
   const handleFile=path.join(f.root,'tmp','bench-native-activation-d37a-4d39-delivery.handle.json');
   await fs.writeFile(handleFile,JSON.stringify(started.handle));
+  const dispatch=JSON.parse((await run(process.execPath,[operationCli,'reserve-dispatch','--handle',handleFile,
+    '--response-variant','stnl-current-native-judgment-v1'],{cwd:f.root})).stdout);
+  const until=Date.now()+3000,verification=path.join(path.dirname(dispatch.originFile),'round-1.verification.json');
+  assert.equal(dispatch.phase,'dispatch-reserved');
+  assert.ok(dispatch.verifyNativeCommand.includes(dispatch.originFile));
+  const wrongOrigin=path.join(path.dirname(dispatch.originFile)+'-mistyped',path.basename(dispatch.originFile));
+  await assert.rejects(run(process.execPath,[operationCli,'verify-native','--origin-file',wrongOrigin,
+    '--bind-wait-until',String(until)],{cwd:f.root}),e=>JSON.parse(e.stdout).code==='ENOENT');
+  await assert.rejects(fs.lstat(verification),error=>error.code==='ENOENT');
+  const processResult=run('/bin/sh',['-c',dispatch.verifyNativeCommand+' --bind-wait-until '+until],{cwd:f.root});
+  await new Promise(resolve=>setTimeout(resolve,300));
+  await assert.rejects(fs.lstat(verification),error=>error.code==='ENOENT');
   const agentId='first-verify-after-late-bind';
   const bindArgs=['bind-native','--handle',handleFile.replace('-d37a-4d39',''),'--agent-id',agentId];
   await assert.rejects(run(process.execPath,[operationCli,...bindArgs],{cwd:f.root}),e=>JSON.parse(e.stdout).code==='ENOENT');

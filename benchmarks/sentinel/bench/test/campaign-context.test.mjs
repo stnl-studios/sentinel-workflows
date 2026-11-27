@@ -175,8 +175,10 @@ test('SIMULATED active receipt resumes exact previous coordinator or refuses uns
    if(f.authority().current.output.normalHandoff?.operation==='EXECUTE_SLICE'){
     assert.ok(o.input[0].text.includes('--bind-wait-until '+o.deadline+'.'));
     assert.ok(o.input[0].text.includes('node <verificationHelper> verify-native --origin-file <originFile> --bind-wait-until '+o.deadline));
-    assert.match(o.input[0].text,/não passe requestFile como argumento/);
-    assert.match(o.input[0].text,/INVALID_ARGUMENTS.*recusa sintática antes da verificação.*corrija apenas a invocação uma vez/);
+    assert.match(o.input[0].text,/requestFile é só para leitura separada/);
+    assert.match(o.input[0].text,/verifyNativeCommand retornada pela mesma reserva.*sem remontar caminhos/);
+    assert.match(o.input[0].text,/INVALID_ARGUMENTS ou ENOENT.*a verificação não iniciou.*corrija apenas a invocação uma vez/);
+    assert.match(o.input[0].text,/comando exato retornar ENOENT.*preserve e pare/);
     assert.match(o.input[0].text,/ativa sem stdout é pendente/);
     if(coverage){
      assert.match(o.input[0].text,/encerre este turno antes de editar/);

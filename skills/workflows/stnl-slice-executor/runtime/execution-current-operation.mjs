@@ -2714,8 +2714,13 @@ export async function main(argv=process.argv.slice(2)) {
     else if(command==='inspect') result=await inspect(flag('--spec-path'));
     else if(command==='begin') result=await begin({specPath:flag('--spec-path'),
       slice:flag('--slice'),expectedActivationId:flag('--expected-activation-id'),operation:flag('--operation'),documentaryRequest:flag('--documentary-request-file')?await readJson(flag('--documentary-request-file')):null,retryBlocked:options['--retry-blocked']??false});
-    else if(command==='reserve-dispatch') result=await reserveDispatch(handle,
-      {responseVariant:flag('--response-variant'),terminal:options['--terminal']??false});
+    else if(command==='reserve-dispatch') {
+      result=await reserveDispatch(handle,{responseVariant:flag('--response-variant'),terminal:options['--terminal']??false});
+      if(result.phase==='dispatch-reserved'&&result.originFile&&result.verificationHelper){
+        const quote=value=>"'"+String(value).replaceAll("'", "'\\''")+"'";
+        result.verifyNativeCommand=[process.execPath,result.verificationHelper,'verify-native','--origin-file',result.originFile].map(quote).join(' ');
+      }
+    }
     else if(command==='bind-native') result=await bindNative(handle,flag('--agent-id'));
     else if(command==='verify-native') {
       const until=flag('--bind-wait-until');
