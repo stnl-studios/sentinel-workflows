@@ -123,6 +123,9 @@ export function stagePrompt({manifest:m,operation,authority,plan,stageInput=null
   const shellQuote=s=>"'"+String(s).replaceAll("'", "'\\''")+"'";
   const helper=path.join(m.engineRoot??path.dirname(fileURLToPath(import.meta.url)),'native-operation-receipt.mjs');
   const argv=[process.execPath,helper,'--scope',stageNativeReceiptScope(m,nativeScope)];
+  if(operation==='APPLY_FINDINGS'&&!nativeScope.successor){
+   guard='Handoff APPLY_FINDINGS novo e já autorizado pela leitura quieta. Primeiro use o begin abaixo para abrir o próprio handle desta ativação, antes de editar ou reservar. Não liste nem faça resume de handles da execução ou validação anteriores: estão encerrados; uma falha no recibo antigo não impede o begin autorizado do novo handoff. Se já existir recibo da ativação atual, consulte somente esse handle e não repita begin. Comando: '+argv.map(shellQuote).join(' ')+'\n'+guard;
+  }
   guard+=(nativeScope.successor
    ?'\nA autoridade quieta registrou uma rejeição assentada para este mesmo escopo. Não use begin, nem altere a resposta rejeitada, nem volte ao PLAN. O passo de correção é normalize --spec-path pelo comando abaixo, que preserva o recibo literal do sucessor oficial. Depois use somente o novo handle, exatamente um filho independente novo e a receita autorizada. Preserve a rejeição e o limite de tentativas original. '
    :'\nPara o begin desta operação inicial, use exclusivamente esta chamada que guarda os bytes do recibo original antes de devolvê-lo. ')+

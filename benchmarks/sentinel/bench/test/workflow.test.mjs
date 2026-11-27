@@ -44,6 +44,18 @@ test('formal reservation takes terminal only on the exact last ready delivery, n
  assert.match(successor,/preserve exatamente a seleção local ou terminal/);
  assert.equal(command(successor),undefined);
 });
+test('quiet APPLY starts this activation once, never looks for a previous formal handle',async t=>{
+ const {m,spec}=await mock(t),operation='APPLY_FINDINGS',slice='slice-03';
+ const scope={operation,slice,spec,activationId:'selected-activation',deliveryId:'selected-delivery'};
+ const authority=ready({state:'VALIDATION_NEEDS_FIX',normalHandoff:{operation,slice,deliveryId:scope.deliveryId}});
+ const args={manifest:{...manifest,...m,deadline:Date.now()+30000},authority,operation};
+ const cold=stagePrompt({...args,nativeScope:scope});
+ assert.match(cold.split('\n')[0],/^Handoff APPLY_FINDINGS novo.*antes de editar.*Não liste nem faça resume.*'--scope'/);
+ assert.match(cold.split('\n')[0],/somente esse handle e não repita begin/);
+ const successor=stagePrompt({...args,nativeScope:{...scope,successor:true}});
+ assert.doesNotMatch(successor,/^Handoff APPLY_FINDINGS novo/);
+ assert.match(successor,/Não use begin/);
+});
 test('capture uses official sha256 prefix, complete artifacts and binding',async t=>{const f=await mock(t);const c=capturePlan(f.m,f.spec,f.root);assert.deepEqual(c.snapshot.artifacts,f.snapshot.artifacts);const p=planApproverPrompt({requirements:'OS',capture:c});assert.ok(p.includes('Full plan'));assert.ok(p.includes('Full tasks'));assert.equal(c.captureSha256,f.capture.captureSha256)});
 test('approval fails on stale digest before invoking official writer',async t=>{const f=await mock(t);const c=capturePlan(f.m,f.spec,f.root),decision={decision:'APPROVE',captureSha256:c.captureSha256,reasons:['All covered'],missingCriteria:[]};assert.equal(approvePlan(f.m,f.spec,f.root,c,decision).status,'AWAITING_INDEPENDENT_REVIEW');fs.appendFileSync(f.file,' ');assert.throws(()=>approvePlan(f.m,f.spec,f.root,c,decision),/changed/) });
 test('strict external approval shape and truthful rejection',()=>{const d={decision:'APPROVE',captureSha256:'sha256:'+'a'.repeat(64),reasons:['complete'],missingCriteria:[]};assert.equal(parseApproval(JSON.stringify(d)).decision,'APPROVE');assert.throws(()=>parseApproval(JSON.stringify({...d,missingCriteria:['AC']})));assert.throws(()=>parseApproval(JSON.stringify({...d,extra:'authority'})));assert.throws(()=>parseApproval(JSON.stringify({...d,captureSha256:'a'.repeat(64)})));assert.equal(parseApproval(JSON.stringify({...d,decision:'REJECT',missingCriteria:['AC']})).decision,'REJECT')});
