@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {stagePrompt} from '../workflow.mjs';
+import {stagePrompt,nativeCoverageRepairPrompt} from '../workflow.mjs';
 const manifest={workspace:'/isolated/workspace',codexHome:'/isolated/home/.codex',profile:{roles:Object.fromEntries(['execute_check','formal_validate','plan_review'].map(r=>[r,{model:'gpt-test',effort:'high'}]))},runnerContract:{path:'/isolated/source/runner.toml',sha256:'a'.repeat(64)}};
 const authority={specPath:'/isolated/workspace/specs/import'};
 test('reading guard preserves state-sensitive rereads and independent child fidelity',()=>{
@@ -75,4 +75,25 @@ test('EXECUTE dispatch gives its child a reservation-bound verification, not gen
   'não fabrique observação ou aceite','não repita reserva, dispatch ou receita','Pare antes validação formal'])assert(p.includes(text),text);
  for(const operation of ['APPLY_FINDINGS','VALIDATE_SLICE'])
   assert(!stagePrompt({manifest,operation,authority:active(operation)}).includes('No dispatch do filho execute_check'));
+});
+
+test('delegated readers separate official control paths from workspace paging',()=>{
+ const operation='EXECUTE_SLICE';
+ const a={...authority,lifecycle:{exitCode:0,output:{lifecycle_status:'ready'}},
+  current:{exitCode:0,output:{state:'ACTIVE',normalHandoff:{operation,slice:'slice-01'}}}};
+ const p=stagePrompt({manifest,operation,authority:a});
+ assert.match(p,/não use review-page para originFile, requestFile, capturedResponseFile nem qualquer caminho de controle tmp\/sentinel/);
+ assert.match(p,/caminhos literais da reserva ou captura com jq/);
+ assert.match(p,/a partir da raiz do workspace, com caminho relativo \(nunca absoluto\)/);
+ assert.match(p,/next=null/);
+});
+test('same-owner Initial recovery distinguishes the captured predecessor from the unpublished check',()=>{
+ const scope={operation:'EXECUTE_SLICE'};
+ const owner={phase:'captured',nextAction:'reserve-dispatch',testCoverageCorrection:{paths:['test/cli.test.mjs']}};
+ const p=nativeCoverageRepairPrompt(scope,owner);
+ for(const text of ['mesma entrega, a rodada corretiva e previousCheck=null','captura anterior autenticada e a nova observação oficial',
+  'Não chame inspect-evidence para procurar o próprio check ainda não publicado','não dispensa evidências anteriores que a autoridade realmente exija'])
+  assert(p.includes(text),text);
+ assert.equal(nativeCoverageRepairPrompt(scope,{...owner,testCoverageClarification:{}}),'');
+ assert.equal(nativeCoverageRepairPrompt({...scope,operation:'VALIDATE_SLICE'},owner),'');
 });
