@@ -17,7 +17,7 @@ import {resolveCurrentExecutionContext} from '../skills/workflows/stnl-slice-exe
 import {inspectCurrentExecution,captureCurrentExecution,captureCurrentActiveExecution} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-reader.mjs';
 import {inspectCurrentExecution as inspectQualityExecution} from '../skills/workflows/stnl-slice-quality-manager/runtime/execution-current-reader.mjs';
 import {recoverCurrentInitialPublication} from '../skills/workflows/stnl-slice-executor/runtime/install-current-initial.mjs';
-import {begin,reserveDispatch,bindNative,verifyNative,captureNative,publish,normalize,normalizeSuccessor,resume,abort,prepareNativeContinuation,inspectEvidence} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
+import {begin,reserveDispatch,bindNative,verifyNative,captureNative,validateNativeResponse,publish,normalize,normalizeSuccessor,resume,abort,prepareNativeContinuation,inspectEvidence} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
 import {payload as initialPayload} from './fixtures/current-initial-evidence.mjs';
 import {parseSemanticExecutionPayload,formalRecoveryBudget} from '../skills/workflows/stnl-slice-executor/runtime/runner-result-contract.mjs';
 import {applyPayload} from './fixtures/current-findings-evidence.mjs';
@@ -867,6 +867,33 @@ async function coveragePrefixFixture(t,{inputTest=false,mutate=null}={}) {
   await fs.writeFile(file,JSON.stringify({agentId,status:'completed',finalResponse})+'\n');
   return {...f,started,dispatch,file,finalResponse,captured:await captureNative(started.handle,file)};
 }
+
+test('draft coverage rejects a swapped observed SHA and admits a corrected first final without rerunning',async t=>{
+  const f=await fixture({single:true,coverageOmission:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);const {started,dispatch}=await reserved(f,'stnl-current-native-judgment-v1');
+  await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=(amount=1)=>amount===0?"declined":"paid";\n');
+  const agentId='draft-coverage-hash-proof';await bindNative(started.handle,agentId);
+  const measured=await verifyNative(dispatch.originFile),{head,...result}=initialPayload(1,'BLOCKED');
+  const observationFile=path.join(path.dirname(dispatch.originFile),'round-1.observation.json');
+  const saved=await fs.readFile(observationFile);
+  const before=(await fs.stat(observationFile)).mtimeMs;
+  const observed=JSON.parse(saved).after.entries;
+  result.commands=measured.commands;result.blockers='Approved zero-amount assertion is missing.';
+  result.testCoverageOmissions=[{obligationId:'obligation-01',testPath:'src/pay.test.mjs',
+    testedFileSha256:observed.find(file=>file.path==='src/pay.mjs').sha256,
+    evidence:'No assertion covers zero amount.',expectedCorrection:'Add an assertion for zero.'}];
+  const draft=()=>JSON.stringify({format:'stnl-current-native-judgment-v1',result});
+  await assert.rejects(validateNativeResponse(dispatch.originFile,draft()),{code:'COVERAGE_DRAFT_OBSERVATION_MISMATCH'});
+  result.testCoverageOmissions[0].testedFileSha256=observed.find(file=>file.path==='src/pay.test.mjs').sha256;
+  assert.equal((await validateNativeResponse(dispatch.originFile,draft())).status,'valid-envelope');
+  assert.equal((await fs.stat(observationFile)).mtimeMs,before);
+  assert.deepEqual(await fs.readFile(observationFile),saved);
+  const file=path.join(f.root,'first-corrected-coverage-response.json');
+  await fs.writeFile(file,JSON.stringify({agentId,status:'completed',finalResponse:draft()}));
+  const capture=await captureNative(started.handle,file);
+  assert.equal(capture.status,'BLOCKED');
+  assert.equal(capture.nextAction,'reserve-dispatch');
+});
 
 async function coverageClarificationFixture(t,{triageMutation=null,resultMutation=null,beforeCapture=null}={}) {
   const f=await fixture({single:true,coverageOmission:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));

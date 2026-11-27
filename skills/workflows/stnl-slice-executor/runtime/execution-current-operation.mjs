@@ -1489,6 +1489,15 @@ export async function validateNativeResponse(originFile,rawText) {
   }
   if(!same(payload.commands,measured.commands))fail('RUNNER_SEMANTIC_RESULT_INVALID','draft commands/exits differ from the completed observation');
   assertRunnerVerdictConsistency(op.owner.operation,payload.status,payload.commands);
+  if(op.owner.operation==='EXECUTE_SLICE'&&payload.testCoverageOmissions){
+    // This is a drafting diagnostic, never permission to edit the product or a finalized result.
+    const files=new Map(observation.after.entries.map(file=>[file.path,file]));
+    for(const omission of payload.testCoverageOmissions){
+      const file=files.get(omission.testPath);
+      if(file?.kind!=='file'||file.sha256!==omission.testedFileSha256)
+        fail('COVERAGE_DRAFT_OBSERVATION_MISMATCH',`Draft coverage proof for ${omission.testPath} must use the SHA-256 of that same file in the completed observation`);
+    }
+  }
   for(const [key,value] of Object.entries(payload))if(typeof value==='string'&&hasTemplatePlaceholder(value))
     fail('RUNNER_SEMANTIC_RESULT_INVALID',`draft ${key} contains an unresolved template marker`);
   return {status:'valid-envelope',operation:op.owner.operation,responseSha256:sha(Buffer.from(rawText)),captured:false};
