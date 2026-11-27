@@ -1794,7 +1794,7 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
         :initialExecute && parseFailure?'publish':auxiliary && (status==='TESTS_FAIL' || coverageCorrection || coverageClarification)
         && round+(now.binding.normalization?.consumedInvocations??0)<invocationLimit(now)?'reserve-dispatch'
         :initialExecute && now.owner.preparationRevision===1 && status==='BLOCKED'?'blocked':'publish',
-      ...(coverageCorrection?{testCoverageCorrection:coverageCorrection}:{}),
+      ...(coverageCorrection?{testCoverageCorrection:coverageCorrection,capturedResponseFile:responseFile}:{}),
       ...(coverageClarification?{testCoverageClarification:coverageClarification}:{}),captureClass:now.record.runner.captureClass,replayed:false};
   });
 }
@@ -2288,7 +2288,7 @@ export async function resume(handle) {
     && runner.captureClass!=='initial-rejection') {
     const prefix=await capturedImplementationPrefix(op),correction=prefix.testCoverageCorrection,clarification=prefix.testCoverageClarification;
     return {phase:'captured',status:'BLOCKED',nextAction:correction||clarification?invocationLimit(op)>runner.round?'reserve-dispatch':'stop-and-diagnose':op.owner.preparationRevision===1?'blocked':'publish',
-      owner:op.owner,...clarificationSource,...(correction?{testCoverageCorrection:correction}:{}),...(clarification?{testCoverageClarification:clarification}:{}),
+      owner:op.owner,...clarificationSource,...(correction?{testCoverageCorrection:correction,capturedResponseFile:runner.responseFile}:{}),...(clarification?{testCoverageClarification:clarification}:{}),
       responseSha256:sha((await readOwnedFile(runner.responseFile)).bytes)};
   }
   if(runner?.status==='captured'&&runner.captureClass==='verification-divergence') {

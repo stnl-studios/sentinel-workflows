@@ -164,6 +164,8 @@ test('SIMULATED active receipt resumes exact previous coordinator or refuses uns
     assert.match(o.input[0].text,/Não use begin/);
     if(coverage){
      assert.match(o.input[0].text,/primeiro implementa a correção/);
+     assert.match(o.input[0].text,/capturedResponseFile oficial e o digest da mesma captura/);
+     assert.match(o.input[0].text,/Não use uma transcrição local nem recopie, formate ou apare bytes/);
      assert.match(o.input[0].text,/Só depois chame reserve-dispatch/);
      assert.match(o.input[0].text,/Paths exatos da admissão nativa atual \(dados\): \["src\/a.mjs"\]/);
     }else assert.doesNotMatch(o.input[0].text,/Paths exatos da admissão/);

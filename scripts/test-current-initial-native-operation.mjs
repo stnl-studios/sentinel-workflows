@@ -874,7 +874,15 @@ for(const malformedHistory of [false,true])test(`Initial failed check then prove
     return;
   }
   assert.equal(captured.status,'BLOCKED');assert.equal(captured.nextAction,'reserve-dispatch');
-  assert.equal((await resume(started.handle)).nextAction,'reserve-dispatch');
+  const checkpoint=await resume(started.handle);
+  assert.equal(checkpoint.nextAction,'reserve-dispatch');
+  assert.equal(captured.capturedResponseFile,path.join(path.dirname(second.originFile),'round-2.response.json'));
+  assert.equal(checkpoint.capturedResponseFile,captured.capturedResponseFile);
+  const capturedBytes=await fs.readFile(checkpoint.capturedResponseFile);
+  assert.deepEqual(capturedBytes,Buffer.from(responses[1].finalResponse));
+  assert.equal(digest(capturedBytes),checkpoint.responseSha256);
+  assert.equal(checkpoint.responseSha256,captured.rawResponseSha256);
+  assert.notEqual(digest(Buffer.concat([capturedBytes,Buffer.from('\n')])),checkpoint.responseSha256);
   await assert.rejects(publish(started.handle),error=>error.code==='EVIDENCE_INCOMPLETE');
   const option={responseVariant:'stnl-current-native-judgment-v1'};
   await assert.rejects(reserveDispatch(started.handle,option),error=>error.code==='EVIDENCE_STALE'&&/correction must change/u.test(error.message));
