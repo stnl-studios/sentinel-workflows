@@ -177,9 +177,9 @@ test('SIMULATED active receipt resumes exact previous coordinator or refuses uns
    assert.equal(r.status,'PASS',r.error);assert.equal(resumes,1);
    const req=requests(f).filter(row=>row.stage==='EXECUTE_SLICE');
    assert.equal(req.length,2);assert.equal(req[0].threadId,req[1].threadId);
-   assert.equal(req[1].recovery.action,nextAction==='await-same-agent'?'WAIT_NATIVE_RESULT':'RESUME_NATIVE_OWNER');
-   assert.ok(r.automaticRecovery.some(e=>e.event===(nextAction==='await-same-agent'?'wait-settled':'settled')&&e.outcome==='AUTHORITY_READABLE'));
-   assert.equal(r.automaticRecovery.filter(e=>e.event==='dispatched').length,nextAction==='await-same-agent'?0:1);
+   assert.equal(req[1].recovery.action,nextAction==='await-same-agent'?'WAIT_NATIVE_RESULT':nextAction==='publish'?'SETTLE_NATIVE_RESULT':'RESUME_NATIVE_OWNER');
+   assert.ok(r.automaticRecovery.some(e=>e.event===(nextAction==='await-same-agent'?'wait-settled':nextAction==='publish'?'settlement-finished':'settled')&&e.outcome==='AUTHORITY_READABLE'));
+   assert.equal(r.automaticRecovery.filter(e=>e.event==='dispatched').length,nextAction==='reserve-dispatch'?1:0);
   }
  }
 });

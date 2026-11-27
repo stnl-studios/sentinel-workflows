@@ -1092,16 +1092,25 @@ test('Initial malformed native response persists a refusal without granting acce
   assert.ok(bundle.objects.some(item=>Buffer.from(item.bytesBase64,'base64').toString('utf8')==='{"invalid":'));
 });
 
-test('Benchmark uses quiet native refusal to reserve and verify an independent successor',async t=>{
+for(const refusal of ['malformed bytes','TESTS_FAIL with zero exits'])
+test(`Benchmark uses quiet native refusal to reserve and verify an independent successor (${refusal})`,async t=>{
  const f=await fixture();t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
  await installCurrentInitial(f);
  const {started,dispatch}=await reserved(f,'stnl-current-native-judgment-v1');
  await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n');
  await bindNative(started.handle,'malformed-first-child');
- await verifyNative(dispatch.originFile);
- const firstFile=path.join(f.root,'bench-first-literal.json'),firstFinal='{"bad":"JSON"}"}';
+ const firstMeasured=await verifyNative(dispatch.originFile);
+ const {head:firstHead,...rejected}=initialPayload(1,'TESTS_FAIL');
+ rejected.commands=firstMeasured.commands;rejected.automaticCheckRound='1/5';
+ assert.ok(firstMeasured.commands.every(command=>command.exit===0));
+ const firstFile=path.join(f.root,'bench-first-literal.json');
+ const firstFinal=refusal==='malformed bytes'?'{"bad":"JSON"}"}':JSON.stringify({format:'stnl-current-native-judgment-v1',result:rejected});
  await fs.writeFile(firstFile,JSON.stringify({agentId:'malformed-first-child',status:'completed',finalResponse:firstFinal}));
- assert.equal((await captureNative(started.handle,firstFile)).captureClass,'initial-rejection');
+ const captured=await captureNative(started.handle,firstFile);
+ assert.equal(captured.captureClass,'initial-rejection');
+ assert.equal(captured.nextAction,'publish');
+ assert.equal((await resume(started.handle)).nextAction,'publish');
+ await assert.rejects(()=>reserveDispatch(started.handle,{responseVariant:'stnl-current-native-judgment-v1'}));
  assert.equal((await publish(started.handle)).transition.outcome,'rejected');
  const quiet=await inspectCurrentExecution(f.specPath),{operation,slice,deliveryId}=quiet.normalHandoff;
  const index=await inspectEvidence({specPath:f.specPath,deliveryId}),activationId=quiet.activationId;

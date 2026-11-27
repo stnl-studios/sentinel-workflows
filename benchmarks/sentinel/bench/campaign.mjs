@@ -244,9 +244,10 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
        const ownerWaiting=nextAction==='await-same-agent'&&owner?.output?.phase==='running'&&typeof owner.output.agentId==='string'&&owner.output.agentId.length>0;
        const completion=ownerWaiting&&!owner.output.priorTestCoverageClarification?selectNativeCompletion(nativeCompletionEvents,{parentThreadId:previous.threadId,parentTurnId:previous.turnId,agentId:owner.output.agentId}):null;
        const waiting=ownerWaiting&&!completion;
+       const settlement=completion||nextAction==='publish';
        const alreadyDispatched=action=>state.automaticRecovery?.some(row=>['dispatched','settlement-dispatched'].includes(row.event)&&row.action===action&&row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId);
-       if(proof&&owner?.exitCode===0&&(waiting||completion&&!alreadyDispatched('SETTLE_NATIVE_RESULT')||
-          ['reserve-dispatch','publish'].includes(nextAction)&&!alreadyDispatched('RESUME_NATIVE_OWNER'))){
+       if(proof&&owner?.exitCode===0&&(waiting||settlement&&!alreadyDispatched('SETTLE_NATIVE_RESULT')||
+          nextAction==='reserve-dispatch'&&!alreadyDispatched('RESUME_NATIVE_OWNER'))){
         const root=roots.find(row=>row.threadId===previous.threadId),input=JSON.parse(fs.readFileSync(confined(m.evidence,`turn-${previous.index}-request.json`),'utf8')).stageInput;
         if(root&&(contextPolicy==='persistent'||loadedStageThreads.has(previous.threadId))&&
            (scope.operation!=='APPLY_FINDINGS'||input?.activationId===scope.activationId&&input?.deliveryId===scope.deliveryId)){
@@ -254,7 +255,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
          const waitUntil=waiting?firstWait?.waitUntil??Math.min(activeDeadline,Date.now()+MAX_PENDING_RESULT_MS):null;
          if(waiting&&Date.now()>=waitUntil)throw Object.assign(Error('NATIVE_RESULT_WAIT_DEADLINE'),{code:'NATIVE_RESULT_WAIT_DEADLINE',operation:scope.operation});
          const conclusionFile=completion?confined(scope.root,path.basename(scope.handleFile)+'.completion.json'):null;
-         const retry={action:waiting?'WAIT_NATIVE_RESULT':completion?'SETTLE_NATIVE_RESULT':'RESUME_NATIVE_OWNER',checkpoint:semanticFingerprint(m.workspace,latest),activationId:scope.activationId,deliveryId:scope.deliveryId,slice:scope.slice,sourceIndex:previous.index,nextAction,rawSha256:proof.rawSha256,...(waiting?{waitUntil}:{})};
+         const retry={action:waiting?'WAIT_NATIVE_RESULT':settlement?'SETTLE_NATIVE_RESULT':'RESUME_NATIVE_OWNER',checkpoint:semanticFingerprint(m.workspace,latest),activationId:scope.activationId,deliveryId:scope.deliveryId,slice:scope.slice,sourceIndex:previous.index,nextAction,rawSha256:proof.rawSha256,...(waiting?{waitUntil}:{})};
          noteRecovery('planned',retry);
          const prompt='Retome apenas a tentativa oficial já aberta, com o mesmo handle. Não use begin, não refaça uma receita anterior e não crie outro agente para substituir o já vinculado. Consulte resume com o handle exato; faça apenas a próxima ação que ele autorizar no mesmo escopo, mantendo revisão independente, prazos e limites. Se await-same-agent e não houver envelope de conclusão explícito neste pedido, use uma espera nativa longa dentro do prazo pelo mesmo agente. Se ainda estiver pendente não registre falha nem abra outra tentativa. Depois capture só a resposta literal verificada. Se o próximo passo mudou para algo não comprovado, pare e informe o motivo. Dados oficiais: '+JSON.stringify({scope:{operation:scope.operation,slice:scope.slice,deliveryId:scope.deliveryId,specPath:scope.spec},handleFile:proof.handleFile,nextAction,waitUntil,stageInput:input??null});
          const continuation=completion?'\nO transporte registrou conclusão real do mesmo filho. O envelope oficial já materializado em '+conclusionFile+' preserva o texto literal do evento final (SHA-256 '+completion.sha256+'). Confirme o mesmo handle/agentId com resume, use diretamente esse arquivo em capture-native, sem nova espera, cópia, agente ou receita. Depois siga apenas as transições legais do controlador; um capture não é PASS.':'';
@@ -269,7 +270,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
           }
          });
          const nextAfter=nextOperation(authorityNow());
-         noteRecovery(waiting?'wait-settled':completion?'settlement-finished':'settled',{...retry,turnId:outcome.turnId,outcome:nextAfter==='BLOCKED'?(waiting?'AUTHORITY_STILL_UNAVAILABLE':'AUTHORITY_BLOCKED'):'AUTHORITY_READABLE'});
+         noteRecovery(waiting?'wait-settled':settlement?'settlement-finished':'settled',{...retry,turnId:outcome.turnId,outcome:nextAfter==='BLOCKED'?(waiting?'AUTHORITY_STILL_UNAVAILABLE':'AUTHORITY_BLOCKED'):'AUTHORITY_READABLE'});
          if(nextAfter!=='BLOCKED'||waiting)continue;
         }
        }else if(proof)noteRecovery('refused',{action:'RESUME_NATIVE_OWNER',code:owner?.output?.code??'NATIVE_NEXT_ACTION_UNSAFE'});

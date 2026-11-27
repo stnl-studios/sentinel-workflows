@@ -812,7 +812,8 @@ export async function reserveDispatch(handle,{responseVariant=null,terminal=fals
       ?await capturedImplementationPrefix(now):null;
     if(now.record.phase!=='working' || (!auxiliary && now.record.runner!==null)
       || auxiliary && previousRound && !staleRetry && (now.record.runner.status!=='captured'
-        || !['TESTS_FAIL',...(productDrift?['TESTS_PASS']:[]),...(coveragePrefix?.testCoverageCorrection||coveragePrefix?.testCoverageClarification?['BLOCKED']:[])].includes(now.record.runner.resultStatus)
+        || !(recordedTestsFail(now.record.runner) || productDrift && now.record.runner.resultStatus==='TESTS_PASS'
+          || (coveragePrefix?.testCoverageCorrection || coveragePrefix?.testCoverageClarification) && now.record.runner.resultStatus==='BLOCKED')
         || now.record.runner.resultStatus==='TESTS_PASS'
           && productDrift.sourceRound!==previousRound
         || previousRound+(now.binding.normalization?.consumedInvocations??0)>=invocationLimit(now)))
@@ -1990,6 +1991,11 @@ export async function cleanup(handle) {
     readQuiet:()=>quiet(handle.specPath),registryCompletion:()=>completeRegistry(op)});
 }
 
+// A rejected conclusion may claim TESTS_FAIL while its observed recipe passed.
+// Only a recorded failure can spend another round of this same owner.
+const recordedTestsFail=runner=>runner?.resultStatus==='TESTS_FAIL'
+  && !['initial-rejection','findings-rejection'].includes(runner.captureClass);
+
 async function capturedComposition(op,{historicalEvidenceBytes=null}={}) {
   if(op.record.runner?.captureClass==='coverage-clarification-rejected')
     fail('FORMAL_RECOVERY_NOT_ELIGIBLE','coverage clarification did not supply admissible proof; publication and normalization are blocked');
@@ -2000,7 +2006,7 @@ async function capturedComposition(op,{historicalEvidenceBytes=null}={}) {
   const round=op.record.runner?.round;
   const resumed=resumptionOf(await requireA1(op))!==null;
   if(op.record.runner?.status!=='captured'
-    || auxiliary && op.record.runner.resultStatus==='TESTS_FAIL'
+    || auxiliary && recordedTestsFail(op.record.runner)
       && !resumed && round+(op.binding.normalization?.consumedInvocations??0)<invocationLimit(op))
     fail('OWNER_UNCERTAIN','native terminal result has not been captured');
   const image=await requireA1(op);
@@ -2145,7 +2151,7 @@ export async function publish(handle,{checkpoint=null,historicalEvidenceFile=nul
   const auxiliary=op.owner.operation!=='VALIDATE_SLICE';
   const round=op.record.runner?.round;
   if(op.record.runner?.status!=='captured'
-    || auxiliary && op.record.runner.resultStatus==='TESTS_FAIL'
+    || auxiliary && recordedTestsFail(op.record.runner)
       && !resumed && round+(op.binding.normalization?.consumedInvocations??0)<invocationLimit(op))
     fail('OWNER_UNCERTAIN','native terminal result has not been captured');
   if(historicalEvidenceFile!==null&&op.owner.operation!=='APPLY_FINDINGS')
@@ -2283,7 +2289,7 @@ export async function resume(handle) {
       ?'blocked':op.record.preparation?.candidateComposition
         && op.record.normalization?.status!=='settled'?'normalize':'publish',owner:op.owner,
     responseSha256:sha((await readOwnedFile(runner.responseFile)).bytes),
-    ...(['EXECUTE_SLICE','APPLY_FINDINGS'].includes(op.owner.operation) && runner.resultStatus==='TESTS_FAIL'
+    ...(['EXECUTE_SLICE','APPLY_FINDINGS'].includes(op.owner.operation) && recordedTestsFail(runner)
       && runner.round+(op.binding.normalization?.consumedInvocations??0)<invocationLimit(op)
       ?{nextAction:'reserve-dispatch'}:{}),
     ...(['EXECUTE_SLICE','APPLY_FINDINGS'].includes(op.owner.operation) && runner.productDrift
