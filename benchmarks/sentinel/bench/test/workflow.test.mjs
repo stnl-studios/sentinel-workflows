@@ -39,6 +39,16 @@ test('native runner checksum command uses exact bytes and an exit status, not tr
  fs.appendFileSync(file,'\n');
  assert.notEqual(spawnSync('/bin/sh',['-c',command],{encoding:'utf8'}).status,0);
 });
+test('formal terminal comparison opens only the two authorized files before a first read',async t=>{
+ const {m}=await mock(t),operation='VALIDATE_SLICE';
+ const authority=ready({state:'IMPLEMENTED_AWAITING_VALIDATION',normalHandoff:{operation,slice:'slice-01'}});
+ const prompt=stagePrompt({manifest:{...manifest,...m},operation,authority});
+ assert.match(prompt,/dois arquivos concretos e autorizados/);
+ assert.match(prompt,/compare os bytes em memória/);
+ assert.match(prompt,/Não use substituição de processo <\(\.\.\.\), \/dev\/fd/);
+ assert.match(prompt,/não uma rota alternativa após negativa de permissão/);
+ assert.match(prompt,/preserve a negativa/);
+});
 test('formal reservation takes terminal only on the exact last ready delivery, not the first of several',async t=>{
  const {m,spec}=await mock(t),operation='VALIDATE_SLICE',a={slice:'slice-02',deliveryId:'a'},b={slice:'slice-10',deliveryId:'b'};
  const passed={...a,formalStatus:'PASS',persistedValidation:'current',observedValidation:'current',evidenceSha256:'sha256:'+'a'.repeat(64)};
