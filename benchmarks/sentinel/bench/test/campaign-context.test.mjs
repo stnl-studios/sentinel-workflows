@@ -239,7 +239,7 @@ test('SIMULATED two empty waits still leave the full corrective retry on the sam
  assert.equal(new Set(dispatched.map(r=>r.threadId)).size,1);
  assert.equal(new Set(dispatched.map(r=>r.rawSha256)).size,1);
 });
-test('SIMULATED confirmed child conclusion replaces waiting with one exact same-owner recovery',async()=>{
+for(const disposition of ['observation','no-source','ambiguous'])test('SIMULATED native conclusion routes exact evidence without spending a wait: '+disposition,async()=>{
  const f=setup(),run=f.srv.runTurn.bind(f.srv),agentId='/root/execute_check';
  const scope={spec:f.authority().specPath,operation:'EXECUTE_SLICE',slice:'slice-01',activationId:'fixture-activation',
   deliveryId:'fixture-delivery',root:f.m.tmpDir,handleFile:path.join(f.m.tmpDir,'existing-handle.json')};
@@ -249,7 +249,7 @@ test('SIMULATED confirmed child conclusion replaces waiting with one exact same-
  f.services.inspectAuthority=()=>{const a=f.authority();if(ownerOpen)a.current={exitCode:1,output:{code:'OWNER_UNCERTAIN'}};return a;};
  f.services.nativeReceiptScope=(_m,a)=>a.current?.output?.normalHandoff?.operation==='EXECUTE_SLICE'?scope:null;
  f.services.readNativeReceipt=()=>({rawSha256:'same-receipt',handleFile:scope.handleFile});
- f.services.readNativeOwner=()=>({exitCode:0,output:{nextAction:'await-same-agent',phase:'running',agentId}});
+ f.services.readNativeOwner=()=>({exitCode:0,output:{nextAction:'await-same-agent',phase:'running',agentId,captureSource:disposition==='no-source'?null:'observation'}});
  f.services.wait=async()=>{};
  f.srv.runTurn=async o=>{
   if(o.input[0].text.startsWith('Retome apenas a tentativa')){
@@ -264,11 +264,19 @@ test('SIMULATED confirmed child conclusion replaces waiting with one exact same-
    for(const kind of ['started','completed'])emit({method:'item/completed',params:{...parent,item:{type:'subAgentActivity',agentThreadId:child.threadId,agentPath:agentId,kind}}});
    emit({method:'item/completed',params:{...child,item:{type:'agentMessage',phase:'final_answer',id:'item',text:literal}}});
    emit({method:'turn/completed',params:{threadId:child.threadId,turn:{id:child.turnId,status:'completed'}}});
+   if(disposition==='ambiguous')emit({method:'turn/completed',params:{threadId:child.threadId,turn:{id:'second-child-turn',status:'completed'}}});
    return sourceTurn;
   }
   return run(o);
  };
  const res=await f.run();
+ if(disposition!=='observation'){
+  assert.equal(res.status,'BLOCKED');
+  assert.equal(res.errorCode,disposition==='no-source'?'NATIVE_CONCLUDED_WITHOUT_CAPTURE_SOURCE':'NATIVE_CONCLUSION_UNCERTAIN');
+  assert.deepEqual(res.automaticRecovery.filter(e=>e.event.endsWith('dispatched')),[]);
+  if(disposition==='no-source')assert.deepEqual(JSON.parse(fs.readFileSync(scope.handleFile+'.completion.json')),{agentId,status:'completed',finalResponse:literal});
+  return;
+ }
  assert.equal(res.status,'PASS',res.error);
  const dispatched=res.automaticRecovery.filter(e=>e.event.endsWith('dispatched'));
  assert.deepEqual(dispatched.map(e=>e.action),['SETTLE_NATIVE_RESULT']);

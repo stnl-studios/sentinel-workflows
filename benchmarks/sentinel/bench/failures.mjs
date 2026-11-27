@@ -83,6 +83,8 @@ function classifyPrimaryFailure({error,errorCode,stopReason,status,oracle,provid
 
  if(scoped.events.some(e=>e.params?.item?.sandboxDenied))return{domain:'infrastructure',code:'NESTED_SANDBOX_UNAVAILABLE'};
  if(/DEADLINE|TURN_LIMIT|NO_PROGRESS|OBSERVED_TOKEN_LIMIT/.test(String(stopReason??'')))return{domain:'budget',code:stopReason,...context};
+ if(text==='NATIVE_CONCLUSION_UNCERTAIN')return{domain:'transport',code:text,...context};
+ if(text==='NATIVE_CONCLUDED_WITHOUT_CAPTURE_SOURCE')return{domain:'sentinel-boundary',code:text,defectAttribution:'not-established'};
  if(/^UNCERTAIN_TRANSPORT_/.test(text))return{domain:'transport',code:'UNCERTAIN_DISPATCH',...context};
  if(/DEADLINE|TURN_LIMIT|NO_PROGRESS|OBSERVED_TOKEN_LIMIT/.test(text))return{domain:'budget',code:text,...context};
  if(/TELEMETRY|MODEL_UNAVAILABLE|capture digest|CAPTURE|APPROVAL_MESSAGE|engine changed|invalid JSON/.test(text))return{domain:'harness',code:text};

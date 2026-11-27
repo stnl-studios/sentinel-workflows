@@ -9,6 +9,15 @@ test('authoritative transitions, no invented next slice',()=>{assert.equal(nextO
 test('closed requires both runtime sources and does not imply feature proof',()=>{assert.equal(nextOperation(closed),'CLOSED');assert.equal(nextOperation({...closed,current:{exitCode:1,output:{state:'SPEC_CLOSED'}}}),'BLOCKED');assert.equal(nextOperation({...closed,current:{exitCode:0,output:{state:'NO_EXECUTION'}}}),'BLOCKED')});
 test('draft must pass readiness, not skip into PLAN',()=>{assert.equal(nextOperation({...ready({state:'NO_EXECUTION'}),lifecycle:{exitCode:0,output:{lifecycle_status:'draft'}}}),'READINESS')});
 test('slice prompt consumes exact handoff; missing or mismatched blocks',()=>{const a=ready({state:'MATERIALIZED_PRISTINE',normalHandoff:{operation:'EXECUTE_SLICE',slice:'slice-07'}});assert.match(stagePrompt({manifest,operation:'EXECUTE_SLICE',authority:a}),/SLICE=slice-07/);assert.throws(()=>stagePrompt({manifest,operation:'VALIDATE_SLICE',authority:a}),/handoff/);assert.throws(()=>stagePrompt({manifest,operation:'CLOSE',authority:a}),/handoff/)});
+test('native dispatch binds immediately and gives the official verifier to the first child turn',()=>{
+ for(const operation of ['EXECUTE_SLICE','APPLY_FINDINGS','VALIDATE_SLICE']){
+  const authority=ready({state:'MATERIALIZED_PRISTINE',normalHandoff:{operation,slice:'slice-07'}});
+  const prompt=stagePrompt({manifest,operation,authority});
+  assert.match(prompt,/prompt original do spawn/);
+  assert.match(prompt,/primeira ação depois do spawn é bind-native/);
+  assert.match(prompt,/handle anterior pertence à fase concluída/);
+ }
+});
 test('capture uses official sha256 prefix, complete artifacts and binding',async t=>{const f=await mock(t);const c=capturePlan(f.m,f.spec,f.root);assert.deepEqual(c.snapshot.artifacts,f.snapshot.artifacts);const p=planApproverPrompt({requirements:'OS',capture:c});assert.ok(p.includes('Full plan'));assert.ok(p.includes('Full tasks'));assert.equal(c.captureSha256,f.capture.captureSha256)});
 test('approval fails on stale digest before invoking official writer',async t=>{const f=await mock(t);const c=capturePlan(f.m,f.spec,f.root),decision={decision:'APPROVE',captureSha256:c.captureSha256,reasons:['All covered'],missingCriteria:[]};assert.equal(approvePlan(f.m,f.spec,f.root,c,decision).status,'AWAITING_INDEPENDENT_REVIEW');fs.appendFileSync(f.file,' ');assert.throws(()=>approvePlan(f.m,f.spec,f.root,c,decision),/changed/) });
 test('strict external approval shape and truthful rejection',()=>{const d={decision:'APPROVE',captureSha256:'sha256:'+'a'.repeat(64),reasons:['complete'],missingCriteria:[]};assert.equal(parseApproval(JSON.stringify(d)).decision,'APPROVE');assert.throws(()=>parseApproval(JSON.stringify({...d,missingCriteria:['AC']})));assert.throws(()=>parseApproval(JSON.stringify({...d,extra:'authority'})));assert.throws(()=>parseApproval(JSON.stringify({...d,captureSha256:'a'.repeat(64)})));assert.equal(parseApproval(JSON.stringify({...d,decision:'REJECT',missingCriteria:['AC']})).decision,'REJECT')});

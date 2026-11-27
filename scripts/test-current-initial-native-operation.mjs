@@ -180,6 +180,18 @@ test(`Initial shared review input is frozen at reservation (${editBeforeReserve?
   assert.deepEqual(completed.image.inspection.deliveries.map(delivery=>delivery.formalStatus),['PASS','PASS']);
 });
 
+test('EC-1 launches one native turn and verify-native waits for its immediate authenticated bind',async t=>{
+  const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  const {started,dispatch}=await reserved(f,'stnl-current-native-judgment-v1');
+  const live=verifyNative(dispatch.originFile);
+  // Allow verifyNative to enter its unbound wait, then let the original parent bind.
+  await new Promise(resolve=>setTimeout(resolve,150));
+  await bindNative(started.handle,'one-native-turn');
+  assert.ok((await live).commands.length);
+  assert.equal((await resume(started.handle)).captureSource,'observation');
+});
+
 test('EC-1 EXECUTE generic inspection does not prove a different owner or replace native observation',async t=>{
   const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   await installCurrentInitial(f);
@@ -195,7 +207,9 @@ test('EC-1 EXECUTE generic inspection does not prove a different owner or replac
   await fs.writeFile(toolResult,JSON.stringify({agentId,status:'completed',finalResponse})+'\n');
   await assert.rejects(captureNative(started.handle,toolResult),
     error=>error.code==='ENOENT'&&/round-1\.observation\.json/u.test(error.message));
-  assert.equal((await resume(started.handle)).nextAction,'await-same-agent');
+  const waiting=await resume(started.handle);
+  assert.equal(waiting.nextAction,'await-same-agent');
+  assert.equal(waiting.captureSource,null);
 });
 
 test('EC-1 EXECUTE preserves stale evidence, then retries the same owner without treating stale as a verdict',async t=>{
@@ -210,7 +224,9 @@ test('EC-1 EXECUTE preserves stale evidence, then retries the same owner without
   assert.equal(divergence.diagnostic,'EVIDENCE_STALE');
   assert.equal(divergence.owner.operationAttemptId,owner.operationAttemptId);
   assert.ok(divergence.diff.some(item=>item.path==='src/pay.mjs'));
-  assert.equal((await resume(started.handle)).nextAction,'await-same-agent');
+  const divergent=await resume(started.handle);
+  assert.equal(divergent.nextAction,'await-same-agent');
+  assert.equal(divergent.captureSource,'divergence');
   await assert.rejects(begin({specPath:f.specPath,slice:owner.slice,operation:'EXECUTE_SLICE',
     expectedActivationId:owner.originActivationId}),error=>['OWNER_ACTIVE','OWNER_UNCERTAIN'].includes(error.code));
   const foreign=path.join(f.root,'foreign-tool.json');

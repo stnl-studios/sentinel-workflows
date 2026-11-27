@@ -19,7 +19,7 @@ export {semanticFingerprint,trajectoryProductHashes} from './checkpoint-fingerpr
 import{readApplyFindings}from'./apply-findings-read.mjs';
 import{readPriorProof}from'./prior-proof.mjs';
 import{nativeReceiptScope,readNativeReceipt,readNativeSuccessor}from'./native-operation-receipt.mjs';
-import{selectNativeCompletion,stageNativeCompletion}from'./native-completion.mjs';
+import{observeNativeConclusion,selectNativeCompletion,stageNativeCompletion}from'./native-completion.mjs';
 import{prepareCase,configureRunner}from'./prepare.mjs';import{AppServer}from'./app-server.mjs';import{CASES,verifyCase}from'./scenarios.mjs';import{collectUsage}from'./telemetry.mjs';
 import{inspectAuthority,nextOperation,allocatePlan,capturePlan,recoverUncapturedDraft,reviseRejectedPlan,approvePlan,stagePrompt,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
 const MAX_PENDING_RESULT_MS=5*60_000;
@@ -242,7 +242,16 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
        catch(error){noteRecovery('refused',{action:'RESUME_NATIVE_OWNER',code:error.code??error.message});}
        const nextAction=owner?.output?.nextAction;
        const ownerWaiting=nextAction==='await-same-agent'&&owner?.output?.phase==='running'&&typeof owner.output.agentId==='string'&&owner.output.agentId.length>0;
-       const completion=ownerWaiting&&!owner.output.priorTestCoverageClarification?selectNativeCompletion(nativeCompletionEvents,{parentThreadId:previous.threadId,parentTurnId:previous.turnId,agentId:owner.output.agentId}):null;
+       const observed=ownerWaiting&&!owner.output.priorTestCoverageClarification?observeNativeConclusion(nativeCompletionEvents,{parentThreadId:previous.threadId,parentTurnId:previous.turnId,agentId:owner.output.agentId}):null;
+       const completion=observed?.completion??null;
+       if(proof&&observed?.status==='uncertain'){
+        noteRecovery('refused',{action:'SETTLE_NATIVE_RESULT',code:'NATIVE_CONCLUSION_UNCERTAIN',activationId:scope.activationId,deliveryId:scope.deliveryId});
+        throw Object.assign(Error('NATIVE_CONCLUSION_UNCERTAIN'),{code:'NATIVE_CONCLUSION_UNCERTAIN',operation:scope.operation});
+       }
+       if(proof&&completion&&owner.output.captureSource===null){
+        noteRecovery('refused',{action:'SETTLE_NATIVE_RESULT',code:'NATIVE_CONCLUDED_WITHOUT_CAPTURE_SOURCE',activationId:scope.activationId,deliveryId:scope.deliveryId,completion:stageNativeCompletion(scope,completion)});
+        throw Object.assign(Error('NATIVE_CONCLUDED_WITHOUT_CAPTURE_SOURCE'),{code:'NATIVE_CONCLUDED_WITHOUT_CAPTURE_SOURCE',operation:scope.operation});
+       }
        const waiting=ownerWaiting&&!completion;
        const settlement=completion||nextAction==='publish';
        const alreadyDispatched=action=>state.automaticRecovery?.some(row=>['dispatched','settlement-dispatched'].includes(row.event)&&row.action===action&&row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId);

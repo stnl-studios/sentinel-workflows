@@ -2295,7 +2295,12 @@ export async function resume(handle) {
     ...(['EXECUTE_SLICE','APPLY_FINDINGS'].includes(op.owner.operation) && runner.productDrift
       && runner.resultStatus==='TESTS_PASS' && runner.round===runner.productDrift.sourceRound
       ?{nextAction:'reserve-dispatch'}:{})};
-  if(runner?.status==='running') return {phase:'running',nextAction:'await-same-agent',agentId:runner.agentId,...clarificationSource};
+  if(runner?.status==='running') {
+    // Presence is a routing hint, not verification. Capture authenticates the full source.
+    const has=name=>maybe(path.join(op.root,`round-${runner.round}.${name}.json`));
+    const captureSource=await has('divergence')?'divergence':await has('observation')?'observation':null;
+    return {phase:'running',nextAction:'await-same-agent',agentId:runner.agentId,captureSource,...clarificationSource};
+  }
   if(runner?.status==='reserved') return {phase:'dispatch-reserved',nextAction:'bind-same-agent-or-block'};
   if(runner?.status==='uncertain') return {phase:'uncertain',nextAction:'stop-and-diagnose'};
   return {phase,nextAction:'reserve-dispatch'};

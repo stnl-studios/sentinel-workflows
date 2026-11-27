@@ -67,7 +67,7 @@ test('EXECUTE dispatch gives its child a reservation-bound verification, not gen
  const active=operation=>({...authority,lifecycle:{exitCode:0,output:{lifecycle_status:'ready'}},
   current:{exitCode:0,output:{state:'ACTIVE',normalHandoff:{operation,slice:'slice-01'}}}});
  const p=stagePrompt({manifest,operation:'EXECUTE_SLICE',authority:active('EXECUTE_SLICE')});
- for(const text of ['SLICE=slice-01','No dispatch do filho execute_check','após bind-native oficial',
+ for(const text of ['SLICE=slice-01','No dispatch do filho execute_check','no primeiro turno independente',
   'o próprio filho chama uma única vez node VERIFICATION_HELPER verify-native --origin-file ORIGIN_FILE',
   'caminhos literais retornados pela mesma reserva','Inspect genérico do SPEC não autentica o owner ativo',
   'não substitui verify-native nem sua observação','BLOCKED sem a observação oficial',
