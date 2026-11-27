@@ -59,6 +59,26 @@ test('preparation helper comes from selected engine snapshot, not current engine
 
 test('runner source binding is explicit and missing binding cannot dispatch',()=>{const a=ready({state:'MATERIALIZED_PRISTINE',normalHandoff:{operation:'EXECUTE_SLICE',slice:'slice-01'}});const p=stagePrompt({manifest,operation:'EXECUTE_SLICE',authority:a});assert.ok(p.includes('/frozen/source/runner.toml'));assert.ok(p.includes('a'.repeat(64)));assert.match(p,/checkout externo/);assert.throws(()=>stagePrompt({manifest:{...manifest,runnerContract:null},operation:'EXECUTE_SLICE',authority:a}),/RUNNER_CONTRACT_BINDING_MISSING/);});
 
+test('only the exact authenticated unpublished first check avoids looking for its future published record',()=>{
+ const row={deliveryId:'actual',slice:'slice-02',evidenceSha256:null,persistedValidation:'unvalidated',counters:{implementationChecks:0,findingsChecks:0,validationAttempts:0,findings:0}};
+ const prompt=(operation,rows)=>stagePrompt({manifest,operation,authority:ready({
+  state:'MATERIALIZED_PRISTINE',normalHandoff:{operation,slice:'slice-02',deliveryId:'actual'},deliveries:rows
+ })});
+ const p=prompt('EXECUTE_SLICE',[row]);
+ assert.match(p,/round=1, previousCheck=null/);
+ assert.match(p,/mesmo owner\.deliveryId de authority\.delivery\.deliveryId/);
+ assert.match(p,/não é BLOCKED nem prova PASS/);
+ assert.match(p,/Dependências, evidências anteriores efetivamente exigidas/);
+ for(const rows of [[],[row,row],[{...row,evidenceSha256:undefined}],[{...row,evidenceSha256:'sha256:published'}],
+  [{...row,deliveryId:'other'}],[{...row,slice:'slice-01'}],[{...row,counters:{...row.counters,implementationChecks:1}}]])
+  assert.doesNotMatch(prompt('EXECUTE_SLICE',rows),/previousCheck=null/);
+ for(const operation of ['APPLY_FINDINGS','VALIDATE_SLICE']){
+  const other=prompt(operation,[row]);
+  assert.doesNotMatch(other,/previousCheck=null/);
+  assert.match(other,/quando uma evidência publicada for exigida/);
+ }
+});
+
 test('official verification calls preserve shell launch shape without rewriting environment',()=>{const prompt=stagePrompt({manifest,operation:'INIT',authority:ready({state:'NO_EXECUTION'})});assert.match(prompt,/Node como último comando/);assert.match(prompt,/sem cat\/echo\/exit após Node/);assert.match(prompt,/Não normalize nem reescreva variáveis/);assert.match(prompt,/preserve e pare sem repetir receita/);});
 
 test('typed draft input cause is preserved without admitting generic stale evidence',async t=>{

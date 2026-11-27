@@ -161,6 +161,17 @@ test(`Initial shared review input is frozen at reservation (${editBeforeReserve?
     return;
   }
   const measured=await verifyNative(dispatch.originFile);
+  const request=JSON.parse(await fs.readFile(dispatch.requestFile,'utf8'));
+  assert.equal(request.format,'stnl-current-initial-dispatch-v1');
+  assert.equal(request.round,1);
+  assert.equal(request.previousCheck,null);
+  assert.equal(request.owner.deliveryId,pristine.normalHandoff.deliveryId);
+  assert.equal(request.authority.delivery.deliveryId,request.owner.deliveryId);
+  assert.equal(pristine.deliveries.find(d=>d.deliveryId===request.owner.deliveryId).evidenceSha256,null);
+  await assert.rejects(inspectEvidence({originFile:dispatch.originFile,deliveryId:request.owner.deliveryId}),error=>
+    error.code==='EVIDENCE_SELECTION_NOT_FOUND'&&error.message==='selected delivery has no current evidence');
+  await assert.rejects(inspectEvidence({originFile:dispatch.originFile,deliveryId:started.handle.operationId}),error=>
+    error.code==='OWNER_MISMATCH');
   const {head,...result}=initialPayload(1);
   const response=path.join(f.root,'tool-result.json');
   const finalResponse=JSON.stringify({format:'stnl-current-native-judgment-v1',result:{...result,commands:measured.commands}});
@@ -169,6 +180,7 @@ test(`Initial shared review input is frozen at reservation (${editBeforeReserve?
   assert.equal((await publish(started.handle)).publication,'confirmed');
   const after=await inspectCurrentExecution(f.specPath);
   assert.equal(after.deliveries[0].auxiliaryStatus,'TESTS_PASS');
+  assert.equal((await inspectEvidence({specPath:f.specPath,deliveryId:request.owner.deliveryId})).evidenceSha256,after.deliveries[0].evidenceSha256);
   assert.equal(after.normalHandoff.operation,'VALIDATE_SLICE');
   const prior=await bConclude(f,'VALIDATE_SLICE');
   assert.equal(prior.image.inspection.deliveries[0].formalStatus,'PASS');
