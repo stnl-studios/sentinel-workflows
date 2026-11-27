@@ -1,4 +1,4 @@
-import{test}from'node:test';import assert from'node:assert/strict';import fs from'node:fs';import path from'node:path';import{spawnSync}from'node:child_process';import{fileURLToPath}from'node:url';import{sha256}from'../core.mjs';import{inspectAuthority,reviseRejectedPlan,reviseAfterIndependentReview,recoverUncapturedDraft,callPreparationExport,nextOperation,capturePlan,approvePlan,parseApproval,bindPlanVerdict,stagePrompt,planApproverPrompt}from'../workflow.mjs';
+import{test}from'node:test';import assert from'node:assert/strict';import fs from'node:fs';import path from'node:path';import{spawnSync}from'node:child_process';import{fileURLToPath}from'node:url';import{sha256}from'../core.mjs';import{inspectAuthority,reviseRejectedPlan,reviseAfterIndependentReview,recoverUncapturedDraft,callPreparationExport,nextOperation,capturePlan,approvePlan,parseApproval,bindPlanVerdict,nativeInitialWorkPrompt,stagePrompt,planApproverPrompt}from'../workflow.mjs';
 const base=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../temp/bench-workflow-tests');
 const ready=(current)=>({specPath:'/work/specs/case',lifecycle:{exitCode:0,output:{lifecycle_status:'ready',execution_state:'EMPTY',legal_execution_operations:['PLAN']}},current:{exitCode:0,output:current}});
 const closed={specPath:'/work/specs/case',lifecycle:{exitCode:0,output:{lifecycle_status:'closed',execution_state:'NOT_APPLICABLE',normal_handoff:null}},current:{exitCode:0,output:{state:'SPEC_CLOSED'}}};
@@ -16,6 +16,16 @@ test('native dispatch binds immediately and gives the official verifier to the f
   assert.match(prompt,/prompt original do spawn/);
   assert.match(prompt,/primeira ação depois do spawn é bind-native/);
   assert.match(prompt,/handle anterior pertence à fase concluída/);
+ }
+});
+test('initial owner recovery keeps implementation and diff ahead of the first independent check',()=>{
+ const resume=(operation,phase,nextAction)=>nativeInitialWorkPrompt({operation},{phase,nextAction});
+ const prompt=resume('EXECUTE_SLICE','working','reserve-dispatch');
+ assert.match(prompt,/complete somente o trabalho restante/);
+ assert.match(prompt,/Não despache verificador sobre a base intacta/);
+ assert.match(prompt,/Não repita begin/);
+ for(const [operation,phase,action] of [['APPLY_FINDINGS','working','reserve-dispatch'],['EXECUTE_SLICE','captured','reserve-dispatch'],['EXECUTE_SLICE','running','await-same-agent']]){
+  assert.equal(resume(operation,phase,action),'');
  }
 });
 test('multi-slice plan authors check whole-draft ownership without reassigning regression coverage',async t=>{

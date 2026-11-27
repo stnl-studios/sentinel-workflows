@@ -22,7 +22,7 @@ import{nativeReceiptScope,readNativeReceipt,readNativeSuccessor}from'./native-op
 import{observeNativeConclusion,selectNativeCompletion,stageNativeCompletion}from'./native-completion.mjs';
 import{planReviewCorrection}from'./plan-review-correction.mjs';
 import{prepareCase,configureRunner}from'./prepare.mjs';import{AppServer}from'./app-server.mjs';import{CASES,verifyCase}from'./scenarios.mjs';import{collectUsage}from'./telemetry.mjs';
-import{inspectAuthority,nextOperation,allocatePlan,capturePlan,isEditableDraftCaptureError,recoverUncapturedDraft,reviseRejectedPlan,reviseAfterIndependentReview,approvePlan,stagePrompt,nativeCoverageRepairPrompt,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
+import{inspectAuthority,nextOperation,allocatePlan,capturePlan,isEditableDraftCaptureError,recoverUncapturedDraft,reviseRejectedPlan,reviseAfterIndependentReview,approvePlan,stagePrompt,nativeInitialWorkPrompt,nativeCoverageRepairPrompt,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
 const MAX_PENDING_RESULT_MS=5*60_000;
 const MAX_PLAN_CORRECTIONS_PER_KIND=2;
 // Legacy checkpoints retain the conservative old shared limit. Fresh plans
@@ -282,7 +282,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
          const captureCommand=completion?[process.execPath,scope.runtime,'capture-native','--handle',proof.handleFile,'--tool-result-file',conclusionFile]
           .map(value=>"'"+value.replaceAll("'","'\\''")+"'").join(' '):null;
          const continuation=completion?'\nO transporte registrou conclusão real do mesmo filho. O envelope oficial já materializado preserva o texto literal do evento final. Confirme o mesmo handle/agentId com resume e execute a captura oficial abaixo, sem editar o envelope, recalcular checksum do arquivo, chamar validate-native-response no pai, esperar, copiar, criar agente ou repetir receita. O próprio capture-native autentica o escopo e a prova; não trate a captura como PASS. Depois siga apenas as transições legais do controlador.\n'+captureCommand:'';
-         const outcome=await turn(scope.operation,prompt+nativeCoverageRepairPrompt(scope,owner.output)+continuation,root.role,previous.threadId,null,retry,input??null,()=>{
+         const outcome=await turn(scope.operation,prompt+nativeInitialWorkPrompt(scope,owner.output)+nativeCoverageRepairPrompt(scope,owner.output)+continuation,root.role,previous.threadId,null,retry,input??null,()=>{
           const freshProof=api.readNativeReceipt(scope),freshOwner=api.readNativeOwner(m,scope);
           if(freshProof.rawSha256!==proof.rawSha256||freshProof.handleFile!==proof.handleFile||
              freshOwner.exitCode!==0||digest(freshOwner.output)!==digest(owner.output))throw Error('RECOVERY_OWNER_BINDING_CHANGED');
