@@ -285,3 +285,46 @@ for(const disposition of ['observation','no-source','ambiguous'])test('SIMULATED
  assert.equal(proof.sha256,sha256(literal));
  assert.equal(proof.text,undefined);
 });
+
+for(const mode of ['bound','wrong-digest','wrong-model','parent-only'])test('SIMULATED technical review returns only the same approved draft to author: '+mode,async()=>{
+ let offered=false,emit;
+ const f=setup({stall:stage=>stage==='REVIEW_PLAN'&&!offered}),run=f.srv.runTurn.bind(f.srv);
+ f.services.serverFactory=o=>{emit=o.onEvent;return f.srv;};
+ let revised=0;
+ f.services.reviseAfterIndependentReview=(_m,_spec,root,plan,verdict,quiet)=>{
+  assert.equal(root,f.m.workspace+'/candidate');
+  assert.equal(plan.captureSha256,f.captures[0].captureSha256);
+  assert.equal(verdict.captureSha256,plan.captureSha256);
+  assert.deepEqual(quiet,{providerTurnCompleted:true,transportIdle:true});
+  revised++;
+  return {draftRoot:f.m.workspace+'/draft'};
+ };
+ f.srv.runTurn=async o=>{
+  const isReview=o.input[0].text.includes('REVIEW_PLAN')&&!o.threadId.startsWith('review-');
+  if(mode!=='bound'&&offered&&isReview)offered=false;
+  const r=await run(o);
+  if(!isReview||offered)return r;
+  offered=true;
+  const parent={threadId:r.threadId,turnId:r.turnId},child={threadId:'independent-'+r.turnId,turnId:'child-turn-'+r.turnId};
+  const role=f.m.profile.roles.plan_review;
+  const row={type:'subAgentActivity',agentThreadId:child.threadId,agentPath:'/root/plan_review_1',model:mode==='wrong-model'?'not-the-profile':role.model,reasoningEffort:role.effort};
+  for(const kind of ['started','completed'])emit({method:'item/completed',params:{...parent,item:{...row,kind}}});
+  const text=JSON.stringify({format:'stnl-bench-plan-correction-v1',decision:'REVISE_DRAFT',
+   captureSha256:mode==='wrong-digest'?'sha256:'+'0'.repeat(64):f.captures[0].captureSha256,
+   reason:'The approved read/write acceptance criterion is tested at the wrong boundary.'});
+  emit({method:'item/completed',params:{...(mode==='parent-only'?parent:child),item:{type:'agentMessage',phase:'final_answer',id:'literal-'+r.turnId,text}}});
+  emit({method:'turn/completed',params:{threadId:child.threadId,turn:{id:child.turnId,status:'completed'}}});
+  return r;
+ };
+ const r=await f.run();
+ assert.equal(r.status,mode==='bound'?'PASS':'BLOCKED',r.error);
+ assert.equal(revised,mode==='bound'?1:0);
+ assert.equal(f.calls.filter(x=>x==='allocate').length,1);
+ assert.equal(f.captures.length,mode==='bound'?2:1);
+ if(mode==='bound'){
+  assert.notEqual(f.captures[0].captureSha256,f.captures[1].captureSha256);
+  assert.equal(f.calls.filter(x=>x?.approve).length,2);
+  assert.match(requests(f).find(x=>x.stage==='REVIEW_PLAN'&&x.prompt.includes('agente com nome exato plan_review_2')).prompt,/REVISE_DRAFT/);
+  assert.equal(f.checkpoint().planHistory.length,1);
+ }
+});

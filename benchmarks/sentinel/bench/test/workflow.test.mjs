@@ -1,4 +1,4 @@
-import{test}from'node:test';import assert from'node:assert/strict';import fs from'node:fs';import path from'node:path';import{fileURLToPath}from'node:url';import{sha256}from'../core.mjs';import{inspectAuthority,reviseRejectedPlan,recoverUncapturedDraft,callPreparationExport,nextOperation,capturePlan,approvePlan,parseApproval,bindPlanVerdict,stagePrompt,planApproverPrompt}from'../workflow.mjs';
+import{test}from'node:test';import assert from'node:assert/strict';import fs from'node:fs';import path from'node:path';import{fileURLToPath}from'node:url';import{sha256}from'../core.mjs';import{inspectAuthority,reviseRejectedPlan,reviseAfterIndependentReview,recoverUncapturedDraft,callPreparationExport,nextOperation,capturePlan,approvePlan,parseApproval,bindPlanVerdict,stagePrompt,planApproverPrompt}from'../workflow.mjs';
 const base=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../temp/bench-workflow-tests');
 const ready=(current)=>({specPath:'/work/specs/case',lifecycle:{exitCode:0,output:{lifecycle_status:'ready',execution_state:'EMPTY',legal_execution_operations:['PLAN']}},current:{exitCode:0,output:current}});
 const closed={specPath:'/work/specs/case',lifecycle:{exitCode:0,output:{lifecycle_status:'closed',execution_state:'NOT_APPLICABLE',normal_handoff:null}},current:{exitCode:0,output:{state:'SPEC_CLOSED'}}};
@@ -44,7 +44,7 @@ test('recovery requires live quiet-provider observation, not merely an old error
 async function rejectedMock(t){
  const f=await recoveryMock(t);fs.copyFileSync(f.file,f.paths.capture);f.capture={...f.capture,snapshotPath:f.paths.capture};
  const runtime=path.join(f.m.codexHome,'skills','stnl-execution-planner','runtime','preparation-draft.mjs');
- fs.writeFileSync(runtime,`import fs from 'node:fs';export async function preparationDraftPaths(){return ${JSON.stringify(f.paths)}};export async function revisePreparationDraft(){const archive=${JSON.stringify(f.paths.capture+'.history/rejected')};fs.mkdirSync(archive,{recursive:true});fs.copyFileSync(${JSON.stringify(f.paths.capture)},archive+'/capture.json');fs.unlinkSync(${JSON.stringify(f.paths.capture)});return {status:'EDITABLE_DRAFT',draftRoot:${JSON.stringify(f.root)},archivedCapture:archive,approvalRequired:true,executionAuthority:false};}`);
+ fs.writeFileSync(runtime,`import fs from 'node:fs';export async function preparationDraftPaths(){return ${JSON.stringify(f.paths)}};export async function revisePreparationDraft(){const archive=${JSON.stringify(f.paths.capture+'.history/rejected')};fs.mkdirSync(archive,{recursive:true});fs.copyFileSync(${JSON.stringify(f.paths.capture)},archive+'/capture.json');fs.unlinkSync(${JSON.stringify(f.paths.capture)});const approval=${JSON.stringify(f.paths.approval)};if(fs.existsSync(approval)){fs.copyFileSync(approval,archive+'/approval.json');fs.unlinkSync(approval);}return {status:'EDITABLE_DRAFT',draftRoot:${JSON.stringify(f.root)},archivedCapture:archive,approvalRequired:true,executionAuthority:false};}`);
  const decision={decision:'REJECT',captureSha256:f.capture.captureSha256,reasons:['Missing criterion'],missingCriteria:['AC2']};return{...f,decision};
 }
 test('rejected capture revision archives exact bytes and demands fresh approval',async t=>{const f=await rejectedMock(t),bytes=fs.readFileSync(f.paths.capture);const r=reviseRejectedPlan(f.m,f.spec,f.root,f.capture,f.decision,quiet);assert.equal(r.status,'EDITABLE_DRAFT');assert.equal(r.approvalRequired,true);assert.deepEqual(fs.readFileSync(path.join(r.archivedCapture,'capture.json')),bytes);assert.equal(fs.existsSync(f.paths.capture),false);assert.equal(fs.existsSync(f.paths.approval),false);});
@@ -85,4 +85,20 @@ test('model verdict rejects literal and escaped duplicate keys without changing 
  const verdict={decision:'APPROVE',reasons:['"decision": quoted'],missingCriteria:[]};
  assert.deepEqual(bindPlanVerdict(JSON.stringify(verdict),hash),{...verdict,captureSha256:hash});
  for(const key of ['decision',String.raw`decisi\u006fn`])assert.throws(()=>bindPlanVerdict(`{"decision":"REJECT","${key}":"APPROVE","reasons":["x"],"missingCriteria":[]}`,hash),/INVALID_PLAN_APPROVER_VERDICT/);
+});
+
+
+test('review-blocked preparation archives exact capture and approval, never reuses either',async t=>{
+ const f=await rejectedMock(t),bytes=fs.readFileSync(f.paths.capture);
+ const approved={...f.capture,approvedCaptureSha256:f.capture.captureSha256};
+ const approval=JSON.stringify({format:'stnl-user-draft-approval-v1',captureSha256:approved.captureSha256})+'\n';
+ fs.writeFileSync(f.paths.approval,approval);
+ const verdict={format:'stnl-bench-plan-correction-v1',decision:'REVISE_DRAFT',captureSha256:approved.captureSha256,reason:'Proof targets the wrong obligation.'};
+ assert.throws(()=>reviseAfterIndependentReview(f.m,f.spec,f.root,approved,{...verdict,captureSha256:'other'},quiet),/PLAN_REVIEW_CORRECTION_INVALID/);
+ assert.equal(fs.readFileSync(f.paths.approval,'utf8'),approval);
+ const r=reviseAfterIndependentReview(f.m,f.spec,f.root,approved,verdict,quiet);
+ assert.equal(fs.readFileSync(path.join(r.archivedCapture,'approval.json'),'utf8'),approval);
+ assert.deepEqual(fs.readFileSync(path.join(r.archivedCapture,'capture.json')),bytes);
+ assert.equal(fs.existsSync(f.paths.approval),false);
+ assert.equal(fs.existsSync(f.paths.capture),false);
 });

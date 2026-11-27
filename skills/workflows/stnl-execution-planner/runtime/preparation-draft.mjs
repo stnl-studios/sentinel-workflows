@@ -182,6 +182,12 @@ export async function revisePreparationDraft(options){
   }
   let captured;try{captured=await readOwnedFile(paths.capture);}catch(error){if(error.code!=='ENOENT')throw error;}
   let approved;try{approved=await readOwnedFile(paths.approval);}catch(error){if(error.code!=='ENOENT')throw error;}
+  if(options.expectedRevision!==undefined){
+   const expected=options.expectedRevision;
+   if(!expected||!captured||hash(captured.bytes)!==expected.captureSha256||
+     (approved?hash(approved.bytes):null)!==expected.approvalSha256)
+    throw Object.assign(Error('Draft controls differ from the expected revision'),{code:'DRAFT_REVISION_CHANGED'});
+  }
   if(!captured){if(approved)fail('Approval without capture must be recovered, not revised');return {status:'EDITABLE_DRAFT',draftRoot:binding.draftRoot,executionAuthority:false};}
   const snapshot=parseStrictJson(captured.bytes.toString('utf8'));
   if(snapshot.format!=='stnl-draft-capture-v1'||snapshot.draftRoot!==binding.draftRoot

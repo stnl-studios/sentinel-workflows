@@ -20,8 +20,9 @@ import{readApplyFindings}from'./apply-findings-read.mjs';
 import{readPriorProof}from'./prior-proof.mjs';
 import{nativeReceiptScope,readNativeReceipt,readNativeSuccessor}from'./native-operation-receipt.mjs';
 import{observeNativeConclusion,selectNativeCompletion,stageNativeCompletion}from'./native-completion.mjs';
+import{planReviewCorrection}from'./plan-review-correction.mjs';
 import{prepareCase,configureRunner}from'./prepare.mjs';import{AppServer}from'./app-server.mjs';import{CASES,verifyCase}from'./scenarios.mjs';import{collectUsage}from'./telemetry.mjs';
-import{inspectAuthority,nextOperation,allocatePlan,capturePlan,recoverUncapturedDraft,reviseRejectedPlan,approvePlan,stagePrompt,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
+import{inspectAuthority,nextOperation,allocatePlan,capturePlan,recoverUncapturedDraft,reviseRejectedPlan,reviseAfterIndependentReview,approvePlan,stagePrompt,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
 const MAX_PENDING_RESULT_MS=5*60_000;
 export const BASE=fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'));
 // Field completeness covers collected response records, not exhaustive consumption.
@@ -93,7 +94,7 @@ export function createCampaignBudget(limit){
  };
 }
 export async function executeCase({manifest:m,campaignDeadline,requirements,campaignBudget,providerWindows=null,resumeState=null,resumeAuthorization=null,services={}}){
- const api={serverFactory:options=>new AppServer(options),collectUsage,inspectAuthority,verifyCase,allocatePlan,capturePlan,recoverUncapturedDraft,reviseRejectedPlan,approvePlan,configureRunner,readApplyFindings,readPriorProof,nativeReceiptScope,readNativeReceipt,readNativeOwner:(m,scope)=>runtime(m,scope.operation==='VALIDATE_SLICE'?'stnl-slice-quality-manager':'stnl-slice-executor','execution-current-operation.mjs',['resume','--handle',scope.handleFile]),inspectEvidence:(m,spec,id)=>{
+ const api={serverFactory:options=>new AppServer(options),collectUsage,inspectAuthority,verifyCase,allocatePlan,capturePlan,recoverUncapturedDraft,reviseRejectedPlan,reviseAfterIndependentReview,approvePlan,configureRunner,readApplyFindings,readPriorProof,nativeReceiptScope,readNativeReceipt,readNativeOwner:(m,scope)=>runtime(m,scope.operation==='VALIDATE_SLICE'?'stnl-slice-quality-manager':'stnl-slice-executor','execution-current-operation.mjs',['resume','--handle',scope.handleFile]),inspectEvidence:(m,spec,id)=>{
   const result=runtime(m,'stnl-slice-executor','execution-current-operation.mjs',['inspect-evidence','--spec-path',spec,'--delivery-id',id]);
   if(result.exitCode!==0)throw Object.assign(Error(result.output?.reason??'Evidence inspection failed'),{code:result.output?.code});
   return result.output;
@@ -340,8 +341,24 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
     }
     if(state.plan.phase==='APPROVED'){
      assertCapture();
-     await advance('REVIEW_PLAN',authority,stagePrompt({manifest:m,operation:'REVIEW_PLAN',authority,plan:state.plan}));
-     if(nextOperation(authorityNow())!=='PLAN'){state.plan.phase='REVIEWED';save();}
+     const plan=state.plan;
+     const review=await advance('REVIEW_PLAN',authority,stagePrompt({manifest:m,operation:'REVIEW_PLAN',authority,plan}));
+     const nextAuthority=authorityNow(),nextStage=nextOperation(nextAuthority);
+     if(nextStage!=='PLAN'){state.plan.phase='REVIEWED';save();continue;}
+     const correction=planReviewCorrection(nativeCompletionEvents,review,plan,m.profile.roles.plan_review);
+     if(correction&&nextAuthority.specPath===authority.specPath&&server.active==null&&!server.closed){
+      if((plan.corrections??0)>=2)throw Error('PLAN_REJECTION_LIMIT');
+      assertCapture();
+      const {verdict,completion}=correction;
+      const receipt='plan-review-correction-'+state.turns+'.json';
+      writeOnce(confined(m.evidence,receipt),{verdict,completion,parentThreadId:review.threadId,parentTurnId:review.turnId});
+      await effect('revise-independently-reviewed-plan',{captureSha256:plan.captureSha256,receipt},()=>{
+       const revised=api.reviseAfterIndependentReview(m,authority.specPath,plan.candidateExecutionRoot,plan,verdict,{providerTurnCompleted:true,transportIdle:server.active==null&&!server.closed});
+       state.planHistory??=[];state.planHistory.push({...plan,reviewCorrection:receipt});
+       state.plan={candidateExecutionRoot:plan.candidateExecutionRoot,draftRoot:revised.draftRoot,phase:'AUTHOR',corrections:(plan.corrections??0)+1,feedback:JSON.stringify(verdict)};
+       state.unchanged=0;return revised;
+      });
+     }
      continue;
     }
     throw Error('REVIEWED_PLAN_NOT_ACTIVATED');
