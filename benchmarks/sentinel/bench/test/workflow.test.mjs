@@ -18,6 +18,32 @@ test('native dispatch binds immediately and gives the official verifier to the f
   assert.match(prompt,/handle anterior pertence à fase concluída/);
  }
 });
+test('formal reservation takes terminal only on the exact last ready delivery, not the first of several',async t=>{
+ const {m,spec}=await mock(t),operation='VALIDATE_SLICE',a={slice:'slice-02',deliveryId:'a'},b={slice:'slice-10',deliveryId:'b'};
+ const passed={...a,formalStatus:'PASS',persistedValidation:'current',observedValidation:'current',evidenceSha256:'sha256:'+'a'.repeat(64)};
+ const next={...b,formalStatus:null};
+ const scope={operation,runtime:path.join(m.codexHome,'quality.mjs'),handleFile:path.join(m.tmpDir,'exact-handle.json'),
+  activationId:'binding',spec};
+ const p=(selected,deliveries,completed,successor=false)=>stagePrompt({manifest:{...manifest,...m,deadline:Date.now()+30000},operation,
+  authority:ready({state:'IMPLEMENTED_AWAITING_VALIDATION',normalHandoff:{operation,...selected},deliveries,completed}),
+  nativeScope:{...scope,...selected,...(successor?{successor:true}:{})}});
+ const command=prompt=>prompt.split('\n').find(line=>line.includes('chamada oficial de reserva:'));
+ const local=p(a,[next,a],[]),terminal=p(b,[next,passed],[]);
+ assert.match(local,/Seleção formal da bancada: LOCAL/);
+ assert.doesNotMatch(command(local),/--terminal/);
+ assert.match(terminal,/Seleção formal da bancada: TERMINAL/);
+ assert.match(command(terminal),/'reserve-dispatch'.+'--terminal'$/u);
+ assert.match(p(b,[next],[passed]),/Seleção formal da bancada: TERMINAL/);
+ for(const [selected,active,archived] of [[b,[next,a],[]],[b,[next,{...passed,observedValidation:'revalidation-required'}],[]],
+  [b,[next,{...passed,slice:'slice-010'}],[]],[b,[next,{...passed,deliveryId:'b'}],[]],[b,[passed],[]],[b,[next],null]]){
+  const unknown=p(selected,active,archived);
+  assert.match(unknown,/Seleção formal da bancada: LOCAL/);
+  assert.doesNotMatch(command(unknown),/--terminal/);
+ }
+ const successor=p(b,[next,passed],[],true);
+ assert.match(successor,/preserve exatamente a seleção local ou terminal/);
+ assert.equal(command(successor),undefined);
+});
 test('capture uses official sha256 prefix, complete artifacts and binding',async t=>{const f=await mock(t);const c=capturePlan(f.m,f.spec,f.root);assert.deepEqual(c.snapshot.artifacts,f.snapshot.artifacts);const p=planApproverPrompt({requirements:'OS',capture:c});assert.ok(p.includes('Full plan'));assert.ok(p.includes('Full tasks'));assert.equal(c.captureSha256,f.capture.captureSha256)});
 test('approval fails on stale digest before invoking official writer',async t=>{const f=await mock(t);const c=capturePlan(f.m,f.spec,f.root),decision={decision:'APPROVE',captureSha256:c.captureSha256,reasons:['All covered'],missingCriteria:[]};assert.equal(approvePlan(f.m,f.spec,f.root,c,decision).status,'AWAITING_INDEPENDENT_REVIEW');fs.appendFileSync(f.file,' ');assert.throws(()=>approvePlan(f.m,f.spec,f.root,c,decision),/changed/) });
 test('strict external approval shape and truthful rejection',()=>{const d={decision:'APPROVE',captureSha256:'sha256:'+'a'.repeat(64),reasons:['complete'],missingCriteria:[]};assert.equal(parseApproval(JSON.stringify(d)).decision,'APPROVE');assert.throws(()=>parseApproval(JSON.stringify({...d,missingCriteria:['AC']})));assert.throws(()=>parseApproval(JSON.stringify({...d,extra:'authority'})));assert.throws(()=>parseApproval(JSON.stringify({...d,captureSha256:'a'.repeat(64)})));assert.equal(parseApproval(JSON.stringify({...d,decision:'REJECT',missingCriteria:['AC']})).decision,'REJECT')});
