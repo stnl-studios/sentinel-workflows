@@ -94,6 +94,10 @@ test('Initial execution reserves the response variant, not the Initial request f
  const text=stagePrompt({...args,nativeScope:scope});
  assert.match(text,/'reserve-dispatch' '--handle' '\/fixture\/my handle\.json' '--response-variant' 'stnl-current-native-judgment-v1'/);
  assert.match(text,/bind-native use apenas --handle e --agent-id/);
+ assert.match(text,/'bind-native' '--handle' '\/fixture\/my handle\.json' '--agent-id' 'CAMINHO_EXATO_DO_AGENTE'/);
+ assert.match(text,/uma vez e dentro do prazo original, para o MESMO filho/);
+ assert.match(text,/Não repita a reserva, o spawn ou a receita/);
+
  assert.doesNotMatch(stagePrompt({...args,nativeScope:{...scope,successor:true}}),/Quando a reserva estiver admitida, use esta chamada literal/);
 });
 test('quiet APPLY starts this activation once, never looks for a previous formal handle',async t=>{

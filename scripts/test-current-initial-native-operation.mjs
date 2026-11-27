@@ -1,3 +1,4 @@
+import {nativeBindPrompt} from '../benchmarks/sentinel/bench/workflow.mjs';
 import {readApplyFindings} from '../benchmarks/sentinel/bench/apply-findings-read.mjs';
 import {readPriorProof} from '../benchmarks/sentinel/bench/prior-proof.mjs';
 import {beginWithReceipt,readNativeReceipt,readNativeSuccessor} from '../benchmarks/sentinel/bench/native-operation-receipt.mjs';
@@ -213,7 +214,18 @@ test('absolute native bind wait accepts a late matching bind without a second ch
     '--bind-wait-until',String(until)],{cwd:f.root});
   await new Promise(resolve=>setTimeout(resolve,300));
   await assert.rejects(fs.lstat(verification),error=>error.code==='ENOENT');
-  await bindNative(started.handle,'first-verify-after-late-bind');
+  const handleFile=path.join(f.root,'tmp','bench-native-activation-d37a-4d39-delivery.handle.json');
+  await fs.writeFile(handleFile,JSON.stringify(started.handle));
+  const agentId='first-verify-after-late-bind';
+  const bindArgs=['bind-native','--handle',handleFile.replace('-d37a-4d39',''),'--agent-id',agentId];
+  await assert.rejects(run(process.execPath,[operationCli,...bindArgs],{cwd:f.root}),e=>JSON.parse(e.stdout).code==='ENOENT');
+  await assert.rejects(fs.lstat(verification),e=>e.code==='ENOENT');
+  // The benchmark-supplied literal bind reuses the actual handle and same verifier.
+  const command=nativeBindPrompt({runtime:operationCli,handleFile}).trimEnd().split('\n').at(-1)
+    .replace("'CAMINHO_EXATO_DO_AGENTE'", "'"+agentId+"'");
+  const bound=JSON.parse((await run('/bin/sh',['-c',command],{cwd:f.root})).stdout);
+  assert.equal(bound.phase,'running');
+  assert.equal(bound.originFile,dispatch.originFile);
   const result=JSON.parse((await processResult).stdout);
   assert.equal(result.status,'completed');
   assert.equal(result.agentId,'first-verify-after-late-bind');
