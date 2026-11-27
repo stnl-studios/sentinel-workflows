@@ -24,6 +24,15 @@ import{planReviewCorrection}from'./plan-review-correction.mjs';
 import{prepareCase,configureRunner}from'./prepare.mjs';import{AppServer}from'./app-server.mjs';import{CASES,verifyCase}from'./scenarios.mjs';import{collectUsage}from'./telemetry.mjs';
 import{inspectAuthority,nextOperation,allocatePlan,capturePlan,isEditableDraftCaptureError,recoverUncapturedDraft,reviseRejectedPlan,reviseAfterIndependentReview,approvePlan,stagePrompt,nativeCoverageRepairPrompt,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
 const MAX_PENDING_RESULT_MS=5*60_000;
+const MAX_PLAN_CORRECTIONS_PER_KIND=2;
+// Legacy checkpoints retain the conservative old shared limit. Fresh plans
+// track typed capture repairs separately from independently rejected content.
+const captureRepairs=plan=>plan.captureRepairs??plan.corrections??0;
+const reviewRepairs=plan=>plan.reviewRepairs??plan.corrections??0;
+function nextPlanDraft(plan,draftRoot,feedback){
+ return {candidateExecutionRoot:plan.candidateExecutionRoot,draftRoot,phase:'AUTHOR',feedback,
+  corrections:(plan.corrections??0)+1,captureRepairs:captureRepairs(plan),reviewRepairs:reviewRepairs(plan)+1};
+}
 export const BASE=fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'));
 // Field completeness covers collected response records, not exhaustive consumption.
 export function usageMayBeUnreported(usage,pending){
@@ -300,7 +309,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
     throw Object.assign(Error('SENTINEL_AUTHORITY_BLOCKED'),{code,operation:'inspect-authority'});
    }
    if(operation==='PLAN'){
-    if(!state.plan){if(resuming)throw Error('RESUME_PLAN_ALLOCATION_NOT_AUTHORIZED');await effect('allocate-plan',{specPath:authority.specPath},async()=>{const allocated=await api.allocatePlan(m,authority.specPath);state.plan={...allocated,phase:'AUTHOR'};return allocated;});}
+    if(!state.plan){if(resuming)throw Error('RESUME_PLAN_ALLOCATION_NOT_AUTHORIZED');await effect('allocate-plan',{specPath:authority.specPath},async()=>{const allocated=await api.allocatePlan(m,authority.specPath);state.plan={...allocated,phase:'AUTHOR',captureRepairs:0,reviewRepairs:0};return allocated;});}
     if(!['AUTHOR','CAPTURED','APPROVED','REVIEWED'].includes(state.plan.phase))throw Error('PLAN_PHASE_REQUIRES_RECONCILIATION');
     if(state.plan.phase==='AUTHOR'){
      if(state.plan.captureSha256||state.plan.snapshotPath||state.lastEffect?.name==='capture-plan')throw Error('AUTHOR_HAS_IMMUTABLE_CAPTURE');
@@ -310,10 +319,10 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
      try{await effect('capture-plan',{specPath:authority.specPath,root:state.plan.candidateExecutionRoot},async()=>{const captured=await api.capturePlan(m,authority.specPath,state.plan.candidateExecutionRoot);state.plan={...state.plan,...captured,phase:'CAPTURED'};return captured;});}
      catch(error){
       ledger.append('capture-refused',{pendingEffect:state.pendingEffect,code:error.code??null,operation:error.operation??null,reasonCode:error.reasonCode??null,message:error.message});
-      if(!isEditableDraftCaptureError(error)||(state.plan.corrections??0)>=2)throw error;
+      if(!isEditableDraftCaptureError(error)||captureRepairs(state.plan)>=MAX_PLAN_CORRECTIONS_PER_KIND)throw error;
       const rejected=structuredClone(state.pendingEffect);ledger.append('draft-recovery-intent',{rejected,turnId:authored.turnId,threadId:authored.threadId});
       const recovered=api.recoverUncapturedDraft(m,authority.specPath,state.plan.candidateExecutionRoot,error,{providerTurnCompleted:authored.status==='completed',transportIdle:server.active==null});
-      ledger.append('draft-recovery-confirmed',{rejected,recovered});state.resolvedEffects??=[];state.resolvedEffects.push({rejected,recovered,reason:error.message});state.pendingEffect=null;state.plan.corrections=(state.plan.corrections??0)+1;state.plan.feedback=`Erro oficial de capturePreparationDraft (${error.code}): ${JSON.stringify(error.message)}. Corrija a classe de erro apontada em todos os artefatos de Plan/Tasks globais e detalhados da mesma alocação existente, não somente a primeira ocorrência indicada. Confira ocorrências equivalentes preservando os requisitos, critérios e significado técnico; não amplie o escopo nem crie outra alocação. Não substitua a validação oficial por parser próprio, não edite controles/capturas/aprovações e não publique nada. A próxima captura oficial continua obrigatória; o limite original de duas correções e os prazos/orçamentos não mudam.`;state.unchanged=0;save();continue;
+      ledger.append('draft-recovery-confirmed',{rejected,recovered});state.resolvedEffects??=[];state.resolvedEffects.push({rejected,recovered,reason:error.message});state.pendingEffect=null;state.plan.reviewRepairs=reviewRepairs(state.plan);state.plan.captureRepairs=captureRepairs(state.plan)+1;state.plan.corrections=(state.plan.corrections??0)+1;state.plan.feedback=`Erro oficial de capturePreparationDraft (${error.code}): ${JSON.stringify(error.message)}. Corrija a classe de erro apontada em todos os artefatos de Plan/Tasks globais e detalhados da mesma alocação existente, não somente a primeira ocorrência indicada. Confira ocorrências equivalentes preservando os requisitos, critérios e significado técnico; não amplie o escopo nem crie outra alocação. Não substitua a validação oficial por parser próprio, não edite controles/capturas/aprovações e não publique nada. A próxima captura oficial continua obrigatória; o limite de duas correções de captura e os prazos/orçamentos não mudam.`;state.unchanged=0;save();continue;
      }
      state.unchanged=0;save();writeOnce(path.join(m.evidence,'plan-capture'+suffix+'-'+(state.plan.corrections??0)+'.json'),state.plan);
     }
@@ -344,8 +353,8 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
      }
      if(delegated.decision.decision==='BLOCKED')throw Error('APPROVAL_OPERATIONALLY_BLOCKED');
      if(delegated.decision.decision==='REJECT'){
-      if((state.plan.corrections??0)>=2)throw Error('PLAN_REJECTION_LIMIT');
-      await effect('revise-rejected-plan',{captureSha256:capture.captureSha256,decision:delegated.decision},()=>{const revised=api.reviseRejectedPlan(m,authority.specPath,capture.candidateExecutionRoot,capture,delegated.decision,{providerTurnCompleted:delegated.completionStatus==='completed',transportIdle:server.active==null});state.planHistory??=[];state.planHistory.push(state.plan);state.plan={candidateExecutionRoot:capture.candidateExecutionRoot,draftRoot:revised.draftRoot,phase:'AUTHOR',corrections:(capture.corrections??0)+1,feedback:JSON.stringify(delegated.decision)};state.unchanged=0;return revised;});continue;
+      if(reviewRepairs(state.plan)>=MAX_PLAN_CORRECTIONS_PER_KIND)throw Error('PLAN_REJECTION_LIMIT');
+      await effect('revise-rejected-plan',{captureSha256:capture.captureSha256,decision:delegated.decision},()=>{const revised=api.reviseRejectedPlan(m,authority.specPath,capture.candidateExecutionRoot,capture,delegated.decision,{providerTurnCompleted:delegated.completionStatus==='completed',transportIdle:server.active==null});state.planHistory??=[];state.planHistory.push(state.plan);state.plan=nextPlanDraft(capture,revised.draftRoot,JSON.stringify(delegated.decision));state.unchanged=0;return revised;});continue;
      }
      assertCapture();await effect('approve-plan',{specPath:authority.specPath,root:state.plan.candidateExecutionRoot,captureSha256:capture.captureSha256,decision:delegated.decision},async()=>{const approved=await api.approvePlan(m,authority.specPath,state.plan.candidateExecutionRoot,capture,delegated.decision);state.plan={...state.plan,phase:'APPROVED',approvalResult:approved,approvedCaptureSha256:capture.captureSha256};return approved;});
     }
@@ -357,7 +366,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
      if(nextStage!=='PLAN'){state.plan.phase='REVIEWED';save();continue;}
      const correction=planReviewCorrection(nativeCompletionEvents,review,plan,m.profile.roles.plan_review);
      if(correction&&nextAuthority.specPath===authority.specPath&&server.active==null&&!server.closed){
-      if((plan.corrections??0)>=2)throw Error('PLAN_REJECTION_LIMIT');
+      if(reviewRepairs(plan)>=MAX_PLAN_CORRECTIONS_PER_KIND)throw Error('PLAN_REJECTION_LIMIT');
       assertCapture();
       const {verdict,completion}=correction;
       const receipt='plan-review-correction-'+state.turns+'.json';
@@ -365,7 +374,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
       await effect('revise-independently-reviewed-plan',{captureSha256:plan.captureSha256,receipt},()=>{
        const revised=api.reviseAfterIndependentReview(m,authority.specPath,plan.candidateExecutionRoot,plan,verdict,{providerTurnCompleted:true,transportIdle:server.active==null&&!server.closed});
        state.planHistory??=[];state.planHistory.push({...plan,reviewCorrection:receipt});
-       state.plan={candidateExecutionRoot:plan.candidateExecutionRoot,draftRoot:revised.draftRoot,phase:'AUTHOR',corrections:(plan.corrections??0)+1,feedback:JSON.stringify(verdict)};
+       state.plan=nextPlanDraft(plan,revised.draftRoot,JSON.stringify(verdict));
        state.unchanged=0;return revised;
       });
      }

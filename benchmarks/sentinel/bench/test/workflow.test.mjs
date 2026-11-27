@@ -1,4 +1,4 @@
-import{test}from'node:test';import assert from'node:assert/strict';import fs from'node:fs';import path from'node:path';import{fileURLToPath}from'node:url';import{sha256}from'../core.mjs';import{inspectAuthority,reviseRejectedPlan,reviseAfterIndependentReview,recoverUncapturedDraft,callPreparationExport,nextOperation,capturePlan,approvePlan,parseApproval,bindPlanVerdict,stagePrompt,planApproverPrompt}from'../workflow.mjs';
+import{test}from'node:test';import assert from'node:assert/strict';import fs from'node:fs';import path from'node:path';import{spawnSync}from'node:child_process';import{fileURLToPath}from'node:url';import{sha256}from'../core.mjs';import{inspectAuthority,reviseRejectedPlan,reviseAfterIndependentReview,recoverUncapturedDraft,callPreparationExport,nextOperation,capturePlan,approvePlan,parseApproval,bindPlanVerdict,stagePrompt,planApproverPrompt}from'../workflow.mjs';
 const base=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../temp/bench-workflow-tests');
 const ready=(current)=>({specPath:'/work/specs/case',lifecycle:{exitCode:0,output:{lifecycle_status:'ready',execution_state:'EMPTY',legal_execution_operations:['PLAN']}},current:{exitCode:0,output:current}});
 const closed={specPath:'/work/specs/case',lifecycle:{exitCode:0,output:{lifecycle_status:'closed',execution_state:'NOT_APPLICABLE',normal_handoff:null}},current:{exitCode:0,output:{state:'SPEC_CLOSED'}}};
@@ -17,6 +17,17 @@ test('native dispatch binds immediately and gives the official verifier to the f
   assert.match(prompt,/primeira ação depois do spawn é bind-native/);
   assert.match(prompt,/handle anterior pertence à fase concluída/);
  }
+});
+test('native runner checksum command uses exact bytes and an exit status, not transcription',async t=>{
+ const {m}=await mock(t), operation='EXECUTE_SLICE', file=path.join(m.workspace,"runner's contract.toml");
+ const content='full runner instructions\n';fs.writeFileSync(file,content);
+ const authority=ready({state:'MATERIALIZED_PRISTINE',normalHandoff:{operation,slice:'slice-01'}});
+ const prompt=stagePrompt({manifest:{...manifest,runnerContract:{path:file,sha256:sha256(content)}},operation,authority});
+ const command=prompt.split('\n').find(line=>line.startsWith('printf ')&&line.endsWith('shasum -a 256 -c'));
+ assert.ok(command);assert.match(prompt,/checksum não substitui o cat integral/);
+ assert.equal(spawnSync('/bin/sh',['-c',command],{encoding:'utf8'}).status,0);
+ fs.appendFileSync(file,'\n');
+ assert.notEqual(spawnSync('/bin/sh',['-c',command],{encoding:'utf8'}).status,0);
 });
 test('formal reservation takes terminal only on the exact last ready delivery, not the first of several',async t=>{
  const {m,spec}=await mock(t),operation='VALIDATE_SLICE',a={slice:'slice-02',deliveryId:'a'},b={slice:'slice-10',deliveryId:'b'};
