@@ -8,7 +8,7 @@ function snapshot(root){return{bench:treeManifest(path.join(root,'bench')),fixtu
 function blockers(base){const hits=[];function walk(dir){if(!fs.existsSync(dir))return;safePath(base,dir);for(const e of fs.readdirSync(dir,{withFileTypes:true})){const p=path.join(dir,e.name);if(e.isSymbolicLink())throw Error('LOCK_SCAN_SYMLINK');if(e.name==='.lock'||e.name.endsWith('.lease'))hits.push(p);else if(e.isDirectory())walk(p);}}walk(path.join(base,'evidence/campaigns'));walk(path.join(base,'launcher-leases'));return hits;}
 function jsonOnce(file,x){fs.writeFileSync(file,JSON.stringify(x,null,2)+'\n',{flag:'wx',mode:0o600});}
 export function prepareLaunch({repo=repositoryRoot,argv=[]}={}){
- repo=path.resolve(repo);safePath(repo,'.');const [command,...args]=argv,allowed=new Set(['run','status','report','resume','validate-profile','compare','qualify','test']);if(!allowed.has(command))throw Error('Usage: run | status | report | resume | validate-profile | compare | qualify | test');if(command==='test'&&args.length)throw Error('test takes no arguments');
+ repo=path.resolve(repo);safePath(repo,'.');const [command,...args]=argv,allowed=new Set(['run','diagnose','status','report','resume','validate-profile','compare','qualify','test']);if(!allowed.has(command))throw Error('Usage: run | diagnose | status | report | resume | validate-profile | compare | qualify | test');if(command==='test'&&args.length)throw Error('test takes no arguments');
  if(command==='run'&&args.some((arg,i)=>i%2===0&&/^--concurrency(?:=|$)/.test(arg)))throw Error('REMOVED_CONCURRENCY_OPTION: benchmark always uses three slots');
  const base=safePath(repo,'benchmark-temp/benchmark-v2'),source=safePath(repo,'benchmarks/sentinel');
  // Block before spawning (including an older installed runtime) or creating runtime files.
@@ -34,7 +34,7 @@ export function prepareLaunch({repo=repositoryRoot,argv=[]}={}){
   }
   if(sourceBefore&&digest(snapshot(source))!==digest(sourceBefore))throw Error('SOURCE_CHANGED');
   // The installer lock serializes this guard with new launcher leases. A new ID does not clear old ownership.
-  if(command==='run'&&blockers(base).length)throw Error('CAMPAIGN_RUNTIME_BUSY_OR_UNCERTAIN');
+  if(['run','diagnose'].includes(command)&&blockers(base).length)throw Error('CAMPAIGN_RUNTIME_BUSY_OR_UNCERTAIN');
   const mapped=[...args];for(let i=0;i<mapped.length;i++)if(['--profile','--input','--qualification'].includes(mapped[i])){if(!mapped[i+1])throw Error('MISSING_FILE_ARGUMENT');const input=safePath(mapped[i]==='--profile'?repo:base,mapped[i+1]);if(!fs.statSync(input).isFile())throw Error('FILE_REQUIRED');mapped[++i]=input;}
   if(['run','validate-profile'].includes(command)&&!mapped.includes('--profile'))mapped.push('--profile',path.join(base,'bench/profiles/reference-v5-observe.json'));
   if(command==='run'&&!mapped.includes('--id')){const id='run-'+new Date().toISOString().replace(/[^0-9]/g,'')+'-'+randomUUID().slice(0,8);mapped.push('--id',id);console.log('Benchmark ID: '+id);}
