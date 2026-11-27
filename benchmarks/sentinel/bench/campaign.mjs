@@ -161,7 +161,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
   state.threadId=entry.threadId;save();return entry;
  }
  async function turn(stage,prompt,role='coordinator',threadId=null,captureSha256=null,retry=null,stageInput=null,revalidate=null,allowFailedCheckpoint=false){
-  const nativeRetry=['RESUME_NATIVE_OWNER','SETTLE_NATIVE_RESULT','WAIT_NATIVE_RESULT'].includes(retry?.action);
+  const nativeRetry=['RESUME_NATIVE_OWNER','CORRECT_NATIVE_COVERAGE','SETTLE_NATIVE_RESULT','WAIT_NATIVE_RESULT'].includes(retry?.action);
   const coordinated=threadId===null||nativeRetry;
   await measure();if(campaignBudget&&!campaignBudget.admit())throw Error('CAMPAIGN_OBSERVED_TOKEN_LIMIT');const reportedTokens=observeOnly?null:observedBudgetTokens(usage,state.completedTurns);
   const decision=budgetDecision({campaignDeadline,caseDeadline:activeDeadline,turns:state.turns,unchanged:state.unchanged,reportedTokens},m.profile.limits);if(decision!=='ALLOW'&&!(decision==='NO_PROGRESS'&&retry&&budgetDecision({campaignDeadline,caseDeadline:activeDeadline,turns:state.turns,unchanged:0,reportedTokens},m.profile.limits)==='ALLOW'))throw Error(decision);
@@ -266,9 +266,11 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
        }
        const waiting=ownerWaiting&&!completion;
        const settlement=completion||nextAction==='publish';
+       const coverage=owner?.exitCode===0?nativeCoverageRepairPrompt(scope,owner.output):'';
+       const reserveAction=coverage?'CORRECT_NATIVE_COVERAGE':'RESUME_NATIVE_OWNER';
        const alreadyDispatched=action=>state.automaticRecovery?.some(row=>['dispatched','settlement-dispatched'].includes(row.event)&&row.action===action&&row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId);
        if(proof&&owner?.exitCode===0&&(waiting||settlement&&!alreadyDispatched('SETTLE_NATIVE_RESULT')||
-          nextAction==='reserve-dispatch'&&!alreadyDispatched('RESUME_NATIVE_OWNER'))){
+          nextAction==='reserve-dispatch'&&!alreadyDispatched(reserveAction))){
         const root=roots.find(row=>row.threadId===previous.threadId),input=JSON.parse(fs.readFileSync(confined(m.evidence,`turn-${previous.index}-request.json`),'utf8')).stageInput;
         if(root&&(contextPolicy==='persistent'||loadedStageThreads.has(previous.threadId))&&
            (scope.operation!=='APPLY_FINDINGS'||input?.activationId===scope.activationId&&input?.deliveryId===scope.deliveryId)){
@@ -276,13 +278,13 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
          const waitUntil=waiting?firstWait?.waitUntil??Math.min(activeDeadline,Date.now()+MAX_PENDING_RESULT_MS):null;
          if(waiting&&Date.now()>=waitUntil)throw Object.assign(Error('NATIVE_RESULT_WAIT_DEADLINE'),{code:'NATIVE_RESULT_WAIT_DEADLINE',operation:scope.operation});
          const conclusionFile=completion?confined(scope.root,path.basename(scope.handleFile)+'.completion.json'):null;
-         const retry={action:waiting?'WAIT_NATIVE_RESULT':settlement?'SETTLE_NATIVE_RESULT':'RESUME_NATIVE_OWNER',checkpoint:semanticFingerprint(m.workspace,latest),activationId:scope.activationId,deliveryId:scope.deliveryId,slice:scope.slice,sourceIndex:previous.index,nextAction,rawSha256:proof.rawSha256,...(waiting?{waitUntil}:{})};
+         const retry={action:waiting?'WAIT_NATIVE_RESULT':settlement?'SETTLE_NATIVE_RESULT':reserveAction,checkpoint:semanticFingerprint(m.workspace,latest),activationId:scope.activationId,deliveryId:scope.deliveryId,slice:scope.slice,sourceIndex:previous.index,nextAction,rawSha256:proof.rawSha256,...(waiting?{waitUntil}:{})};
          noteRecovery('planned',retry);
          const prompt='Retome apenas a tentativa oficial já aberta, com o mesmo handle. Não use begin, não refaça uma receita anterior e não substitua um agente pendente ou já concluído. Um filho independente novo só cabe se uma nova reserva corretiva legítima retornar spawn-and-bind. Consulte resume com o handle exato e siga somente as ações que o controlador confirmar no mesmo escopo, mantendo revisão independente, prazos e limites. Se await-same-agent e não houver envelope de conclusão explícito neste pedido, use uma espera nativa longa dentro do prazo pelo mesmo agente. Se ainda estiver pendente não registre falha nem abra outra tentativa. Capture só a resposta literal verificada. Se o controlador já confirmar nextAction publish, publique pelo mesmo handle e siga a limpeza que ele autorizar, sem novo agente ou verificação. Capture não encerra a etapa. Se o próximo passo não estiver comprovado, pare e informe o motivo. Dados oficiais: '+JSON.stringify({scope:{operation:scope.operation,slice:scope.slice,deliveryId:scope.deliveryId,specPath:scope.spec},handleFile:proof.handleFile,nextAction,waitUntil,stageInput:input??null});
          const captureCommand=completion?[process.execPath,scope.runtime,'capture-native','--handle',proof.handleFile,'--tool-result-file',conclusionFile]
           .map(value=>"'"+value.replaceAll("'","'\\''")+"'").join(' '):null;
          const continuation=completion?'\nO transporte registrou conclusão real do mesmo filho. O envelope oficial já materializado preserva o texto literal do evento final. Confirme o mesmo handle/agentId com resume e execute a captura oficial abaixo, sem editar o envelope, recalcular checksum do arquivo, chamar validate-native-response no pai, esperar, copiar, criar agente ou repetir receita. O próprio capture-native autentica o escopo e a prova; não trate a captura como PASS. Depois siga apenas as transições legais do controlador.\n'+captureCommand:'';
-         const outcome=await turn(scope.operation,prompt+nativeInitialWorkPrompt(scope,owner.output)+nativeCoverageRepairPrompt(scope,owner.output)+continuation,root.role,previous.threadId,null,retry,input??null,()=>{
+         const outcome=await turn(scope.operation,prompt+nativeInitialWorkPrompt(scope,owner.output)+coverage+(coverage?'\nEste já é o turno corretivo separado. Faça a correção admitida agora; não encerre novamente apenas por existir a primeira captura. Após o novo check, publique somente se o controlador confirmar publish.':'')+continuation,root.role,previous.threadId,null,retry,input??null,()=>{
           const freshProof=api.readNativeReceipt(scope),freshOwner=api.readNativeOwner(m,scope);
           if(freshProof.rawSha256!==proof.rawSha256||freshProof.handleFile!==proof.handleFile||
              freshOwner.exitCode!==0||digest(freshOwner.output)!==digest(owner.output))throw Error('RECOVERY_OWNER_BINDING_CHANGED');
@@ -295,13 +297,15 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
          const after=authorityNow(),nextAfter=nextOperation(after);
          noteRecovery(waiting?'wait-settled':settlement?'settlement-finished':'settled',{...retry,turnId:outcome.turnId,outcome:nextAfter==='BLOCKED'?(waiting?'AUTHORITY_STILL_UNAVAILABLE':'AUTHORITY_BLOCKED'):'AUTHORITY_READABLE'});
          if(nextAfter!=='BLOCKED'||waiting)continue;
-         if(retry.action==='RESUME_NATIVE_OWNER'&&outcome.status==='completed'&&after.specPath===scope.spec&&
-            after.current?.output?.code===code&&!state.pending&&server.active==null&&!alreadyDispatched('SETTLE_NATIVE_RESULT')){
-          // A completed corrective turn can leave a confirmed capture, not a
-          // published stage. Allow one distinct settlement on the same receipt.
+         if(['RESUME_NATIVE_OWNER','CORRECT_NATIVE_COVERAGE'].includes(retry.action)&&outcome.status==='completed'&&after.specPath===scope.spec&&
+            after.current?.output?.code===code&&!state.pending&&server.active==null){
+          // An Initial recovery can discover a concrete coverage omission;
+          // the resulting correction or publication is not another Initial retry.
           const checked=api.readNativeReceipt(scope),captured=api.readNativeOwner(m,scope);
           if(checked.rawSha256===proof.rawSha256&&checked.handleFile===proof.handleFile&&
-             captured?.exitCode===0&&captured.output?.phase==='captured'&&captured.output.nextAction==='publish')continue;
+             captured?.exitCode===0&&captured.output?.phase==='captured'&&(
+              captured.output.nextAction==='publish'&&!alreadyDispatched('SETTLE_NATIVE_RESULT')||
+              !alreadyDispatched('CORRECT_NATIVE_COVERAGE')&&nativeCoverageRepairPrompt(scope,captured.output)))continue;
          }
         }
        }else if(proof)noteRecovery('refused',{action:'RESUME_NATIVE_OWNER',code:owner?.output?.code??'NATIVE_NEXT_ACTION_UNSAFE'});

@@ -85,6 +85,17 @@ test('formal reservation takes terminal only on the exact last ready delivery, n
  assert.match(successor,/preserve exatamente a seleção local ou terminal/);
  assert.equal(command(successor),undefined);
 });
+test('Initial execution reserves the response variant, not the Initial request format',async t=>{
+ const {m,spec}=await mock(t),operation='EXECUTE_SLICE',slice='slice-01';
+ const scope={operation,slice,spec,activationId:'selected-activation',deliveryId:'selected-delivery',
+  runtime:'/fixture/execution-current-operation.mjs',handleFile:'/fixture/my handle.json'};
+ const authority=ready({state:'EXECUTE_NEXT_SLICE',normalHandoff:{operation,slice,deliveryId:scope.deliveryId}});
+ const args={manifest:{...manifest,...m,deadline:Date.now()+30000},authority,operation};
+ const text=stagePrompt({...args,nativeScope:scope});
+ assert.match(text,/'reserve-dispatch' '--handle' '\/fixture\/my handle\.json' '--response-variant' 'stnl-current-native-judgment-v1'/);
+ assert.match(text,/bind-native use apenas --handle e --agent-id/);
+ assert.doesNotMatch(stagePrompt({...args,nativeScope:{...scope,successor:true}}),/Quando a reserva estiver admitida, use esta chamada literal/);
+});
 test('quiet APPLY starts this activation once, never looks for a previous formal handle',async t=>{
  const {m,spec}=await mock(t),operation='APPLY_FINDINGS',slice='slice-03';
  const scope={operation,slice,spec,activationId:'selected-activation',deliveryId:'selected-delivery'};

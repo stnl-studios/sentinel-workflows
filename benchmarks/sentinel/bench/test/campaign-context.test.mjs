@@ -194,11 +194,47 @@ test('SIMULATED active receipt resumes exact previous coordinator or refuses uns
    assert.equal(r.status,'PASS',r.error);assert.equal(resumes,1);
    const req=requests(f).filter(row=>row.stage==='EXECUTE_SLICE');
    assert.equal(req.length,2);assert.equal(req[0].threadId,req[1].threadId);
-   assert.equal(req[1].recovery.action,nextAction==='await-same-agent'?'WAIT_NATIVE_RESULT':nextAction==='publish'?'SETTLE_NATIVE_RESULT':'RESUME_NATIVE_OWNER');
+   assert.equal(req[1].recovery.action,nextAction==='await-same-agent'?'WAIT_NATIVE_RESULT':nextAction==='publish'?'SETTLE_NATIVE_RESULT':coverage?'CORRECT_NATIVE_COVERAGE':'RESUME_NATIVE_OWNER');
    assert.ok(r.automaticRecovery.some(e=>e.event===(nextAction==='await-same-agent'?'wait-settled':nextAction==='publish'?'settlement-finished':'settled')&&e.outcome==='AUTHORITY_READABLE'));
    assert.equal(r.automaticRecovery.filter(e=>e.event==='dispatched').length,nextAction==='reserve-dispatch'?1:0);
   }
  }
+});
+for(const outcome of ['correctable','changed-receipt','clarification','unchanged'])test('SIMULATED an Initial resume can yield a distinct, bounded coverage correction: '+outcome,async()=>{
+ const f=setup(),run=f.srv.runTurn.bind(f.srv);let phase='closed',corrections=0;
+ const scope={spec:f.authority().specPath,operation:'EXECUTE_SLICE',slice:'slice-01',activationId:'fixture-activation',
+  deliveryId:'fixture-delivery',handleFile:path.join(f.m.tmpDir,'existing-handle.json')};
+ f.services.inspectAuthority=()=>{const a=f.authority();if(phase!=='closed')a.current={exitCode:1,output:{code:'OWNER_UNCERTAIN'}};return a;};
+ f.services.nativeReceiptScope=(_m,a)=>a.current?.output?.normalHandoff?.operation==='EXECUTE_SLICE'?scope:null;
+ f.services.readNativeReceipt=()=>({rawSha256:phase==='captured'&&outcome==='changed-receipt'?'changed':'same',handleFile:scope.handleFile});
+ f.services.readNativeOwner=()=>({exitCode:0,output:{phase,nextAction:'reserve-dispatch',...(phase==='captured'?{
+  testCoverageCorrection:{paths:['test/service.test.mjs']},...(outcome==='clarification'?{testCoverageClarification:{reason:'needs-clarification'}}:{})
+ }:{})}});
+ f.services.wait=async()=>{};
+ f.srv.runTurn=async o=>{
+  const prompt=o.input[0].text;
+  if(prompt.startsWith('Retome apenas a tentativa')){
+   if(phase==='working'){assert.match(prompt,/Retomada da implementação inicial/);phase='captured';}
+   else{
+    corrections++;assert.match(prompt,/já é o turno corretivo separado/);
+    if(outcome==='correctable'){phase='closed';return run(o);}
+   }
+   const turnId='resume-coverage-'+corrections;o.onAccepted({threadId:o.threadId,turnId});
+   return {status:'completed',threadId:o.threadId,turnId};
+  }
+  if(f.authority().current.output.normalHandoff?.operation==='EXECUTE_SLICE'){
+   const r=await run(o);f.setOp('EXECUTE_SLICE');phase='working';return r;
+  }
+  return run(o);
+ };
+ const result=await f.run();
+ const shouldCorrect=['correctable','unchanged'].includes(outcome);
+ assert.equal(result.status,outcome==='correctable'?'PASS':'BLOCKED',result.error);
+ assert.equal(corrections,shouldCorrect?1:0);
+ const sent=result.automaticRecovery.filter(r=>r.event==='dispatched');
+ assert.deepEqual(sent.map(r=>r.action),['RESUME_NATIVE_OWNER',...(shouldCorrect?['CORRECT_NATIVE_COVERAGE']:[])]);
+ assert.equal(new Set(sent.map(r=>r.rawSha256)).size,1);
+ assert.equal(new Set(sent.map(r=>r.threadId)).size,1);
 });
 test('SIMULATED failed exact turn retries only if transport settled and no effect changed',async()=>{
  for(const mode of ['known-clean','dirty','foreign-ack']){

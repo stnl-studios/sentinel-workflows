@@ -154,6 +154,13 @@ export function stagePrompt({manifest:m,operation,authority,plan,stageInput=null
   if(firstUnpublishedCheck(authority,operation))guard+='Passe ao filho: a autoridade da mesma entrega registrou evidenceSha256=null e zero checks publicados. Confirme no request oficial stnl-current-initial-dispatch-v1, round=1, previousCheck=null e o mesmo owner.deliveryId de authority.delivery.deliveryId. Nessa primeira verificação, não peça a inspect-evidence um registro publicado que o próprio check ainda vai produzir. O request, a autoridade normativa íntegra, o código e a observação concluída de verify-native são os insumos deste julgamento independente. A ausência esperada desse registro próprio não é BLOCKED nem prova PASS. Dependências, evidências anteriores efetivamente exigidas e ausência/divergência real continuam bloqueando. Se o request não comprovar esse caso, não aplique a regra.\n';
   guard+='Despacho nativo em um único turno do filho: no prompt original do spawn entregue os caminhos literais oficiais e a ordem imediata para carregar o contrato e chamar verificationHelper verify-native --origin-file uma única vez. O próprio helper oficial aguarda o bind nativo antes de verificar. Use a flag de prazo fixo da bancada quando este pedido a fornecer; sem ela, o limite nativo padrão continua sendo 30 segundos. No pai, a primeira ação depois do spawn é bind-native com a identidade oficial do filho, sem esperar, perguntar, abrir outro handle ou enviar outra mensagem antes. Não faça handshake, standby, confirmação intermediária ou dois turnos. Use o handle exato devolvido pelo wrapper desta ativação e entrega; se um novo handoff segue uma publicação anterior, o handle anterior pertence à fase concluída e não é o handle do novo handoff. Não adivinhe caminhos ou UUIDs, nem use procura aproximada.\n';
  }
+ if(operation==='EXECUTE_SLICE'&&nativeScope&&!nativeScope.successor){
+  const quote=s=>"'"+String(s).replaceAll("'", "'\\''")+"'";
+  const cmd=[process.execPath,nativeScope.runtime,'reserve-dispatch','--handle',nativeScope.handleFile,
+   '--response-variant','stnl-current-native-judgment-v1'];
+  guard+='Quando a reserva estiver admitida, use esta chamada literal. O formato do request Initial não é a variante da resposta: '+cmd.map(quote).join(' ')+'\n';
+ }
+ if(nativeScope)guard+='Para bind-native use apenas --handle e --agent-id com os valores oficiais; não passe --dispatch-id.\n';
  const slice=authority.current?.output?.normalHandoff?.slice;
  if(['EXECUTE_SLICE','APPLY_FINDINGS','VALIDATE_SLICE','CLOSE'].includes(operation)&&nextOperation(authority)!==operation)throw Error('operation differs from authoritative handoff');
  if(operation==='VALIDATE_SLICE'){
