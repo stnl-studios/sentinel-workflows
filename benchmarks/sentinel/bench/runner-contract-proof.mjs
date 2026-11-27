@@ -8,8 +8,8 @@ function reads(command,source){
  // Closed source+digest frames only: canonical literal source, no shell
  // expansion, quoting variants, extra commands or arguments.
  if(typeof source==='string'&&/^\/[A-Za-z0-9_./-]+$/.test(source)){
-  for(const separator of ['\n',' && ']){
-   const body='cat '+source+separator+'shasum -a 256 '+source;
+  for(const separator of ['\n',' && '])for(const digestCommand of ['shasum -a 256','sha256sum']){
+   const body='cat '+source+separator+digestCommand+' '+source;
    if(command===body||command==="/bin/zsh -lc '"+body+"'")return[{file:source,kind:'full-digest'}];
   }
  }

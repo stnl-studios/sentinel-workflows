@@ -57,6 +57,33 @@ export function readNativeReceipt(scope){
  if(!stored.equals(Buffer.from(JSON.stringify(handle,null,2)+'\n')))throw Error('NATIVE_RECEIPT_HANDLE_CHANGED');
  return {rawSha256:sha256(raw),handleFile:scope.handleFile};
 }
+const boundName=raw=>'bench-native-scope-'+sha256(raw)+'.json';
+export function stageNativeReceiptScope(manifest,scope){
+ const entry={workspace:manifest.workspace,codexHome:manifest.codexHome,tmpDir:manifest.tmpDir,
+  spec:scope.spec,operation:scope.operation,slice:scope.slice,activationId:scope.activationId,
+  deliveryId:scope.deliveryId,deadline:manifest.deadline,mode:scope.successor?'normalize':'begin'};
+ const raw=Buffer.from(JSON.stringify(entry,null,2)+'\n');
+ const file=confined(manifest.tmpDir,boundName(raw));
+ try{writeOnce(file,entry);}
+ catch(error){if(error.code!=='EEXIST'||!bytes(manifest.tmpDir,file).equals(raw))throw error;}
+ return file;
+}
+function receiptCliScope(argv){
+ let args=argv;
+ if(argv.length===2&&argv[0]==='--scope'){
+  const root=fs.realpathSync(process.env.TMPDIR),file=argv[1],raw=bytes(root,file);
+  if(file!==path.join(root,boundName(raw)))throw Error('NATIVE_BEGIN_SCOPE_DIGEST_MISMATCH');
+  const d=JSON.parse(raw);
+  args=[d.workspace,d.codexHome,d.tmpDir,d.spec,d.operation,d.slice,d.activationId,d.deliveryId,String(d.deadline),d.mode];
+ }
+ const [workspace,codexHome,tmpDir,spec,operation,slice,activationId,deliveryId,deadline,mode='begin']=args;
+ if(![9,10].includes(args.length)||!['begin','normalize'].includes(mode)||!/^\d{13}$/u.test(deadline??'')||fs.realpathSync(process.cwd())!==workspace||fs.realpathSync(tmpDir)!==tmpDir||
+   fs.realpathSync(process.env.TMPDIR)!==tmpDir||fs.realpathSync(process.env.CODEX_HOME)!==codexHome)
+  throw Error('NATIVE_BEGIN_ENVIRONMENT_MISMATCH');
+ const scope=nativeReceiptScope({workspace,codexHome,tmpDir},{specPath:spec,current:{exitCode:0,output:{activationId,normalHandoff:{operation,slice,deliveryId}}}});
+ if(!scope)throw Error('NATIVE_BEGIN_SCOPE_INVALID');
+ return {...scope,successor:mode==='normalize',deadline:Number(deadline)};
+}
 export function readNativeSuccessor(scope,authority,index){
  const expected=authority.current.output.deliveries?.find(row=>row.deliveryId===scope.deliveryId);
  if(!index?.successor)return null;
@@ -90,12 +117,6 @@ export function beginWithReceipt(scope,spawn=spawnSync){
 
 if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url){
  try{
-  const [workspace,codexHome,tmpDir,spec,operation,slice,activationId,deliveryId,deadline,mode='begin']=process.argv.slice(2);
-  if(![11,12].includes(process.argv.length)||!['begin','normalize'].includes(mode)||!/^\d{13}$/u.test(deadline??'')||fs.realpathSync(process.cwd())!==workspace||fs.realpathSync(tmpDir)!==tmpDir||
-    fs.realpathSync(process.env.TMPDIR)!==tmpDir||fs.realpathSync(process.env.CODEX_HOME)!==codexHome)
-   throw Error('NATIVE_BEGIN_ENVIRONMENT_MISMATCH');
-  const scope=nativeReceiptScope({workspace,codexHome,tmpDir},{specPath:spec,current:{exitCode:0,output:{activationId,normalHandoff:{operation,slice,deliveryId}}}});
-  if(!scope)throw Error('NATIVE_BEGIN_SCOPE_INVALID');
-  process.stdout.write(JSON.stringify(beginWithReceipt({...scope,successor:mode==='normalize',deadline:Number(deadline)}))+'\n');
+  process.stdout.write(JSON.stringify(beginWithReceipt(receiptCliScope(process.argv.slice(2))))+'\n');
  }catch(error){process.stderr.write(error.message+'\n');process.exitCode=1;}
 }

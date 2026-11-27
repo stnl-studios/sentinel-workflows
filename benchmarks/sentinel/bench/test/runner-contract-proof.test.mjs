@@ -16,6 +16,17 @@ test('framed copy proof rejects unsafe roots, altered output and unproved comman
 // diagnostic-direct-source-import-01. Only source path, content and IDs vary.
 function twoLine(t){const f=fixture(t),text=fs.readFileSync(f.file,'utf8'),body='cat '+f.file+'\nshasum -a 256 '+f.file;f.events=[row("/bin/zsh -lc '"+body+"'",text+sha256(text)+'  '+f.file+'\n')];return{...f,text,body};}
 test('observed literal two-line source read plus trailing digest matches exact bytes',t=>{for(const wrapped of [true,false]){const f=twoLine(t);if(!wrapped)f.events[0].payload.params.item.command=f.body;const r=collectRunnerContractProof(f);assert.equal(r.status,'MATCH');assert.equal(r.children[0].evidence[0].byteProof,'full-output-exact-with-trailing-source-digest');}});
+test('exact public cat and sha256sum frame proves the full read without loosening byte checks',t=>{
+ for(const mode of ['exact','short','other-path','wrong-hash','extra-command']){
+  const f=twoLine(t),item=f.events[0].payload.params.item;
+  item.command=item.command.replace('\nshasum -a 256',' && sha256sum');
+  if(mode==='short')item.aggregatedOutput=item.aggregatedOutput.slice(1);
+  if(mode==='other-path')item.command=item.command.replace('sha256sum '+f.file,'sha256sum '+f.file+'.other');
+  if(mode==='wrong-hash')item.aggregatedOutput=item.aggregatedOutput.replace(sha256(f.text),'0'.repeat(64));
+  if(mode==='extra-command')item.command=item.command.replace(' && sha256sum',' && false && sha256sum');
+  assert.equal(collectRunnerContractProof(f).status,mode==='exact'?'MATCH':'INCOMPLETE',mode);
+ }
+});
 test('observed literal cat and duplicate-source digest command requires complete exact framed bytes',t=>{
  for(const mode of ['exact','bytes-change','second-path','extra-command','exit-failure']){
   const f=twoLine(t),item=f.events[0].payload.params.item;

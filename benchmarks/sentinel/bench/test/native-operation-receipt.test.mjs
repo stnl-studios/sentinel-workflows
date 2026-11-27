@@ -5,7 +5,7 @@ import path from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {sha256} from '../core.mjs';
-import {beginWithReceipt,nativeReceiptScope,readNativeReceipt} from '../native-operation-receipt.mjs';
+import {beginWithReceipt,nativeReceiptScope,readNativeReceipt,stageNativeReceiptScope} from '../native-operation-receipt.mjs';
 
 const repo=fs.realpathSync.native(fileURLToPath(new URL('../../../../',import.meta.url)));
 const activation='952b7631-4d29-4f53-bf19-87840a67a1ab';
@@ -73,6 +73,32 @@ test('actual CLI launch with a synthetic local runtime leaves stdout unmodified 
  assert.equal(result.status,0,result.stderr);
  assert.deepEqual(JSON.parse(result.stdout),readNativeReceipt(input));
  assert.deepEqual(fs.readFileSync(input.raw),raw);
+});
+
+test('host-bound begin and normalize preserve exact authoritative arguments without model transcription',t=>{
+ for(const mode of ['begin','normalize']){
+  const {manifest,scope}=fixture(t),input=scope(),raw=exact(envelope(input));
+  const argv=[mode,'--spec-path',input.spec,'--slice',input.slice,'--expected-activation-id',input.activationId,
+   ...(mode==='begin'?['--operation',input.operation]:[])];
+  fs.mkdirSync(path.dirname(input.runtime),{recursive:true});
+  fs.writeFileSync(input.runtime,`if(JSON.stringify(process.argv.slice(2))!==${JSON.stringify(JSON.stringify(argv))})process.exit(1); process.stdout.write(Buffer.from(${JSON.stringify(raw.toString('base64'))},'base64'));\n`);
+  const selected={...input,successor:mode==='normalize'},m={...manifest,deadline:Date.now()+20000};
+  const file=stageNativeReceiptScope(m,selected);
+  assert.equal(stageNativeReceiptScope(m,selected),file);
+  const script=fileURLToPath(new URL('../native-operation-receipt.mjs',import.meta.url));
+  const run=f=>spawnSync(process.execPath,[script,'--scope',f],{cwd:manifest.workspace,
+   env:{...process.env,TMPDIR:manifest.tmpDir,CODEX_HOME:manifest.codexHome},encoding:'utf8'});
+  const bytes=fs.readFileSync(file);
+  fs.writeFileSync(file,bytes.toString().replace(activation,nextActivation));
+  assert.match(run(file).stderr,/NATIVE_BEGIN_SCOPE_DIGEST_MISMATCH/);
+  assert.equal(fs.existsSync(input.raw),false);
+  fs.writeFileSync(file,bytes);
+  const result=run(file);
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout),readNativeReceipt(input));
+  assert.deepEqual(fs.readFileSync(input.raw),raw);
+  assert.match(run(file).stderr,/NATIVE_RECEIPT_EXISTS/);
+ }
 });
 
 test('malformed, truncated and failed begin never execute a second begin',t=>{
