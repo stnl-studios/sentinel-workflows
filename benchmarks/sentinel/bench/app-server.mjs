@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -80,8 +81,9 @@ export class AppServer {
       cwd: this.cwd, env: { ...process.env, CODEX_HOME: this.home, TMPDIR: this.tmpDir, TMPPREFIX: this.tmpDir+'/zsh', TMP: this.tmpDir, TEMP: this.tmpDir }, stdio: ['pipe', 'pipe', 'pipe'],
     });
     let buffer = '';
+    const decoder = new StringDecoder('utf8');
     this.child.stdout.on('data', chunk => {
-      buffer += chunk;
+      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
       if (Buffer.byteLength(buffer) > 16 * 1024 * 1024) { this.fail(Error('Protocol line exceeds limit')); void this.stop().catch(()=>{}); return; }
       let i;
       while ((i = buffer.indexOf('\n')) >= 0) {

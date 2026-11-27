@@ -73,7 +73,7 @@ export function renderReport(campaign){
  const automatic=(campaign.results??[]).flatMap(row=>Array.isArray(row.automaticRecovery)?row.automaticRecovery:[]);
  if(automatic.length){
   const count=event=>automatic.filter(row=>row.event===event).length;
-  lines.push('',`Recuperação automática: ${count('observed')} consultas concluídas, ${count('wait-dispatched')} esperas por resultado pendente, ${count('dispatched')} retomadas despachadas, ${count('settled')} com conclusão observada. Consulta e despacho não equivalem a correção nem PASS.`);
+  lines.push('',`Recuperação automática: ${count('observed')} consultas concluídas, ${count('wait-dispatched')} esperas por resultado pendente, ${count('conclusion-observed')} resultados literais recuperados do transporte, ${count('dispatched')} retomadas despachadas, ${count('settled')} com conclusão observada. Consulta e despacho não equivalem a correção nem PASS.`);
  }
  const config=requestedConfigurationRows(campaign);if(config.length){lines.push('','### Configuração solicitada por tarefa, etapa e ator','','Esta tabela não afirma execução. ACKs e uso por ciclo comprovam a configuração efetivamente observada.','', '| Tarefa | Etapa | Ator | Papel | Modelo | Esforço |','|---|---|---|---|---|---|');for(const row of config)lines.push(`| ${[row.caseId,row.stage,row.actor,row.role,row.model,row.effort].map(label).join(' | ')} |`);}
  const affected=(campaign.results??[]).filter(row=>Array.isArray(row.failure?.childAvailabilityObservations)&&row.failure.childAvailabilityObservations.length);

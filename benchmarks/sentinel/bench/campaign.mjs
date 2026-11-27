@@ -18,6 +18,7 @@ import{semanticFingerprint,trajectoryProductHashes}from'./checkpoint-fingerprint
 export {semanticFingerprint,trajectoryProductHashes} from './checkpoint-fingerprint.mjs';
 import{readApplyFindings}from'./apply-findings-read.mjs';
 import{nativeReceiptScope,readNativeReceipt}from'./native-operation-receipt.mjs';
+import{selectNativeCompletion,stageNativeCompletion}from'./native-completion.mjs';
 import{prepareCase,configureRunner}from'./prepare.mjs';import{AppServer}from'./app-server.mjs';import{CASES,verifyCase}from'./scenarios.mjs';import{collectUsage}from'./telemetry.mjs';
 import{inspectAuthority,nextOperation,allocatePlan,capturePlan,recoverUncapturedDraft,reviseRejectedPlan,approvePlan,stagePrompt,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
 const MAX_PENDING_RESULT_MS=5*60_000;
@@ -116,8 +117,11 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
  m={...m,deadline:activeDeadline};const save=()=>atomicJson(stateFile,{...state,roots});save();
  const assertCapture=()=>{const p=state.plan;if(!p?.captureSha256||!p.snapshotPath)throw Error('PLAN_CAPTURE_BINDING_MISSING');const bytes=fs.readFileSync(confined(m.workspace,p.snapshotPath));if('sha256:'+sha256(bytes)!==p.captureSha256||p.snapshot&&digest(JSON.parse(bytes))!==digest(p.snapshot))throw Error('PLAN_CAPTURE_CHANGED');if(['APPROVED','REVIEWED'].includes(p.phase)&&(p.approvedCaptureSha256!==p.captureSha256||!p.approvalResult))throw Error('PLAN_APPROVAL_BINDING_MISSING');};
  const contexts=eventContextRegistry(row=>{fs.appendFileSync(eventsFile,JSON.stringify(row)+'\n');ledger.append('provider-event',row);});
- let activeAbort=null,activeStopReason=null;const observedFailures=[];const observeOnly=m.profile.limits.tokenPolicy==='observe-only';const monitor=new UsageBudgetMonitor({limit:observeOnly?null:m.profile.limits.maxReportedTokens,onLimit:()=>{if(activeAbort){activeStopReason??='OBSERVED_TOKEN_LIMIT';activeAbort.abort();}}});
- const server=api.serverFactory({cli:m.profile.cli,cwd:m.workspace,home:m.codexHome,tmpDir:m.tmpDir,onEvent:payload=>{contexts.event(payload);monitor.observe(payload);const observation=failureObservation(payload);if(observation)observedFailures.push(observation);const rejection=nativeRejectionObservation(payload);if(rejection){state.nativeRejections??=[];if(state.nativeRejections.length<64&&!state.nativeRejections.some(previous=>previous.threadId===rejection.threadId&&previous.turnId===rejection.turnId&&previous.itemId===rejection.itemId)){state.nativeRejections.push(rejection);ledger.append('native-rejection-observed',rejection);}}}});
+ let activeAbort=null,activeStopReason=null;const observedFailures=[],nativeCompletionEvents=[];const observeOnly=m.profile.limits.tokenPolicy==='observe-only';const monitor=new UsageBudgetMonitor({limit:observeOnly?null:m.profile.limits.maxReportedTokens,onLimit:()=>{if(activeAbort){activeStopReason??='OBSERVED_TOKEN_LIMIT';activeAbort.abort();}}});
+ const server=api.serverFactory({cli:m.profile.cli,cwd:m.workspace,home:m.codexHome,tmpDir:m.tmpDir,onEvent:payload=>{contexts.event(payload);monitor.observe(payload);
+  const item=payload.params?.item;
+  if(payload.method==='turn/completed'||payload.method==='item/completed'&&(item?.type==='subAgentActivity'||item?.type==='agentMessage'&&item.phase==='final_answer'))nativeCompletionEvents.push(payload);
+  const observation=failureObservation(payload);if(observation)observedFailures.push(observation);const rejection=nativeRejectionObservation(payload);if(rejection){state.nativeRejections??=[];if(state.nativeRejections.length<64&&!state.nativeRejections.some(previous=>previous.threadId===rejection.threadId&&previous.turnId===rejection.turnId&&previous.itemId===rejection.itemId)){state.nativeRejections.push(rejection);ledger.append('native-rejection-observed',rejection);}}}});
  let usage=null,oracle=null,closedObserved=false,completeProof=state.preCloseComplete??null,lastPreCloseCheckpoint=null;
  const noteRecovery=(event,data)=>{ledger.append('recovery-'+event,data);state.automaticRecovery??=[];state.automaticRecovery.push({event,...data});save();};
  const effect=(name,args,action)=>durableEffect({state,ledger,save,evidence:m.evidence,deadline:activeDeadline},name,args,action);
@@ -236,22 +240,31 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
        try{proof=api.readNativeReceipt(scope);owner=api.readNativeOwner(m,scope);}
        catch(error){noteRecovery('refused',{action:'RESUME_NATIVE_OWNER',code:error.code??error.message});}
        const nextAction=owner?.output?.nextAction;
-       const waiting=nextAction==='await-same-agent'&&owner?.output?.phase==='running'&&typeof owner.output.agentId==='string'&&owner.output.agentId.length>0;
+       const ownerWaiting=nextAction==='await-same-agent'&&owner?.output?.phase==='running'&&typeof owner.output.agentId==='string'&&owner.output.agentId.length>0;
+       const completion=ownerWaiting&&!owner.output.priorTestCoverageClarification?selectNativeCompletion(nativeCompletionEvents,{parentThreadId:previous.threadId,parentTurnId:previous.turnId,agentId:owner.output.agentId}):null;
+       const waiting=ownerWaiting&&!completion;
        const correctionUsed=state.automaticRecovery?.some(row=>row.event==='dispatched'&&row.action==='RESUME_NATIVE_OWNER'&&row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId);
-       if(proof&&owner?.exitCode===0&&(waiting||!correctionUsed&&['reserve-dispatch','publish'].includes(nextAction))){
+       if(proof&&owner?.exitCode===0&&(waiting||!correctionUsed&&(completion||['reserve-dispatch','publish'].includes(nextAction)))){
         const root=roots.find(row=>row.threadId===previous.threadId),input=JSON.parse(fs.readFileSync(confined(m.evidence,`turn-${previous.index}-request.json`),'utf8')).stageInput;
         if(root&&(contextPolicy==='persistent'||loadedStageThreads.has(previous.threadId))&&
            (scope.operation!=='APPLY_FINDINGS'||input?.activationId===scope.activationId&&input?.deliveryId===scope.deliveryId)){
          const firstWait=waiting?state.automaticRecovery?.find(row=>row.action==='WAIT_NATIVE_RESULT'&&row.event==='planned'&&row.activationId===scope.activationId&&row.deliveryId===scope.deliveryId):null;
          const waitUntil=waiting?firstWait?.waitUntil??Math.min(activeDeadline,Date.now()+MAX_PENDING_RESULT_MS):null;
          if(waiting&&Date.now()>=waitUntil)throw Object.assign(Error('NATIVE_RESULT_WAIT_DEADLINE'),{code:'NATIVE_RESULT_WAIT_DEADLINE',operation:scope.operation});
+         const conclusionFile=completion?confined(scope.root,path.basename(scope.handleFile)+'.completion.json'):null;
          const retry={action:waiting?'WAIT_NATIVE_RESULT':'RESUME_NATIVE_OWNER',checkpoint:semanticFingerprint(m.workspace,latest),activationId:scope.activationId,deliveryId:scope.deliveryId,slice:scope.slice,sourceIndex:previous.index,nextAction,rawSha256:proof.rawSha256,...(waiting?{waitUntil}:{})};
          noteRecovery('planned',retry);
-         const prompt='Retome apenas a tentativa oficial já aberta, com o mesmo handle. Não use begin, não refaça uma receita anterior e não crie outro agente para substituir o já vinculado. Consulte resume com o handle exato; faça apenas a próxima ação que ele autorizar no mesmo escopo, mantendo revisão independente, prazos e limites. Se await-same-agent, use uma espera nativa longa dentro do prazo pelo mesmo agente. Se ainda estiver pendente não registre falha nem abra outra tentativa. Depois capture só a resposta literal verificada. Se o próximo passo mudou para algo não comprovado, pare e informe o motivo. Dados oficiais: '+JSON.stringify({scope:{operation:scope.operation,slice:scope.slice,deliveryId:scope.deliveryId,specPath:scope.spec},handleFile:proof.handleFile,nextAction,waitUntil,stageInput:input??null});
-         const outcome=await turn(scope.operation,prompt,root.role,previous.threadId,null,retry,input??null,()=>{
+         const prompt='Retome apenas a tentativa oficial já aberta, com o mesmo handle. Não use begin, não refaça uma receita anterior e não crie outro agente para substituir o já vinculado. Consulte resume com o handle exato; faça apenas a próxima ação que ele autorizar no mesmo escopo, mantendo revisão independente, prazos e limites. Se await-same-agent e não houver envelope de conclusão explícito neste pedido, use uma espera nativa longa dentro do prazo pelo mesmo agente. Se ainda estiver pendente não registre falha nem abra outra tentativa. Depois capture só a resposta literal verificada. Se o próximo passo mudou para algo não comprovado, pare e informe o motivo. Dados oficiais: '+JSON.stringify({scope:{operation:scope.operation,slice:scope.slice,deliveryId:scope.deliveryId,specPath:scope.spec},handleFile:proof.handleFile,nextAction,waitUntil,stageInput:input??null});
+         const continuation=completion?'\nO transporte registrou conclusão real do mesmo filho. O envelope oficial já materializado em '+conclusionFile+' preserva o texto literal do evento final (SHA-256 '+completion.sha256+'). Confirme o mesmo handle/agentId com resume, use diretamente esse arquivo em capture-native, sem nova espera, cópia, agente ou receita. Depois siga apenas as transições legais do controlador; um capture não é PASS.':'';
+         const outcome=await turn(scope.operation,prompt+continuation,root.role,previous.threadId,null,retry,input??null,()=>{
           const freshProof=api.readNativeReceipt(scope),freshOwner=api.readNativeOwner(m,scope);
           if(freshProof.rawSha256!==proof.rawSha256||freshProof.handleFile!==proof.handleFile||
              freshOwner.exitCode!==0||digest(freshOwner.output)!==digest(owner.output))throw Error('RECOVERY_OWNER_BINDING_CHANGED');
+          if(completion){
+           const selected=selectNativeCompletion(nativeCompletionEvents,{parentThreadId:previous.threadId,parentTurnId:previous.turnId,agentId:freshOwner.output.agentId});
+           if(!selected||digest(selected)!==digest(completion))throw Error('NATIVE_COMPLETION_BINDING_CHANGED');
+           noteRecovery('conclusion-observed',{...retry,completion:stageNativeCompletion(scope,completion)});
+          }
          });
          const nextAfter=nextOperation(authorityNow());
          noteRecovery(waiting?'wait-settled':'settled',{...retry,turnId:outcome.turnId,outcome:nextAfter==='BLOCKED'?(waiting?'AUTHORITY_STILL_UNAVAILABLE':'AUTHORITY_BLOCKED'):'AUTHORITY_READABLE'});

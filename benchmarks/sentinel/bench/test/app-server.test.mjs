@@ -40,6 +40,16 @@ test('SIMULATED: inbound approval ID collision is denied, not a response', async
   await f.server.start(); assert.deepEqual(await f.server.request('custom', {}), { real: true });
   assert.ok(f.writes.some(m => m.error?.code === -32000)); await f.server.stop();
 });
+test('SIMULATED: split app-server stdout preserves literal UTF-8 final answer', async () => {
+  const f = fake();
+  await f.server.start();
+  try {
+    const method='item/completed', text='ação 😁\r\n';
+    const wire=Buffer.from(JSON.stringify({method,params:{threadId:'child',turnId:'turn',item:{type:'agentMessage',phase:'final_answer',text}}})+'\n');
+    for(const byte of wire)f.p.stdout.write(Buffer.from([byte]));
+    assert.equal(f.events.find(e=>e.method===method).params.item.text,text);
+  } finally {await f.server.stop();}
+});
 test('SIMULATED: abort wins completed event during acceptance and interrupts', async () => {
   const ac = new AbortController();
   const f = fake((m, send) => {
