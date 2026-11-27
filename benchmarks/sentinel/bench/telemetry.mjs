@@ -81,12 +81,24 @@ function nativeRoleFor({parents,paths,metadata,records,roots}){
  const identities=new Set(evidence.map(e=>JSON.stringify([e.role,e.operationAttemptId,e.dispatchId,e.requestSha256,e.originFile]))),roles=new Set(evidence.map(e=>e.role));
  return{role:!incomplete&&identities.size===1&&roles.size===1?evidence[0].role:null,evidence,conflict:incomplete||identities.size>1};
 }
-function reviewRoleFor({threadId,parents,metadata,rootThreads,eventScopes}){
+function reviewRoleFor({threadId,parents,paths,metadata,rootThreads,eventScopes,reviewActivities}){
  if(parents.length!==1)return {role:null,evidence:[],conflict:false};
  const parent=parents[0],declared=rootThreads.filter(r=>r.threadId===parent),stages=[...new Set(declared.map(r=>r.stage))];
  if(!stages.includes('REVIEW_PLAN'))return {role:null,evidence:[],conflict:false};
  const siblings=new Set(metadata.filter(m=>m.parentThreadId===parent).map(m=>m.threadId));
  const dispatches=eventScopes.filter(e=>e.explicit&&e.threadId===parent);
+ const activity=reviewActivities.filter(e=>e.parent===parent),childEvents=activity.filter(e=>e.child===threadId);
+ if(activity.length){
+  const turns=new Set(childEvents.map(e=>e.turn)),turn=childEvents[0]?.turn;
+  const sameTurn=activity.filter(e=>e.turn===turn),dispatch=dispatches.filter(e=>e.turnId===turn);
+  const conflict=stages.length!==1||turns.size!==1||typeof turn!=='string'||!turn||
+   paths.length!==1||childEvents.some(e=>e.path!==paths[0])||
+   !childEvents.some(e=>e.kind==='started')||!childEvents.some(e=>e.kind==='completed')||
+   sameTurn.some(e=>e.child!==threadId)||dispatch.length===0||dispatches.some(e=>e.context.stage!=='REVIEW_PLAN');
+  const evidence=conflict?[]:[{kind:'observed-review-turn-and-unique-child',parentThreadId:parent,parentTurnId:turn,stage:'REVIEW_PLAN',childThreadId:threadId,
+   dispatchSources:dispatch.map(e=>e.source),activitySources:childEvents.map(e=>e.source),limitation:'Role attribution only; official plan approval and byte binding require a separate gate.'}];
+  return {role:conflict?null:'plan_review',conflict,evidence};
+ }
  const conflict=stages.length!==1||siblings.size!==1||!siblings.has(threadId)||dispatches.some(e=>e.context.stage!=='REVIEW_PLAN');
  return {role:conflict?null:'plan_review',conflict,evidence:[{kind:'observed-parent-stage-and-unique-child',parentThreadId:parent,stage:'REVIEW_PLAN',childThreadId:threadId,rootDeclaration:declared,relationSources:metadata.filter(m=>m.threadId===threadId&&m.parentThreadId===parent).map(m=>m.source),dispatchSources:dispatches.map(e=>e.source),limitation:'Role attribution only; official plan approval and byte binding require a separate gate.'}]};
 }
@@ -99,17 +111,22 @@ export async function collectUsage({sessionRoot,eventFiles=[],rootThreads=[],rol
  const groups=new Map();for(const o of observations){if(!o.threadId||!o.responseId){gaps.push({code:'RESPONSE_IDENTITY_MISSING',source:o.source});continue}const key=o.threadId+'/'+o.responseId;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(o)}
  const responses=[],sourceComparisons=[];for(const list of groups.values()){list.sort((a,b)=>Number(b.sourceKind==='local-rollout')-Number(a.sourceKind==='local-rollout'));const first=list[0],usage={...first.usage},conflicts=[];for(const k of USAGE_FIELDS){const vals=new Set(list.map(x=>x.usage[k]).filter(x=>x!==null));if(vals.size>1){usage[k]=null;conflicts.push(k)}else if(vals.size===1)usage[k]=[...vals][0]}if(conflicts.length)gaps.push({code:'CONFLICTING_USAGE',threadId:first.threadId,responseId:first.responseId,fields:conflicts});responses.push({...first,usage,sources:list.map(x=>({kind:x.sourceKind,...x.source})),context:list.find(x=>x.context&&Object.keys(x.context).length)?.context??null,conflicts});if(list.length>1)sourceComparisons.push({threadId:first.threadId,responseId:first.responseId,status:conflicts.length?'CONFLICT':'CONSISTENT',sources:list.map(x=>x.source),fields:conflicts});}
  const nativeRecords=nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots);
+ const reviewActivities=publicRows.flatMap(({row,source})=>{
+  const p=row.payload?.params,i=p?.item;
+  return row.payload?.method==='item/completed'&&i?.type==='subAgentActivity'&&['started','completed'].includes(i.kind)?
+   [{parent:p.threadId,turn:p.turnId,child:i.agentThreadId,path:i.agentPath,kind:i.kind,source}]:[];
+ });
  const ids=new Set([...roots.keys(),...metadata.map(m=>m.threadId),...responses.map(r=>r.threadId)].filter(Boolean)),threadTree=[];
  for(const threadId of ids){
   const ms=metadata.filter(m=>m.threadId===threadId),parents=[...new Set(ms.map(m=>m.parentThreadId).filter(Boolean))],paths=[...new Set(ms.map(m=>m.agentPath).filter(Boolean))];
   if(parents.length>1||paths.length>1)gaps.push({code:'CONFLICTING_THREAD_RELATION',threadId});
   const root=roots.get(threadId),declaredRoles=[...new Set(eventScopes.filter(e=>e.explicit&&e.threadId===threadId&&typeof e.context.role==='string').map(e=>e.context.role))];
   const namedRole=paths.length===1?resolveRole(paths[0],roleRules):null,native=nativeRoleFor({parents,paths,metadata,records:nativeRecords,roots});
-  const review=reviewRoleFor({threadId,parents,metadata,rootThreads,eventScopes}),roleConflict=parents.length>1||paths.length>1||native.conflict||review.conflict||(native.role&&review.role&&native.role!==review.role);
+  const review=reviewRoleFor({threadId,parents,paths,metadata,rootThreads,eventScopes,reviewActivities}),roleConflict=parents.length>1||paths.length>1||native.conflict||review.conflict||(native.role&&review.role&&native.role!==review.role);
   const role=roleConflict?null:root?.role??(root&&declaredRoles.length===1?declaredRoles[0]:null)??native.role??review.role??(roleAuthority==='native'&&['execute_check','formal_validate','plan_review'].includes(namedRole)?null:namedRole);
   if(native.conflict)gaps.push({code:'CONFLICTING_NATIVE_ROLE_BINDING',threadId});
   if(review.conflict||(native.role&&review.role&&native.role!==review.role))gaps.push({code:'CONFLICTING_REVIEW_STAGE_ROLE_BINDING',threadId});
-  threadTree.push({threadId,parentThreadId:parents.length===1?parents[0]:null,agentPath:paths.length===1?paths[0]:null,role:role??'unknown',roleEvidence:[...native.evidence,...review.evidence],roleProvenance:roleConflict?'conflicting-evidence':native.role?'observed-public-native-reservation-and-binding':review.role?'observed-parent-stage-and-unique-child':'root-or-name-rule',labelMismatch:Boolean((native.role??review.role)&&namedRole&&(native.role??review.role)!==namedRole),caseId:root?.caseId??null,stage:root?.stage??null,relationStatus:parents.length>1||paths.length>1?'CONFLICT':'OBSERVED',sources:ms.map(m=>m.source)});
+  threadTree.push({threadId,parentThreadId:parents.length===1?parents[0]:null,agentPath:paths.length===1?paths[0]:null,role:role??'unknown',roleEvidence:[...native.evidence,...review.evidence],roleProvenance:roleConflict?'conflicting-evidence':native.role?'observed-public-native-reservation-and-binding':review.role?review.evidence[0].kind:'root-or-name-rule',labelMismatch:Boolean((native.role??review.role)&&namedRole&&(native.role??review.role)!==namedRole),caseId:root?.caseId??null,stage:root?.stage??null,relationStatus:parents.length>1||paths.length>1?'CONFLICT':'OBSERVED',sources:ms.map(m=>m.source)});
   if(!role)gaps.push({code:'UNKNOWN_ROLE',threadId});
  }
  for(const t of threadTree){let at=t,seen=new Set();while(!t.caseId&&at.parentThreadId&&!seen.has(at.threadId)){seen.add(at.threadId);at=threadTree.find(x=>x.threadId===at.parentThreadId);if(!at)break;t.caseId=at.caseId}if(at&&seen.has(at.threadId))gaps.push({code:'THREAD_CYCLE',threadId:t.threadId})}

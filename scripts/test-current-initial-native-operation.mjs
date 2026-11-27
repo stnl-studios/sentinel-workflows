@@ -235,6 +235,22 @@ test('expired native bind wait cannot start a recipe, even after the exact late 
   assert.equal((await resume(started.handle)).captureSource,null);
 });
 
+test('invalid positional request is rejected before native verification and the correct argv runs the sole check',async t=>{
+ const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));await installCurrentInitial(f);
+ const {started,dispatch}=await reserved(f,'stnl-current-native-judgment-v1');
+ await bindNative(started.handle,'exact-argv');
+ const opts={cwd:f.root},args=[operationCli,'verify-native','--origin-file',dispatch.originFile,'--bind-wait-until',String(Date.now()+5000)];
+ await assert.rejects(run(process.execPath,[...args,dispatch.requestFile],opts),error=>{
+  const output=JSON.parse(error.stdout||error.stderr);
+  return output.code==='INVALID_ARGUMENTS'&&output.reason.includes('positional argument');
+ });
+ assert.equal((await resume(started.handle)).captureSource,null);
+ await assert.rejects(fs.lstat(path.join(path.dirname(dispatch.originFile),'round-1.verification.json')),{code:'ENOENT'});
+ const result=JSON.parse((await run(process.execPath,args,opts)).stdout);
+ assert.equal(result.status,'completed');assert.equal(result.agentId,'exact-argv');assert.equal(result.commands.length,1);
+ assert.equal((await resume(started.handle)).captureSource,'observation');
+});
+
 test('EC-1 EXECUTE generic inspection does not prove a different owner or replace native observation',async t=>{
   const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   await installCurrentInitial(f);
