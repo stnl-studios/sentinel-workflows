@@ -4,7 +4,15 @@ import {confined,sha256} from './core.mjs';
 const NAME='stnl_validation_runner.toml';
 const ROLES=new Set(['execute_check','formal_validate']);
 function canonicalFile(file){if(!path.isAbsolute(file))throw Error('absolute path required');const normalized=path.normalize(file);let current=path.parse(normalized).root;for(const part of normalized.slice(current.length).split(path.sep)){current=path.join(current,part);if(fs.lstatSync(current).isSymbolicLink())throw Error('symlink path');}return normalized;}
-function reads(command,source){
+function reads(command,source,sourceHash){
+ // Closed checksum-by-exit frames emitted by the independent runner. Do not
+ // accept the OK line without the exact full cat output from the same child.
+ if(typeof source==='string'&&/^\/[A-Za-z0-9_./-]+$/.test(source)){
+  const check="printf '%s  %s"+'\\\\'+"n' '"+sourceHash+"' '"+source+"' | shasum -a 256 -c";
+  for(const literal of [source,"'"+source+"'"])for(const separator of ['\n',' && '])for(const stdin of ['',' -']){
+   if(command==='/bin/zsh -lc "cat '+literal+separator+check+stdin+'"')return[{file:source,kind:'full-checksum'}];
+  }
+ }
  // Closed source+digest frames only: canonical literal source, no shell
  // expansion, extra commands or arguments. The transport can wrap both
  // single-quoted path arguments in an outer double-quoted zsh command.
@@ -74,15 +82,16 @@ export function collectRunnerContractProof({manifest,usage,events}={}){
    seen.add(item.id);
    const framed=framedCopyRead(item,manifest,source,bytes);
    if(framed){const proof={eventLine:index+1,itemId:item.id,threadId:p.threadId,turnId:p.turnId??null,path:source,exitCode:item.exitCode,outputSha256:sha256(item.aggregatedOutput),...framed};if(framed.commandProven){result.evidence.push(proof);if(result.status!=='MISMATCH')result.status='MATCH';continue;}result.gaps.push({code:'FRAMED_CONTENT_ONLY_ORIGIN_UNPROVEN',...proof});}
-   const candidates=reads(item.command,source);if(!candidates.length)continue;
+   const candidates=reads(item.command,source,report.source.sha256);if(!candidates.length)continue;
    for(const read of candidates){
     const evidence={eventLine:index+1,itemId:item.id,threadId:p.threadId,turnId:p.turnId??null,path:read.file,readKind:read.kind,exitCode:item.exitCode??null,outputSha256:sha256(String(item.aggregatedOutput??''))};
     if(item.exitCode!==0||typeof item.aggregatedOutput!=='string'){result.gaps.push({code:'READ_NOT_SUCCESSFUL',...evidence});continue;}
     let actualFile,actual;try{actualFile=canonicalFile(read.file);actual=fs.readFileSync(actualFile);}catch{result.gaps.push({code:'READ_PATH_UNVERIFIABLE',...evidence});continue;}
     const output=item.aggregatedOutput,hash=sha256(actual),samePath=actualFile===source;
     evidence.observedFileSha256=hash;
-    if((read.kind==='full'&&output===actual.toString('utf8'))||(read.kind==='full-digest'&&read.file===actualFile&&samePath&&Buffer.from(output).equals(Buffer.concat([actual,Buffer.from(hash+'  '+actualFile+'\n')])))){
-     evidence.byteProof=read.kind==='full-digest'?'full-output-exact-with-trailing-source-digest':'full-output-exact';
+    const suffix={'full-digest':hash+'  '+actualFile+'\n','full-checksum':actualFile+': OK\n'}[read.kind];
+    if((read.kind==='full'&&output===actual.toString('utf8'))||(suffix&&read.file===actualFile&&samePath&&Buffer.from(output).equals(Buffer.concat([actual,Buffer.from(suffix)])))){
+     evidence.byteProof=read.kind==='full-checksum'?'full-output-exact-with-checksum-exit':read.kind==='full-digest'?'full-output-exact-with-trailing-source-digest':'full-output-exact';
      evidence.matchesSourceBytes=hash===report.source.sha256;
      evidence.matchesSourcePath=samePath;
      result.evidence.push(evidence);

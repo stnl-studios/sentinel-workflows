@@ -294,7 +294,7 @@ for(const mode of ['same-receipt','changed-receipt','unsettled'])test('SIMULATED
 for(const disposition of ['observation','no-source','ambiguous'])test('SIMULATED native conclusion routes exact evidence without spending a wait: '+disposition,async()=>{
  const f=setup(),run=f.srv.runTurn.bind(f.srv),agentId='/root/execute_check';
  const scope={spec:f.authority().specPath,operation:'EXECUTE_SLICE',slice:'slice-01',activationId:'fixture-activation',
-  deliveryId:'fixture-delivery',root:f.m.tmpDir,handleFile:path.join(f.m.tmpDir,'existing-handle.json')};
+  deliveryId:'fixture-delivery',root:f.m.tmpDir,runtime:path.join(f.m.codexHome,'controller.mjs'),handleFile:path.join(f.m.tmpDir,'existing-handle.json')};
  const literal='{"status":"TESTS_PASS"}"}';
  let emit,ownerOpen=false,sourceTurn=null;
  f.services.serverFactory=o=>{emit=o.onEvent;return f.srv;};
@@ -307,6 +307,8 @@ for(const disposition of ['observation','no-source','ambiguous'])test('SIMULATED
   if(o.input[0].text.startsWith('Retome apenas a tentativa')){
    assert.equal(o.threadId,sourceTurn.threadId);
    assert.match(o.input[0].text,/envelope oficial já materializado/);
+   assert.ok(o.input[0].text.includes("'capture-native' '--handle' '"+scope.handleFile+"' '--tool-result-file' '"+scope.handleFile+".completion.json'"));
+   assert.doesNotMatch(o.input[0].text,/SHA-256 [a-f0-9]{64}/);
    assert.deepEqual(JSON.parse(fs.readFileSync(scope.handleFile+'.completion.json')),{agentId,status:'completed',finalResponse:literal});
    ownerOpen=false;return run(o);
   }

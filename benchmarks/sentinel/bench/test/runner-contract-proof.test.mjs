@@ -81,3 +81,22 @@ test('two-line proof refuses non-template shell and incomplete or unrelated evid
   assert.notEqual(collectRunnerContractProof(f).status,'MATCH',kind);
  }
 });
+
+// Sanitized exact App Server command shape from the independent Import v17 check.
+test('literal source read with trailing checksum exit proof still requires exact bytes and attribution',t=>{
+ for(const mode of ['quoted','literal-stdin','and','hash','other-path','short','status-only','extra','thread','exit']){
+  const f=twoLine(t),event=f.events[0],it=event.payload.params.item;
+  const observedPath=mode==='literal-stdin'?f.file:"'"+f.file+"'";
+  const check="printf '%s  %s"+'\\\\'+"n' '"+sha256(f.text)+"' '"+f.file+"' | shasum -a 256 -c";
+  it.command='/bin/zsh -lc "cat '+observedPath+(mode==='and'?' && ':'\n')+check+(mode==='literal-stdin'?' -':'')+'"';
+  it.aggregatedOutput=f.text+f.file+': OK\n';
+  if(mode==='hash')it.command=it.command.replace(sha256(f.text),'0'.repeat(64));
+  if(mode==='other-path')it.command=it.command.replace(f.file+"' |",f.file+".other' |");
+  if(mode==='short')it.aggregatedOutput=it.aggregatedOutput.slice(1);
+  if(mode==='status-only')it.aggregatedOutput=f.file+': OK\n';
+  if(mode==='extra')it.command=it.command.replace('\nprintf','\ntrue\nprintf');
+  if(mode==='thread')event.payload.params.threadId='parent';
+  if(mode==='exit')it.exitCode=1;
+  assert.equal(collectRunnerContractProof(f).status,['quoted','literal-stdin','and'].includes(mode)?'MATCH':'INCOMPLETE',mode);
+ }
+});
