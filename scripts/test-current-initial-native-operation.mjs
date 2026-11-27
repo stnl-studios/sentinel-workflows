@@ -833,6 +833,10 @@ for(const malformedHistory of [false,true])test(`Initial failed check then prove
   assert.equal(captured.status,'BLOCKED');assert.equal(captured.nextAction,'reserve-dispatch');
   assert.equal((await resume(started.handle)).nextAction,'reserve-dispatch');
   await assert.rejects(publish(started.handle),error=>error.code==='EVIDENCE_INCOMPLETE');
+  const option={responseVariant:'stnl-current-native-judgment-v1'};
+  await assert.rejects(reserveDispatch(started.handle,option),error=>error.code==='EVIDENCE_STALE'&&/correction must change/u.test(error.message));
+  assert.equal((await resume(started.handle)).nextAction,'reserve-dispatch','an empty attempted reservation does not consume the next native invocation');
+  await assert.rejects(fs.stat(path.join(path.dirname(second.originFile),'round-3.origin.json')),{code:'ENOENT'});
   await fs.appendFile(path.join(f.root,'src/pay.test.mjs'),'test("AC-001 zero amount",()=>assert.equal(pay(0),"declined"));\n');
   const third=await reserveDispatch(started.handle,{responseVariant:'stnl-current-native-judgment-v1'});
   assert.equal((await conclude(third,3,'TESTS_PASS')).nextAction,'publish');

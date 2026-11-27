@@ -147,20 +147,26 @@ test('SIMULATED permanent guard does not dispatch or report a false retry',async
  assert.equal(result.errorCode,'EVIDENCE_STALE');assert.deepEqual(result.automaticRecovery,[]);
 });
 test('SIMULATED active receipt resumes exact previous coordinator or refuses unsafe next action',async()=>{
- for(const nextAction of ['await-same-agent','reserve-dispatch','publish','bind-same-agent-or-block']){
+ for(const mode of ['await-same-agent','reserve-dispatch','reserve-coverage','publish','bind-same-agent-or-block']){
+  const coverage=mode==='reserve-coverage',nextAction=coverage?'reserve-dispatch':mode;
   const f=setup();let ownerOpen=false,resumes=0;const run=f.srv.runTurn.bind(f.srv);
   const spec=f.authority().specPath,scope={spec,operation:'EXECUTE_SLICE',slice:'slice-01',activationId:'fixture-activation',deliveryId:'fixture-delivery',
     handleFile:path.join(f.m.tmpDir,'original-handle.json')};
   f.services.inspectAuthority=()=>{const authority=f.authority();if(ownerOpen)authority.current={exitCode:1,output:{code:'OWNER_UNCERTAIN'}};return authority;};
   f.services.nativeReceiptScope=(_m,a)=>a.current?.output?.normalHandoff?.operation==='EXECUTE_SLICE'?scope:null;
   f.services.readNativeReceipt=s=>{assert.equal(s,scope);return {rawSha256:'fixture-receipt',handleFile:scope.handleFile};};
-  f.services.readNativeOwner=(_m,s)=>{assert.equal(s,scope);return{exitCode:0,output:{nextAction,phase:nextAction==='await-same-agent'?'running':'working',agentId:'same-agent'}};};
+  f.services.readNativeOwner=(_m,s)=>{assert.equal(s,scope);return{exitCode:0,output:{nextAction,phase:nextAction==='await-same-agent'?'running':coverage?'captured':'working',agentId:'same-agent',...(coverage?{testCoverageCorrection:{paths:['src/a.mjs']}}:{})}};};
   f.services.wait=async()=>{};
   f.srv.runTurn=async o=>{
    if(o.input[0].text.startsWith('Retome apenas a tentativa')){
     resumes++;
     assert.match(o.input[0].text,/original-handle\.json/);
     assert.match(o.input[0].text,/Não use begin/);
+    if(coverage){
+     assert.match(o.input[0].text,/primeiro implementa a correção/);
+     assert.match(o.input[0].text,/Só depois chame reserve-dispatch/);
+     assert.match(o.input[0].text,/Paths exatos da admissão nativa atual \(dados\): \["src\/a.mjs"\]/);
+    }else assert.doesNotMatch(o.input[0].text,/Paths exatos da admissão/);
     ownerOpen=false;
     return run(o);
    }
