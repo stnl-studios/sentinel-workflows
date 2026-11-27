@@ -64,3 +64,32 @@ test('real adapter preserves typed draft rejection and uses official revision on
  await assert.rejects(fs.lstat(path.join(f.root,'src/pay.mjs')),e=>e.code==='ENOENT');
  assert.throws(()=>recoverUncapturedDraft(m,spec,f.candidateExecutionRoot,error,{providerTurnCompleted:true,transportIdle:true}),e=>e.code==='RECOVERY_CONTROL_PRESENT');
 });
+
+test('real unpublished draft repairs a confined requirements-carrier mismatch, not an escaped path',async t=>{
+ const f=await fixture(t,{lifecycle:true}),home=path.join(f.root,'isolated-home'),codexHome=path.join(home,'.codex');
+ for(const skill of ['stnl-execution-planner','stnl-slice-executor','stnl-spec-lifecycle-manager'])
+  await fs.cp(path.join(repo,'skills/workflows',skill),path.join(codexHome,'skills',skill),{recursive:true});
+ const spec=path.dirname(f.specPath),m={home,codexHome,workspace:f.root,tmpDir:path.join(f.root,'tmp'),caseId:'pay',engineRoot:path.join(repo,'benchmarks/sentinel/bench')};
+ const file=path.join(f.draft.draftRoot,'plan.md'),original=await fs.readFile(file,'utf8');
+ const set=claim=>fs.writeFile(file,original.replace(/^- Requirements source: .+$/mu,'- Requirements source: '+claim));
+ const quiet={providerTurnCompleted:true,transportIdle:true};
+ await set('`../../../../../../outside.md`');
+ let outside;
+ try{capturePlan(m,spec,f.candidateExecutionRoot);assert.fail('must refuse escaped path');}catch(e){outside=e;}
+ assert.equal(outside.code,'UNSAFE_PATH');
+ assert.notEqual(outside.reasonCode,'REQUIREMENTS_SOURCE_CARRIER_MISMATCH');
+ assert.throws(()=>recoverUncapturedDraft(m,spec,f.candidateExecutionRoot,outside,quiet),e=>e.code==='RECOVERY_CLASS_BLOCKED');
+ await set('`../shared/requirements.md`');
+ let mismatch;
+ try{capturePlan(m,spec,f.candidateExecutionRoot);assert.fail('must refuse wrong authority carrier');}catch(e){mismatch=e;}
+ assert.equal(mismatch.code,'UNSAFE_PATH');
+ assert.equal(mismatch.reasonCode,'REQUIREMENTS_SOURCE_CARRIER_MISMATCH');
+ assert.equal(mismatch.operation,'capturePreparationDraft');
+ await absentControls(f);
+ assert.equal(recoverUncapturedDraft(m,spec,f.candidateExecutionRoot,mismatch,quiet).draftRoot,f.draft.draftRoot);
+ await fs.writeFile(file,original);
+ const captured=capturePlan(m,spec,f.candidateExecutionRoot);
+ assert.equal(captured.status,'AWAITING_USER_APPROVAL');
+ assert.equal(captured.executionAuthority,false);
+ assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
+});

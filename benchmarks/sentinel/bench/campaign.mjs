@@ -22,7 +22,7 @@ import{nativeReceiptScope,readNativeReceipt,readNativeSuccessor}from'./native-op
 import{observeNativeConclusion,selectNativeCompletion,stageNativeCompletion}from'./native-completion.mjs';
 import{planReviewCorrection}from'./plan-review-correction.mjs';
 import{prepareCase,configureRunner}from'./prepare.mjs';import{AppServer}from'./app-server.mjs';import{CASES,verifyCase}from'./scenarios.mjs';import{collectUsage}from'./telemetry.mjs';
-import{inspectAuthority,nextOperation,allocatePlan,capturePlan,recoverUncapturedDraft,reviseRejectedPlan,reviseAfterIndependentReview,approvePlan,stagePrompt,nativeCoverageRepairPrompt,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
+import{inspectAuthority,nextOperation,allocatePlan,capturePlan,isEditableDraftCaptureError,recoverUncapturedDraft,reviseRejectedPlan,reviseAfterIndependentReview,approvePlan,stagePrompt,nativeCoverageRepairPrompt,planApproverPrompt,bindPlanVerdict,readPlanApproverVerdict,runtime}from'./workflow.mjs';
 const MAX_PENDING_RESULT_MS=5*60_000;
 export const BASE=fs.realpathSync.native(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'));
 // Field completeness covers collected response records, not exhaustive consumption.
@@ -300,7 +300,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
      try{await effect('capture-plan',{specPath:authority.specPath,root:state.plan.candidateExecutionRoot},async()=>{const captured=await api.capturePlan(m,authority.specPath,state.plan.candidateExecutionRoot);state.plan={...state.plan,...captured,phase:'CAPTURED'};return captured;});}
      catch(error){
       ledger.append('capture-refused',{pendingEffect:state.pendingEffect,code:error.code??null,operation:error.operation??null,reasonCode:error.reasonCode??null,message:error.message});
-      if(error.code!=='INVALID_CURRENT_IMAGE'||error.operation!=='capturePreparationDraft'||(state.plan.corrections??0)>=2)throw error;
+      if(!isEditableDraftCaptureError(error)||(state.plan.corrections??0)>=2)throw error;
       const rejected=structuredClone(state.pendingEffect);ledger.append('draft-recovery-intent',{rejected,turnId:authored.turnId,threadId:authored.threadId});
       const recovered=api.recoverUncapturedDraft(m,authority.specPath,state.plan.candidateExecutionRoot,error,{providerTurnCompleted:authored.status==='completed',transportIdle:server.active==null});
       ledger.append('draft-recovery-confirmed',{rejected,recovered});state.resolvedEffects??=[];state.resolvedEffects.push({rejected,recovered,reason:error.message});state.pendingEffect=null;state.plan.corrections=(state.plan.corrections??0)+1;state.plan.feedback=`Erro oficial de capturePreparationDraft (${error.code}): ${JSON.stringify(error.message)}. Corrija a classe de erro apontada em todos os artefatos de Plan/Tasks globais e detalhados da mesma alocação existente, não somente a primeira ocorrência indicada. Confira ocorrências equivalentes preservando os requisitos, critérios e significado técnico; não amplie o escopo nem crie outra alocação. Não substitua a validação oficial por parser próprio, não edite controles/capturas/aprovações e não publique nada. A próxima captura oficial continua obrigatória; o limite original de duas correções e os prazos/orçamentos não mudam.`;state.unchanged=0;save();continue;

@@ -171,6 +171,10 @@ test('SIMULATED active receipt resumes exact previous coordinator or refuses uns
     return run(o);
    }
    if(f.authority().current.output.normalHandoff?.operation==='EXECUTE_SLICE'){
+    if(coverage){
+     assert.match(o.input[0].text,/encerre este turno antes de editar/);
+     assert.match(o.input[0].text,/sem renovar o prazo original do caso nem o limite nativo/);
+    }
     const r=await run(o);f.setOp('EXECUTE_SLICE');ownerOpen=true;return r;
    }
    return run(o);
