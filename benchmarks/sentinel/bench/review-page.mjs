@@ -4,6 +4,7 @@ import {pathToFileURL} from 'node:url';
 import {confined,sha256} from './core.mjs';
 
 const PAGE_BYTES=4096;
+const quote=value=>"'"+value.replaceAll("'","'\\''")+"'";
 /** Read one already-authorized text artifact, never a concatenated bundle. */
 export function reviewPage(root,relative,offset=0,expectedHash=null){
  if(typeof relative!=='string'||!relative||path.isAbsolute(relative)||path.normalize(relative)!==relative||
@@ -24,5 +25,9 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1]
  const [file,offset,hash,...extra]=process.argv.slice(2);
  if(extra.length||offset!==undefined&&!/^(?:0|[1-9][0-9]*)$/u.test(offset))throw Error('REVIEW_PAGE_ARGS');
  const {body,...cursor}=reviewPage(process.cwd(),file,offset===undefined?0:Number(offset),hash??null);
- process.stdout.write(JSON.stringify(cursor)+'\n'+body+'\n');
+ // Emit the exact next invocation so a reader never has to transcribe or
+ // omit the byte identity. This grants no new paths and changes no checks.
+ const nextCommand=cursor.next===null?null:
+  [process.execPath,process.argv[1],file,String(cursor.next),cursor.sha256].map(quote).join(' ');
+ process.stdout.write(JSON.stringify({...cursor,nextCommand})+'\n'+body+'\n');
 }

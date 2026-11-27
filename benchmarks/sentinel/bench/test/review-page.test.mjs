@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {reviewPage} from '../review-page.mjs';
 
@@ -39,4 +40,28 @@ test('cursor refuses different bytes and the reader refuses escaped or private p
  assert.throws(()=>reviewPage(root,'tmp/origin.json'),/PATH/);
  fs.symlinkSync(file,path.join(root,'alias'));
  assert.throws(()=>reviewPage(root,'alias'),/symlink/);
+});
+
+test('CLI prints exact continuation including the required hash and shell quoting',t=>{
+ const name="approved user's test.mjs", body='a'.repeat(4095)+'😃'+ 'z'.repeat(5000);
+ const cwd=fixture(t,'unused');
+ fs.writeFileSync(path.join(cwd,name),body);
+ const script=fileURLToPath(new URL('../review-page.mjs',import.meta.url));
+ const decode=output=>{const cut=output.indexOf('\n');return [JSON.parse(output.slice(0,cut)),output.slice(cut+1,-1)];};
+ const [first,text]=decode(execFileSync(process.execPath,[script,name],{cwd,encoding:'utf8'}));
+ assert.equal(first.next,4095);
+ assert.ok(first.nextCommand.includes(first.sha256));
+ assert.throws(()=>execFileSync(process.execPath,[script,name,String(first.next)],
+  {cwd,encoding:'utf8',stdio:'pipe'}),/REVIEW_PAGE_CURSOR/);
+ let loaded=text,cursor=first;
+ while(cursor.nextCommand!==null){
+  const [page,bytes]=decode(execFileSync('/bin/sh',['-c',cursor.nextCommand],{cwd,encoding:'utf8'}));
+  assert.equal(page.offset,cursor.next);
+  assert.equal(page.sha256,first.sha256);
+  loaded+=bytes;cursor=page;
+ }
+ assert.equal(loaded,body);
+ fs.appendFileSync(path.join(cwd,name),'changed after paging');
+ assert.throws(()=>execFileSync('/bin/sh',['-c',first.nextCommand],
+  {cwd,encoding:'utf8',stdio:'pipe'}),/REVIEW_PAGE_CURSOR/);
 });
