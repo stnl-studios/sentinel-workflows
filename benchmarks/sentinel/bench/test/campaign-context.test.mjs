@@ -253,6 +253,41 @@ test('SIMULATED two empty waits still leave the full corrective retry on the sam
  assert.equal(new Set(dispatched.map(r=>r.threadId)).size,1);
  assert.equal(new Set(dispatched.map(r=>r.rawSha256)).size,1);
 });
+for(const mode of ['same-receipt','changed-receipt','unsettled'])test('SIMULATED corrective capture settles publication at most once: '+mode,async()=>{
+ const f=setup(),run=f.srv.runTurn.bind(f.srv);
+ const scope={spec:f.authority().specPath,operation:'EXECUTE_SLICE',slice:'slice-01',activationId:'fixture-activation',
+  deliveryId:'fixture-delivery',handleFile:path.join(f.m.tmpDir,'existing-handle.json')};
+ let ownerOpen=false,fixes=0,settlements=0;
+ f.services.inspectAuthority=()=>{const a=f.authority();if(ownerOpen)a.current={exitCode:1,output:{code:'OWNER_UNCERTAIN'}};return a;};
+ f.services.nativeReceiptScope=(_m,a)=>a.current?.output?.normalHandoff?.operation==='EXECUTE_SLICE'?scope:null;
+ f.services.readNativeReceipt=()=>({rawSha256:fixes&&mode==='changed-receipt'?'foreign-receipt':'same-receipt',handleFile:scope.handleFile});
+ f.services.readNativeOwner=()=>({exitCode:0,output:{phase:'captured',nextAction:fixes?'publish':'reserve-dispatch'}});
+ f.services.wait=async()=>{};
+ f.srv.runTurn=async o=>{
+  if(o.input[0].text.startsWith('Retome apenas a tentativa')){
+   assert.match(o.input[0].text,/Capture não encerra a etapa/);
+   const payload=JSON.parse(o.input[0].text.split('Dados oficiais: ')[1].split('\n')[0]);
+   if(payload.nextAction==='reserve-dispatch')fixes++;
+   else{
+    assert.equal(payload.nextAction,'publish');settlements++;
+    if(mode==='same-receipt'){ownerOpen=false;return run(o);}
+   }
+   const turnId='corrective-native-'+fixes+'-'+settlements;o.onAccepted({threadId:o.threadId,turnId});
+   return {status:'completed',threadId:o.threadId,turnId};
+  }
+  if(f.authority().current.output.normalHandoff?.operation==='EXECUTE_SLICE'){
+   const turn=await run(o);f.setOp('EXECUTE_SLICE');ownerOpen=true;return turn;
+  }
+  return run(o);
+ };
+ const r=await f.run();
+ assert.equal(r.status,mode==='same-receipt'?'PASS':'BLOCKED',r.error);
+ assert.equal(fixes,1);assert.equal(settlements,mode==='changed-receipt'?0:1);
+ const dispatched=r.automaticRecovery.filter(e=>e.event.endsWith('dispatched'));
+ assert.deepEqual(dispatched.map(e=>e.action),['RESUME_NATIVE_OWNER',...(settlements?['SETTLE_NATIVE_RESULT']:[])]);
+ assert.equal(new Set(dispatched.map(e=>e.rawSha256)).size,1);
+});
+
 for(const disposition of ['observation','no-source','ambiguous'])test('SIMULATED native conclusion routes exact evidence without spending a wait: '+disposition,async()=>{
  const f=setup(),run=f.srv.runTurn.bind(f.srv),agentId='/root/execute_check';
  const scope={spec:f.authority().specPath,operation:'EXECUTE_SLICE',slice:'slice-01',activationId:'fixture-activation',

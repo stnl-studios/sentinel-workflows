@@ -269,7 +269,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
          const conclusionFile=completion?confined(scope.root,path.basename(scope.handleFile)+'.completion.json'):null;
          const retry={action:waiting?'WAIT_NATIVE_RESULT':settlement?'SETTLE_NATIVE_RESULT':'RESUME_NATIVE_OWNER',checkpoint:semanticFingerprint(m.workspace,latest),activationId:scope.activationId,deliveryId:scope.deliveryId,slice:scope.slice,sourceIndex:previous.index,nextAction,rawSha256:proof.rawSha256,...(waiting?{waitUntil}:{})};
          noteRecovery('planned',retry);
-         const prompt='Retome apenas a tentativa oficial já aberta, com o mesmo handle. Não use begin, não refaça uma receita anterior e não substitua um agente pendente ou já concluído. Um filho independente novo só cabe se uma nova reserva corretiva legítima retornar spawn-and-bind. Consulte resume com o handle exato; faça apenas a próxima ação que ele autorizar no mesmo escopo, mantendo revisão independente, prazos e limites. Se await-same-agent e não houver envelope de conclusão explícito neste pedido, use uma espera nativa longa dentro do prazo pelo mesmo agente. Se ainda estiver pendente não registre falha nem abra outra tentativa. Depois capture só a resposta literal verificada. Se o próximo passo mudou para algo não comprovado, pare e informe o motivo. Dados oficiais: '+JSON.stringify({scope:{operation:scope.operation,slice:scope.slice,deliveryId:scope.deliveryId,specPath:scope.spec},handleFile:proof.handleFile,nextAction,waitUntil,stageInput:input??null});
+         const prompt='Retome apenas a tentativa oficial já aberta, com o mesmo handle. Não use begin, não refaça uma receita anterior e não substitua um agente pendente ou já concluído. Um filho independente novo só cabe se uma nova reserva corretiva legítima retornar spawn-and-bind. Consulte resume com o handle exato e siga somente as ações que o controlador confirmar no mesmo escopo, mantendo revisão independente, prazos e limites. Se await-same-agent e não houver envelope de conclusão explícito neste pedido, use uma espera nativa longa dentro do prazo pelo mesmo agente. Se ainda estiver pendente não registre falha nem abra outra tentativa. Capture só a resposta literal verificada. Se o controlador já confirmar nextAction publish, publique pelo mesmo handle e siga a limpeza que ele autorizar, sem novo agente ou verificação. Capture não encerra a etapa. Se o próximo passo não estiver comprovado, pare e informe o motivo. Dados oficiais: '+JSON.stringify({scope:{operation:scope.operation,slice:scope.slice,deliveryId:scope.deliveryId,specPath:scope.spec},handleFile:proof.handleFile,nextAction,waitUntil,stageInput:input??null});
          const continuation=completion?'\nO transporte registrou conclusão real do mesmo filho. O envelope oficial já materializado em '+conclusionFile+' preserva o texto literal do evento final (SHA-256 '+completion.sha256+'). Confirme o mesmo handle/agentId com resume, use diretamente esse arquivo em capture-native, sem nova espera, cópia, agente ou receita. Depois siga apenas as transições legais do controlador; um capture não é PASS.':'';
          const outcome=await turn(scope.operation,prompt+nativeCoverageRepairPrompt(scope,owner.output)+continuation,root.role,previous.threadId,null,retry,input??null,()=>{
           const freshProof=api.readNativeReceipt(scope),freshOwner=api.readNativeOwner(m,scope);
@@ -281,9 +281,17 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
            noteRecovery('conclusion-observed',{...retry,completion:stageNativeCompletion(scope,completion)});
           }
          });
-         const nextAfter=nextOperation(authorityNow());
+         const after=authorityNow(),nextAfter=nextOperation(after);
          noteRecovery(waiting?'wait-settled':settlement?'settlement-finished':'settled',{...retry,turnId:outcome.turnId,outcome:nextAfter==='BLOCKED'?(waiting?'AUTHORITY_STILL_UNAVAILABLE':'AUTHORITY_BLOCKED'):'AUTHORITY_READABLE'});
          if(nextAfter!=='BLOCKED'||waiting)continue;
+         if(retry.action==='RESUME_NATIVE_OWNER'&&outcome.status==='completed'&&after.specPath===scope.spec&&
+            after.current?.output?.code===code&&!state.pending&&server.active==null&&!alreadyDispatched('SETTLE_NATIVE_RESULT')){
+          // A completed corrective turn can leave a confirmed capture, not a
+          // published stage. Allow one distinct settlement on the same receipt.
+          const checked=api.readNativeReceipt(scope),captured=api.readNativeOwner(m,scope);
+          if(checked.rawSha256===proof.rawSha256&&checked.handleFile===proof.handleFile&&
+             captured?.exitCode===0&&captured.output?.phase==='captured'&&captured.output.nextAction==='publish')continue;
+         }
         }
        }else if(proof)noteRecovery('refused',{action:'RESUME_NATIVE_OWNER',code:owner?.output?.code??'NATIVE_NEXT_ACTION_UNSAFE'});
       }
