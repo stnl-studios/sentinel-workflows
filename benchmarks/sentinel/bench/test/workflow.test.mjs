@@ -18,6 +18,16 @@ test('native dispatch binds immediately and gives the official verifier to the f
   assert.match(prompt,/handle anterior pertence à fase concluída/);
  }
 });
+test('multi-slice plan authors check whole-draft ownership without reassigning regression coverage',async t=>{
+ const {m}=await mock(t),operation='PLAN',authority=ready({state:'NO_EXECUTION'});
+ const prompt=stagePrompt({manifest:{...manifest,...m,trajectory:{minSlices:2,description:'serial'}},
+  operation,authority,plan:{candidateExecutionRoot:'existing',captureRepairs:1}});
+ assert.match(prompt,/exatamente uma slice é full owner com contribution: complete/);
+ assert.match(prompt,/partial só cabe em slice anterior da qual o full owner depende/);
+ assert.match(prompt,/testar uma obrigação já concluída como regressão, sem se declarar dona/);
+ assert.match(prompt,/a cada correção de captura/);
+ assert.match(prompt,/NÃO aprove, revise, ative ou execute/);
+});
 test('native runner checksum command uses exact bytes and an exit status, not transcription',async t=>{
  const {m}=await mock(t), operation='EXECUTE_SLICE', file=path.join(m.workspace,"runner's contract.toml");
  const content='full runner instructions\n';fs.writeFileSync(file,content);

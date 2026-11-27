@@ -322,3 +322,23 @@ test('editable draft protocol consistently bounds repeatable review query',async
   for(const required of ['new exclusive private file','read every returned artifact in full','Changed/missing approval','never repeat capture, approve or publication','independent semantic review','official recovery/readback route'])assert.ok(paragraph.includes(required),required);
  }
 });
+
+test('duplicate integral owners can be corrected in the same uncaptured draft',async t=>{
+ const f=await fixture(t),draft=await createPreparationDraft(f);
+ const task=path.join(draft.draftRoot,'tasks','slice-01.md'),valid=await fs.readFile(task,'utf8');
+ const invalid=valid.replace('contribution: partial | full owner: slice-02','contribution: complete | full owner: slice-01');
+ assert.notEqual(invalid,valid);
+ await fs.writeFile(task,invalid);
+ await assert.rejects(capturePreparationDraft(f),e=>e.code==='INVALID_CURRENT_IMAGE'&&e.message==='AC-001: multiple integral owners');
+ const controls=await preparationDraftPaths(f);
+ await assert.rejects(fs.stat(controls.capture),{code:'ENOENT'});
+ await assert.rejects(fs.stat(controls.approval),{code:'ENOENT'});
+ assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
+ const editable=await revisePreparationDraft(f);
+ assert.equal(editable.draftRoot,draft.draftRoot);
+ await fs.writeFile(task,valid);
+ const captured=await capturePreparationDraft(f);
+ assert.match(captured.captureSha256,/^sha256:[a-f0-9]{64}$/);
+ assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
+ await assert.rejects(fs.stat(controls.approval),{code:'ENOENT'});
+});
