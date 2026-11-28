@@ -29,6 +29,7 @@ function regular(file,{offset=0,max=maxRead,allowAbsent=false}={}){
  }finally{fs.closeSync(fd);}
 }
 const ALIAS='../native-handoff.mjs';
+export const NATIVE_ARTIFACT_READ='Para uma categoria necessária no Canonical Artifact Index, execute na raiz do workspace node ../native-handoff.mjs artifact CATEGORIA (por exemplo requirements ou acceptance_criteria), em comando separado sem encadear com diff. Siga o nextCommand literal até null. Se um cat anterior usou a base errada, mesmo que o comando composto termine com zero, recupere somente a leitura falha pelo alias no mesmo turno antes do parecer. Preserve a observação existente: não repita verify-native nem abra outro verificador. Recusa real de autoridade, escopo, acesso ou arquivo bloqueia. A leitura não concede PASS.';
 const aliasPath=workspace=>path.resolve(workspace,ALIAS);
 const activePath=workspace=>path.resolve(workspace,'../native-handoff-active.json');
 const commandFor=action=>`node ${ALIAS} ${action}`;
@@ -37,7 +38,7 @@ export function installNativeHandoffAlias(m){
  const expectedCwd=JSON.stringify(m.workspace);
  const expectedHash=m.runnerContract?.sha256??null;
  if(expectedHash!==null&&!/^[a-f0-9]{64}$/u.test(expectedHash))throw Error('OBSERVED_CONTRACT_HASH_INVALID');
- const source=`import {runNativeHandoffAlias} from ${JSON.stringify(pathToFileURL(helper).href)};\nrunNativeHandoffAlias(${expectedCwd},${JSON.stringify(helper)},${JSON.stringify(expectedHash)});\n`;
+ const source=`import {runNativeHandoffAlias} from ${JSON.stringify(pathToFileURL(helper).href)};\nawait runNativeHandoffAlias(${expectedCwd},${JSON.stringify(helper)},${JSON.stringify(expectedHash)});\n`;
  fs.writeFileSync(aliasPath(m.workspace),source,{flag:'wx',mode:0o444});
  return true;
 }
@@ -276,28 +277,57 @@ export function readApprovedSnapshotPage(config,args){
  // slice-filtered substitute. The raw snapshot still serves the exact text artifacts.
  return renderPage('snapshot authority',pageTextBytes(Buffer.from(JSON.stringify(value)),...cursor,8192));
 }
-function readReservedFilePage(config,action,args){
- const cursor=cursorArgs(args);
+function readBoundReservation(config){
  if(Date.now()>=config.deadline)throw Error('OBSERVED_READ_DEADLINE');
  const identity=readNativeReceiptBinding(config.scope);
  // Only the current, stock-admitted reservation and its observed child can
  // select the source; callers cannot supply or fix up temporary paths.
  const observed=observeBinding(config,eventRows(config),identity);
  if(observed.status!=='observed')throw Error('OBSERVED_READ_'+observed.status.toUpperCase());
- const bytes=authorizeObservedReservation(config,identity,observed.reservation)[action];
+ const bytes=authorizeObservedReservation(config,identity,observed.reservation);
  if(Date.now()>=config.deadline||readNativeReceiptBinding(config.scope).rawSha256!==identity.rawSha256)
   throw Error('OBSERVED_READ_RECEIPT_CHANGED');
- // Same bounded page size already used for authenticated snapshot views.
- const page=pageTextBytes(bytes,...cursor,8192);
+ return {reservation:observed.reservation,bytes};
+}
+function readReservedFilePage(config,action,args){
+ const cursor=cursorArgs(args),observed=readBoundReservation(config);
+ const page=pageTextBytes(observed.bytes[action],...cursor,8192);
  // This is a copyable command, not a read or authorization to invoke it.
  const extra=action==='request'&&cursor[0]===0?{inspectEvidenceCommand:
-  [process.execPath,config.scope.runtime,'inspect-evidence','--origin-file',observed.reservation.originFile,'--delivery-id',config.scope.deliveryId].map(quote).join(' ')}:{};
+  [process.execPath,config.scope.runtime,'inspect-evidence','--origin-file',observed.reservation.originFile,'--delivery-id',config.scope.deliveryId].map(quote).join(' '),
+  artifactRecoveryInstruction:NATIVE_ARTIFACT_READ}:{};
  return renderPage(action,page,extra);
 }
-export function runNativeHandoffAlias(workspace,helper,expectedContractHash=null){
+async function readCanonicalArtifactPage(config,args){
+ const [category,...rest]=args,cursor=cursorArgs(rest);
+ if(!/^[a-z_]+$/u.test(category??''))throw Error('OBSERVED_ARTIFACT_CATEGORY');
+ const {scope,codexHome}=config,first=readBoundReservation(config);
+ const authorityPath=path.basename(scope.spec)==='feature_spec.md'?scope.spec:path.join(scope.spec,'feature_spec.md');
+ const origin=JSON.parse(first.bytes.origin),authority=origin.admission?.reservedActivation?.requirementsAuthority;
+ if(origin.specPath!==authorityPath||origin.workspace!==scope.workspace||!/^sha256:[a-f0-9]{64}$/u.test(authority??''))
+  throw Error('OBSERVED_ARTIFACT_AUTHORITY');
+ const runtime=path.dirname(scope.runtime);
+ const {computeRequirementsAuthority}=await import(pathToFileURL(confined(runtime,'execution-workspace.mjs')).href);
+ const {validateWorkspace}=await import(pathToFileURL(confined(codexHome,'skills/stnl-spec-lifecycle-manager/runtime/lib/lifecycle.mjs')).href);
+ const checkAuthority=async()=>{if('sha256:'+await computeRequirementsAuthority(authorityPath)!==authority)
+  throw Error('OBSERVED_ARTIFACT_AUTHORITY');};
+ await checkAuthority();
+ const directory=path.dirname(authorityPath),spec=validateWorkspace(directory);
+ if(spec.status!=='ready'||spec.root!==directory)throw Error('OBSERVED_ARTIFACT_AUTHORITY');
+ const relative=spec.artifacts.get(category);
+ if(!relative)throw Error('OBSERVED_ARTIFACT_NOT_INDEXED');
+ const bytes=regular(confined(directory,relative));
+ await checkAuthority();
+ const latest=readBoundReservation(config);
+ if(latest.reservation.originFile!==first.reservation.originFile||!latest.bytes.origin.equals(first.bytes.origin))
+  throw Error('OBSERVED_ARTIFACT_AUTHORITY');
+ return renderPage('artifact '+category,pageTextBytes(bytes,...cursor,8192));
+}
+
+export async function runNativeHandoffAlias(workspace,helper,expectedContractHash=null){
  try{
   const action=process.argv[2];
-  const reads=['snapshot','request','origin'];
+  const reads=['snapshot','request','origin','artifact'];
   if(!['bind','capture','contract-check',...reads].includes(action)||(!reads.includes(action)&&process.argv.length!==3)||
      fs.realpathSync(process.cwd())!==workspace||path.resolve(process.argv[1])!==aliasPath(workspace))
    throw Error('OBSERVED_HANDOFF_ALIAS_ARGS');
@@ -311,7 +341,8 @@ export function runNativeHandoffAlias(workspace,helper,expectedContractHash=null
   const {file}=JSON.parse(regular(activePath(workspace),{max:65536}));
   if(reads.includes(action)){
    const config=readObservedBindScope(file),args=process.argv.slice(3);
-   process.stdout.write(action==='snapshot'?readApprovedSnapshotPage(config,args):readReservedFilePage(config,action,args));
+   process.stdout.write(action==='snapshot'?readApprovedSnapshotPage(config,args):
+    action==='artifact'?await readCanonicalArtifactPage(config,args):readReservedFilePage(config,action,args));
    return;
   }
   const result=action==='capture'?captureObservedScope(file,helper):bindFromObservedScope(file);

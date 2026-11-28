@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {stagePrompt,nativeCoverageRepairPrompt,planApproverPrompt} from '../workflow.mjs';
@@ -150,4 +153,24 @@ test('case-bound read-only mirror removes source path transcription from the lit
  }
 
  assert.ok(prompt.includes(manifest.runnerContract.path));
+});
+
+test('same-verifier artifact recovery is included in the exact native spawn instruction only',t=>{
+ const base=fileURLToPath(new URL('../../../../benchmark-temp/',import.meta.url));
+ fs.mkdirSync(base,{recursive:true});
+ const tmpDir=fs.mkdtempSync(path.join(base,'offline-verifier-prompt-'));
+ t.after(()=>fs.rmSync(tmpDir,{recursive:true}));
+ const m={...manifest,tmpDir,deadline:Date.now()+12000,nativeHandoffAlias:true};
+ for(const operation of ['EXECUTE_SLICE','APPLY_FINDINGS','VALIDATE_SLICE']){
+  const a={...executionAuthority,current:{exitCode:0,output:{...executionAuthority.current.output,
+   normalHandoff:{operation,slice:'slice-01'}}}};
+  const nativeScope={workspace:m.workspace,runtime:'/isolated/controller.mjs',handleFile:'/isolated/handle.json'};
+  const p=stagePrompt({manifest:m,operation,authority:a,nativeScope});
+  assert.match(p,/Passe literalmente ao próprio verificador no spawn:.*node \.\.\/native-handoff\.mjs artifact CATEGORIA/u);
+  assert.match(p,/comando composto termine com zero, recupere somente a leitura falha pelo alias no mesmo turno antes do parecer/u);
+  assert.match(p,/não repita verify-native nem abra outro verificador/u);
+  assert.match(p,/Recusa real de autoridade, escopo, acesso ou arquivo bloqueia/u);
+  assert.doesNotMatch(stagePrompt({manifest:m,operation,authority:a}),/native-handoff\.mjs artifact CATEGORIA/u);
+ }
+ assert.doesNotMatch(stagePrompt({manifest:m,operation:'INIT',authority}),/native-handoff\.mjs artifact CATEGORIA/u);
 });

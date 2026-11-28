@@ -1,4 +1,6 @@
 import {nativeBindPrompt} from '../benchmarks/sentinel/bench/workflow.mjs';
+import {installNativeHandoffAlias,stageObservedBind} from '../benchmarks/sentinel/bench/native-observed-bind.mjs';
+import {nativeReceiptScope} from '../benchmarks/sentinel/bench/native-operation-receipt.mjs';
 import {readApplyFindings} from '../benchmarks/sentinel/bench/apply-findings-read.mjs';
 import {readPriorProof} from '../benchmarks/sentinel/bench/prior-proof.mjs';
 import {beginWithReceipt,readNativeReceipt,readNativeSuccessor} from '../benchmarks/sentinel/bench/native-operation-receipt.mjs';
@@ -121,6 +123,116 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
     'commit','-qm','fixture baseline']);
   return {root,specPath,preparationRoot,review};
 }
+test('benchmark same verifier recovers a masked canonical document read without replaying the native recipe',async t=>{
+ const benchmark=path.join(repo,'benchmark-temp');
+ await fs.mkdir(benchmark,{recursive:true});
+ const scratch=await fs.mkdtemp(path.join(benchmark,'offline-verifier-read-'));
+ t.after(async()=>{
+  const measured=await run('/usr/bin/du',['-sk',scratch]);
+  await fs.rm(scratch,{recursive:true,force:false});
+  t.diagnostic('Removed owned regenerable fixture: '+measured.stdout.split(/\s+/u)[0]+' KiB; remaining 0 KiB');
+ });
+ const f=await fixture({kind:'lifecycle',entry:'directory',closeReady:true,single:true,scratchRoot:scratch});
+ await installCurrentInitial(f);
+ const pristine=await inspectCurrentExecution(f.specPath);
+ const home=path.join(scratch,'home'),codexHome=path.join(home,'.codex'),tmpDir=path.join(scratch,'temp'),evidence=path.join(scratch,'evidence');
+ for(const dir of [codexHome,tmpDir,evidence])await fs.mkdir(dir,{recursive:true});
+ for(const skill of ['stnl-slice-executor','stnl-spec-lifecycle-manager']){
+  const dest=path.join(codexHome,'skills',skill,'runtime');
+  await fs.mkdir(path.dirname(dest),{recursive:true});
+  await fs.cp(path.join(repo,'skills/workflows',skill,'runtime'),dest,{recursive:true});
+ }
+ const m={workspace:f.root,home,codexHome,tmpDir,evidence,engineRoot:path.join(repo,'benchmarks/sentinel/bench')};
+ const scope=nativeReceiptScope(m,{specPath:f.specPath,current:{exitCode:0,output:pristine}});
+ const receipt=beginWithReceipt(scope);
+ const handle=JSON.parse(await fs.readFile(receipt.handleFile,'utf8'));
+ await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n');
+ const dispatch=await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'});
+ const agentId='/root/independent-recovery',child='independent-child',childTurn='same-child-turn',parent='coordinator',parentTurn='same-parent-turn';
+ const bound=await bindNative(handle,agentId);
+ const eventsFile=path.join(evidence,'events.jsonl');
+ installNativeHandoffAlias(m);
+ m.nativeHandoffAlias=true;
+ await fs.writeFile(eventsFile,'');
+ stageObservedBind(m,scope,eventsFile,parent,Date.now()+30000,1);
+ const events=[];
+ const append=async(method,params,context={})=>{
+  const event={payload:{method,params},context};events.push(event);
+  await fs.appendFile(eventsFile,JSON.stringify(event)+'\n');
+ };
+ const at={threadId:parent,turnId:parentTurn};
+ const childAt={threadId:child,turnId:childTurn};
+ const effect=async(label,result,cmd)=>append('item/completed',{...childAt,item:{type:'commandExecution',id:label,
+  cwd:f.root,command:cmd,status:'completed',exitCode:0,aggregatedOutput:result}});
+ await append('benchmark/dispatch',at,{stage:scope.operation});
+ await append('item/completed',{...at,item:{type:'commandExecution',id:'reservation',cwd:f.root,status:'completed',exitCode:0,
+  command:`node '${scope.runtime}' reserve-dispatch --handle '${scope.handleFile}' --response-variant stnl-current-native-judgment-v1`,
+  aggregatedOutput:JSON.stringify(dispatch)}});
+ await append('item/completed',{...at,item:{type:'subAgentActivity',id:'child-start',kind:'started',agentPath:agentId,agentThreadId:child}});
+ await append('item/completed',{...at,item:{type:'commandExecution',id:'binding',cwd:f.root,status:'completed',exitCode:0,
+  command:`node '${scope.runtime}' bind-native --handle '${scope.handleFile}' --agent-id ${agentId}`,aggregatedOutput:JSON.stringify(bound)}});
+ const env={...process.env,CODEX_HOME:codexHome,TMPDIR:tmpDir};
+ const invoke=(args)=>run(process.execPath,args,{cwd:f.root,env});
+ const recipe=await invoke([scope.runtime,'verify-native','--origin-file',dispatch.originFile]);
+ const measured=JSON.parse(recipe.stdout);
+ assert.equal(measured.commands.length,1);
+ assert.equal(measured.commands[0].exit,0);
+ await effect('native-recipe-once',recipe.stdout,'verify-native');
+ const observation=measured.observationFile;
+ const prior=await fs.readFile(observation);
+ assert.equal(JSON.parse(prior).status,'completed');
+ const mixed=await run('/bin/sh',['-c','cat shared/requirements.md shared/acceptance-criteria.md; git diff -- src/pay.mjs'],{cwd:f.root,env});
+ assert.match(mixed.stderr,/shared\/requirements\.md.*No such file or directory/u);
+ assert.match(mixed.stderr,/shared\/acceptance-criteria\.md.*No such file or directory/u);
+ await effect('masked-read',mixed.stdout+'\n'+mixed.stderr,'cat shared/requirements.md shared/acceptance-criteria.md; git diff -- src/pay.mjs');
+ assert.equal(events.filter(e=>e.payload.params.item?.id==='native-recipe-once').length,1);
+ const requestPage=(await invoke(['../native-handoff.mjs','request'])).stdout;
+ const requestHeader=JSON.parse(requestPage.slice(0,requestPage.indexOf('\n')));
+ const artifact=(...args)=>invoke(['../native-handoff.mjs','artifact',...args]);
+ for(const [category,name] of [['requirements','requirements.md'],['acceptance_criteria','acceptance-criteria.md']]){
+  const {stdout}=await artifact(category);
+  await effect('corrected-'+category,stdout,'node ../native-handoff.mjs artifact '+category);
+  const split=stdout.indexOf('\n'),page=JSON.parse(stdout.slice(0,split));
+  const expected=await fs.readFile(path.join(f.specPath,'shared',name));
+  assert.equal(page.nextCommand,null);
+  assert.equal(page.sha256,createHash('sha256').update(expected).digest('hex'));
+  assert.deepEqual(Buffer.from(stdout.slice(split+1,-1)),expected);
+ }
+ assert.match(requestHeader.artifactRecoveryInstruction,/recupere somente a leitura falha pelo alias no mesmo turno antes do parecer/u);
+ assert.match(requestHeader.artifactRecoveryInstruction,/não repita verify-native nem abra outro verificador/u);
+ await assert.rejects(artifact('../shared/requirements.md'),/OBSERVED_ARTIFACT_CATEGORY/u);
+ await assert.rejects(artifact('foreigner'),/OBSERVED_ARTIFACT_NOT_INDEXED/u);
+ const rejected=path.join(f.specPath,'shared/requirements.md'),original=await fs.readFile(rejected);
+ await fs.appendFile(rejected,'\nchanged after admission\n');
+ await assert.rejects(artifact('requirements'),/OBSERVED_ARTIFACT_AUTHORITY/u);
+ await fs.writeFile(rejected,original);
+ const opened=await resume(handle);
+ assert.equal(opened.agentId,bound.agentId);
+ assert.equal(opened.captureSource,'observation');
+ assert.deepEqual(await fs.readFile(observation),prior);
+ const owner=JSON.parse(prior).owner;
+ assert.equal(owner.operationAttemptId,pristine.normalHandoff.operationAttemptId??dispatch.owner.operationAttemptId);
+ assert.equal(owner.deliveryId,pristine.normalHandoff.deliveryId);
+ assert.equal(events.filter(e=>e.payload.params.item?.id==='native-recipe-once').length,1);
+ assert.ok(events.filter(e=>e.payload.params.item?.id?.startsWith('corrected-')).every(e=>
+  e.payload.params.threadId===childAt.threadId&&e.payload.params.turnId===childAt.turnId));
+ assert.deepEqual((await fs.readdir(path.dirname(observation))).filter(n=>n.endsWith('.observation.json')),['round-1.observation.json']);
+
+ // The provider events are simulated; capture and publication use the real controller.
+ // Negative read outcomes never grant a verdict: the fixture's separate independent outcome follows the read.
+ const {head,...result}=initialPayload(1);
+ const text=JSON.stringify({format:'stnl-current-native-judgment-v1',result:{...result,commands:measured.commands}});
+ await append('item/completed',{...childAt,item:{type:'agentMessage',id:'only-verdict',phase:'final_answer',text}});
+ await append('turn/completed',{threadId:child,turn:{id:childTurn,status:'completed'}});
+ await append('item/completed',{...at,item:{type:'subAgentActivity',id:'child-end',kind:'completed',agentPath:agentId,agentThreadId:child}});
+ await assert.rejects(artifact('requirements'),/OBSERVED_READ_ENDED/u);
+ const captured=JSON.parse((await invoke(['../native-handoff.mjs','capture'])).stdout);
+ assert.equal(captured.status,'TESTS_PASS');
+ assert.equal((await publish(handle)).publication,'confirmed');
+ assert.equal((await inspectCurrentExecution(f.specPath)).normalHandoff.operation,'VALIDATE_SLICE');
+ assert.deepEqual(await fs.readFile(observation),prior);
+});
+
 async function reserved(f,responseVariant) {
   const image=await inspectCurrentExecution(f.specPath);
   const started=await begin({specPath:f.specPath,slice:image.normalHandoff.slice,
