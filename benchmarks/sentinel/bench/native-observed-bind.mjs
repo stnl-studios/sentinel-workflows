@@ -256,9 +256,18 @@ export function readApprovedSnapshotPage(config,args){
  const {workspace,scope}=config;
  const directory=path.basename(scope.spec)==='feature_spec.md'?path.dirname(scope.spec):scope.spec;
  const relative=path.relative(workspace,path.join(directory,'execution/approved-preparation.json'));
- if(args[0]!=='authority')return renderPage('snapshot',reviewPage(workspace,relative,...cursorArgs(args)));
- const cursor=cursorArgs(args.slice(1));
+ if(!['authority','artifact'].includes(args[0]))return renderPage('snapshot',reviewPage(workspace,relative,...cursorArgs(args)));
  const approved=JSON.parse(regular(confined(workspace,relative)));
+ if(args[0]==='artifact'){
+  const key=args[1],cursor=cursorArgs(args.slice(2));
+  if(!/^(?:plan|tasks)\.md$|^(?:plans|tasks)\/slice-[0-9]{2,}\.md$/u.test(key??''))throw Error('OBSERVED_SNAPSHOT_ARTIFACT_ARG');
+  const rows=Array.isArray(approved.reviewedArtifacts)?approved.reviewedArtifacts.filter(a=>a?.path===key):[];
+  if(rows.length!==1||typeof rows[0].utf8!=='string')throw Error('OBSERVED_SNAPSHOT_ARTIFACT_MISSING');
+  const bytes=Buffer.from(rows[0].utf8);
+  if(rows[0].sha256!=='sha256:'+sha256(bytes))throw Error('OBSERVED_SNAPSHOT_ARTIFACT_HASH');
+  return renderPage('snapshot artifact '+key,pageTextBytes(bytes,...cursor,8192));
+ }
+ const cursor=cursorArgs(args.slice(1));
  const value=approved.normativeProjection;
  if(!value||typeof value!=='object'||Array.isArray(value))throw Error('OBSERVED_SNAPSHOT_AUTHORITY_MISSING');
  // Read the entire original normative projection, not a summary or

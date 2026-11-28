@@ -55,6 +55,8 @@ test('isolated helper calls only the official controller with observed child and
  assert.equal(joined,rawApproved);
  const expanded=JSON.parse(rawApproved);
  expanded.normativeProjection={global:{terms:'ação'.repeat(5400)},deliveries:[{details:'実際'.repeat(2800)}]};
+ const artifact='ação'.repeat(4700)+'\n';
+ expanded.reviewedArtifacts.push({path:'plans/slice-02.md',utf8:artifact,sha256:'sha256:'+sha256(artifact)});
  fs.writeFileSync(approved,JSON.stringify(expanded)+'\n');
  let authorityArgs=[],normative='',authorityPages=0;
  do{
@@ -64,6 +66,18 @@ test('isolated helper calls only the official controller with observed child and
   assert.ok(page.nextCommand===null||page.nextCommand.startsWith('node ../native-handoff.mjs snapshot authority '));
   authorityArgs=page.nextCommand===null?null:page.nextCommand.split(' ').slice(-2);
  }while(authorityArgs);
+ let artifactArgs=[],artifactText='';
+ do{
+  const out=execFileSync(process.execPath,['../native-handoff.mjs','snapshot','artifact','plans/slice-02.md',...artifactArgs],{encoding:'utf8'});
+  const sep=out.indexOf('\n'),page=JSON.parse(out.slice(0,sep));
+  artifactText+=out.slice(sep+1,-1);
+  assert.ok(page.nextCommand===null||page.nextCommand.startsWith('node ../native-handoff.mjs snapshot artifact plans/slice-02.md '));
+  artifactArgs=page.nextCommand===null?null:page.nextCommand.split(' ').slice(-2);
+ }while(artifactArgs);
+ assert.equal(artifactText,artifact);
+ assert.throws(()=>execFileSync(process.execPath,['../native-handoff.mjs','snapshot','artifact','../plan.md'],{stdio:'pipe'}),/OBSERVED_SNAPSHOT_ARTIFACT_ARG/);
+ assert.throws(()=>execFileSync(process.execPath,['../native-handoff.mjs','snapshot','artifact','plan.md'],{stdio:'pipe'}),/OBSERVED_SNAPSHOT_ARTIFACT_MISSING/);
+ assert.throws(()=>execFileSync(process.execPath,['../native-handoff.mjs','snapshot','artifact','tasks.md'],{stdio:'pipe'}),/OBSERVED_SNAPSHOT_ARTIFACT_HASH/);
  assert.ok(authorityPages>1);
  assert.deepEqual(JSON.parse(normative),expanded.normativeProjection);
  assert.equal(normative,JSON.stringify(expanded.normativeProjection));

@@ -18,7 +18,7 @@ test('author and independent review require concrete admissible evidence for eac
   assert.match(p,/asserção concreta|asserção\/teste/);
   assert.match(p,/não prova cobertura|não demonstra cobertura/);
  }
- const m={...manifest,tmpDir:'/isolated/repository/benchmark-temp/case/temp'};
+ const m={...manifest,tmpDir:'/isolated/repository/benchmark-temp/case/temp',engineRoot:'/isolated/engine'};
  const plan={candidateExecutionRoot:'/isolated/draft',captureSha256:'sha256:'+'b'.repeat(64)};
  const review=stagePrompt({manifest:m,operation:'REVIEW_PLAN',authority,plan});
  assert.ok(review.includes(m.tmpDir));
@@ -27,6 +27,10 @@ test('author and independent review require concrete admissible evidence for eac
  assert.match(review,/redirecionamento sem sobrescrita/);
  assert.match(review,/não tente outro caminho, outro modo de permissão/);
  assert.ok(!stagePrompt({manifest:m,operation:'PLAN',authority,plan}).includes(m.tmpDir));
+ assert.match(review,/review-plan-lint\.mjs.*isolated\/draft/);
+ assert.match(review,/somente as chaves deliveryId e review/);
+ assert.match(review,/FORMAT_VALID não é uma decisão de revisão/);
+
  assert.match(planApproverPrompt({requirements:'requirement',capture:{snapshot:{}}}),/não esteja descrita em uma asserção existente concreta ou planejada em teste que o dono está autorizado a modificar/);
 });
 test('PLAN preserves official structure and explicit canonical YAML spacing without approval',()=>{
