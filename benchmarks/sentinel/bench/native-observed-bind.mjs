@@ -3,7 +3,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
-import {confined,sha256,writeOnce} from './core.mjs';
+import {atomicJson,confined,sha256,writeOnce} from './core.mjs';
 import {nativeReceiptScope,readNativeReceiptBinding} from './native-operation-receipt.mjs';
 import {observedFreshReservations,selectFreshNativeBind} from './native-bind-observation.mjs';
 import {literalTokens} from './native-command-frame.mjs';
@@ -27,11 +27,35 @@ function regular(file,{offset=0,max=maxRead,allowAbsent=false}={}){
   return bytes;
  }finally{fs.closeSync(fd);}
 }
+const ALIAS='../native-handoff.mjs';
+const aliasPath=workspace=>path.resolve(workspace,ALIAS);
+const activePath=workspace=>path.resolve(workspace,'../native-handoff-active.json');
+const commandFor=action=>`node ${ALIAS} ${action}`;
+export function installNativeHandoffAlias(m){
+ const helper=confined(m.engineRoot,'native-observed-bind.mjs');
+ const expectedCwd=JSON.stringify(m.workspace);
+ const source=`import {runNativeHandoffAlias} from ${JSON.stringify(pathToFileURL(helper).href)};\nrunNativeHandoffAlias(${expectedCwd},${JSON.stringify(helper)});\n`;
+ fs.writeFileSync(aliasPath(m.workspace),source,{flag:'wx',mode:0o444});
+ return true;
+}
+export function observedHandoffScope(tokens,value,{helper,action}){
+ if(!Array.isArray(tokens))return null;
+ if(isDeepStrictEqual(tokens,action==='capture'?['node',ALIAS,'capture']:['node',ALIAS,'bind']))
+  return typeof value?.benchmarkScopeFile==='string'?value.benchmarkScopeFile:null;
+ if(tokens[0]===process.execPath&&tokens[1]===helper&&tokens[2]==='--scope'&&
+    (action==='capture'?tokens.length===5&&tokens[4]==='--capture':tokens.length===4))
+  return tokens[3];
+ return null;
+}
 export function stageObservedBind(m,scope,eventsFile,parentThreadId,deadline,index){
  const entry={workspace:m.workspace,codexHome:m.codexHome,tmpDir:m.tmpDir,scope,evidence:m.evidence,
   eventsFile,parentThreadId,deadline,offset:fs.existsSync(eventsFile)?fs.statSync(eventsFile).size:0};
  const file=confined(m.evidence,'turn-'+index+'-native-bind-scope.json');
  writeOnce(file,entry);
+ if(m.nativeHandoffAlias){
+  atomicJson(activePath(m.workspace),{file});
+  return {bind:commandFor('bind'),capture:commandFor('capture')};
+ }
  const command=[process.execPath,confined(m.engineRoot,'native-observed-bind.mjs'),'--scope',file].map(quote).join(' ');
  return {bind:command,capture:command+" '--capture'"};
 }
@@ -91,6 +115,16 @@ function eventRows(config){
  lines.pop(); // The host may be committing a line concurrently.
  return lines.map(line=>JSON.parse(line));
 }
+export function scopeEventRows(rows,offset){
+ if(offset===0)return rows;
+ let seen=0;
+ for(let i=0;i<rows.length;i++){
+  seen+=Buffer.byteLength(JSON.stringify(rows[i])+'\n');
+  if(seen===offset)return rows.slice(i+1);
+  if(seen>offset)break;
+ }
+ throw Error('OBSERVED_HANDOFF_EVENT_OFFSET');
+}
 export function authorizeObservedReservation(config,identity,reservation){
  const {scope}=config;
  const request=regular(confined(scope.workspace,reservation.requestFile));
@@ -129,13 +163,16 @@ export function selectObservedCompletion(config,rows,helper,file){
  const accepted=rows.flatMap((r,index)=>{
   const p=r.payload?.params,i=p?.item,t=literalTokens(i?.command);
   if(r.payload?.method!=='item/completed'||p.threadId!==config.parentThreadId||i?.type!=='commandExecution'||
-    i.exitCode!==0||i.cwd!==config.workspace||!isDeepStrictEqual(t,[process.execPath,helper,'--scope',file]))return [];
+    i.exitCode!==0||i.cwd!==config.workspace)return [];
   let result;try{result=JSON.parse(i.aggregatedOutput);}catch{return [];}
+  if(observedHandoffScope(t,result,{helper,action:'bind'})!==file)return [];
   const proof=replayObservedBinding(config,rows.slice(0,index),result);
   return proof&&proof.parentTurnId===p.turnId?[proof]:[];
  });
  if(accepted.length!==1)return {status:accepted.length?'uncertain':'pending'};
  const proof=accepted[0];
+ if(rows.some(r=>r.payload?.method==='turn/completed'&&r.payload.params?.threadId===config.parentThreadId&&
+   r.payload.params.turn?.id===proof.parentTurnId))return {status:'ended'};
  const conclusion=observeNativeConclusion(rows.map(r=>r.payload),{
   parentThreadId:config.parentThreadId,parentTurnId:proof.parentTurnId,agentId:proof.agentId,
  });
@@ -163,6 +200,17 @@ export function captureObservedScope(file,helper,spawn=spawnSync){
  const envelope=stageNativeCompletion(s.scope,seen.completion);
  // Keep the independent final literal, including any malformed JSON.
  return {...run('capture-native',['--tool-result-file',envelope.file]),toolResultFile:envelope.file};
+}
+export function runNativeHandoffAlias(workspace,helper){
+ try{
+  const action=process.argv[2];
+  if(process.argv.length!==3||!['bind','capture'].includes(action)||
+     fs.realpathSync(process.cwd())!==workspace||path.resolve(process.argv[1])!==aliasPath(workspace))
+   throw Error('OBSERVED_HANDOFF_ALIAS_ARGS');
+  const {file}=JSON.parse(regular(activePath(workspace),{max:65536}));
+  const result=action==='capture'?captureObservedScope(file,helper):bindFromObservedScope(file);
+  process.stdout.write(JSON.stringify({...result,benchmarkScopeFile:file})+'\n');
+ }catch(error){process.stderr.write(error.message+'\n');process.exitCode=1;}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  try{

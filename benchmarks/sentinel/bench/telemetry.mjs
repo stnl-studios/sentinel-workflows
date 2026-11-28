@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {literalTokens,nativeInvocation,allowedHandle,reservationOutput} from './native-command-frame.mjs';
-import {replayObservedBinding,readObservedBindScope} from './native-observed-bind.mjs';
+import {replayObservedBinding,readObservedBindScope,observedHandoffScope} from './native-observed-bind.mjs';
 export const USAGE_FIELDS=['inputTokens','cachedInputTokens','cacheWriteInputTokens','outputTokens','reasoningOutputTokens','totalTokens'];
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const normalize=u=>Object.fromEntries(USAGE_FIELDS.map(k=>{const v=u?.[k]??u?.[k.replace(/[A-Z]/g,c=>'_'+c.toLowerCase())];return[k,Number.isSafeInteger(v)&&v>=0?v:null]}));
@@ -34,9 +34,10 @@ function nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots,o
   const p=row.payload?.params,i=p?.item;
   if(row.payload?.method!=='item/completed'||i?.type!=='commandExecution'||i.exitCode!==0||!p.threadId||!p.turnId||typeof i.command!=='string')continue;
   if(observedBindHelper){
-   const t=literalTokens(i.command),scopeFile=t?.[3];
-   if(t?.length===4&&t[0]===process.execPath&&t[1]===observedBindHelper&&t[2]==='--scope'&&
-      path.dirname(scopeFile)===path.dirname(source.file)&&/^turn-[1-9][0-9]*-native-bind-scope\.json$/u.test(path.basename(scopeFile))){
+   const t=literalTokens(i.command);
+   let data=null;try{if(t?.[1]===observedBindHelper||t?.[1]==='../native-handoff.mjs')data=JSON.parse(i.aggregatedOutput);}catch{}
+   const scopeFile=observedHandoffScope(t,data,{helper:observedBindHelper,action:'bind'});
+   if(scopeFile&&path.dirname(scopeFile)===path.dirname(source.file)&&/^turn-[1-9][0-9]*-native-bind-scope\.json$/u.test(path.basename(scopeFile))){
     try{
      const cwds=[...new Set(metadata.filter(m=>m.threadId===p.threadId&&typeof m.cwd==='string').map(m=>m.cwd))];
      if(cwds.length!==1||i.cwd!==cwds[0])continue;
@@ -46,7 +47,7 @@ function nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots,o
       return ref.file===source.file&&ref.line<source.line&&q?.threadId===p.threadId&&
        (q.turnId??q.turn?.id)===p.turnId;
      }).map(x=>x.row);
-     const data=JSON.parse(i.aggregatedOutput),proof=replayObservedBinding(config,prefix,data);
+     const proof=replayObservedBinding(config,prefix,data);
      if(!proof||proof.parentTurnId!==p.turnId)continue;
      out.push({kind:'bind',parentThreadId:p.threadId,parentTurnId:p.turnId,originFile:data.originFile,
        handle:config.scope.handleFile,source,itemId:i.id,agentPath:proof.agentId,childThreadId:proof.childThreadId,

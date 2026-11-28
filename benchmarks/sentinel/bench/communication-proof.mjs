@@ -3,7 +3,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {literalTokens} from './native-command-frame.mjs';
-import {readObservedBindScope,selectObservedCompletion} from './native-observed-bind.mjs';
+import {readObservedBindScope,selectObservedCompletion,scopeEventRows,observedHandoffScope} from './native-observed-bind.mjs';
 import {nativeCompletionPath} from './native-completion.mjs';
 const sha=value=>'sha256:'+createHash('sha256').update(value).digest('hex');
 const nonempty=value=>typeof value==='string'&&value.length>0;
@@ -42,13 +42,15 @@ export async function collectCommunicationProof({events=[],workspace,sessionRoot
   const command=item.command??'';
   const tokens=literalTokens(command);
   let observedCapture=null,observedFile=null;
-  if(observedBindHelper&&eventsFile&&authorizedTemp&&home&&tokens?.length===5&&tokens[0]===process.execPath&&
-     tokens[1]===observedBindHelper&&tokens[2]==='--scope'&&tokens[4]==='--capture'&&path.dirname(tokens[3])===path.dirname(eventsFile)){
+  if(observedBindHelper&&eventsFile&&authorizedTemp&&home&&(tokens?.[1]===observedBindHelper||tokens?.[1]==='../native-handoff.mjs')&&
+    (tokens?.[2]==='capture'||tokens?.[4]==='--capture')){
    try{
-    const config=readObservedBindScope(tokens[3],{workspace:root,codexHome:path.join(home,'.codex'),authorizedTempRoots:[authorizedTemp],eventsFile,parentThreadId:q.threadId});
-    const current=selectObservedCompletion(config,events.slice(0,index),observedBindHelper,tokens[3]);
-    if(current.status!=='concluded')throw Error('final answer not proved');
     observedCapture=JSON.parse(item.aggregatedOutput);
+    const scopeFile=observedHandoffScope(tokens,observedCapture,{helper:observedBindHelper,action:'capture'});
+    if(!scopeFile||path.dirname(scopeFile)!==path.dirname(eventsFile))throw Error('capture scope not proved');
+    const config=readObservedBindScope(scopeFile,{workspace:root,codexHome:path.join(home,'.codex'),authorizedTempRoots:[authorizedTemp],eventsFile,parentThreadId:q.threadId});
+    const current=selectObservedCompletion(config,scopeEventRows(events.slice(0,index),config.offset),observedBindHelper,scopeFile);
+    if(current.status!=='concluded')throw Error('final answer not proved');
     observedFile=nativeCompletionPath(config.scope,current.completion);
     if(observedCapture.toolResultFile!==observedFile||observedCapture.rawResponseSha256!=='sha256:'+current.completion.sha256)
      throw Error('capture differs from final bytes');

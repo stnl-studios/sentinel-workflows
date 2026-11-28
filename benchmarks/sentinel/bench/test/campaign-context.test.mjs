@@ -444,3 +444,43 @@ for(const mode of ['bound','after-capture-repairs','wrong-digest','wrong-model',
   assert.equal(plan.plan.corrections,captureFailures+1);
  }
 });
+
+for(const captureSource of ['observation',null])test('SIMULATED corrective child conclusion can be delivered without repeating the check: '+captureSource,async()=>{
+ const f=setup(),run=f.srv.runTurn.bind(f.srv),agentId='/root/corrective';
+ const scope={spec:f.authority().specPath,operation:'EXECUTE_SLICE',slice:'slice-01',activationId:'fixture-activation',
+  deliveryId:'fixture-delivery',root:f.m.tmpDir,runtime:path.join(f.m.codexHome,'controller.mjs'),handleFile:path.join(f.m.tmpDir,'existing-handle.json')};
+ let emit,phase='closed',count=0;
+ const literal='{"result":{"status":"TESTS_PASS"}}';
+ f.services.serverFactory=o=>{emit=o.onEvent;return f.srv;};
+ f.services.inspectAuthority=()=>{const a=f.authority();if(phase!=='closed')a.current={exitCode:1,output:{code:'OWNER_UNCERTAIN'}};return a;};
+ f.services.nativeReceiptScope=(_m,a)=>a.current?.output?.normalHandoff?.operation==='EXECUTE_SLICE'?scope:null;
+ f.services.readNativeReceipt=()=>({rawSha256:'same-receipt',handleFile:scope.handleFile});
+ f.services.readNativeOwner=()=>({exitCode:0,output:phase==='captured'?{phase,nextAction:'reserve-dispatch',testCoverageCorrection:{paths:['test/service.test.mjs']}}:{phase,nextAction:'await-same-agent',agentId,captureSource}});
+ f.services.wait=async()=>{};
+ f.srv.runTurn=async o=>{
+  const prompt=o.input[0].text;
+  if(prompt.startsWith('Retome apenas a tentativa')){
+   if(phase==='running'){
+    assert.match(prompt,/envelope oficial já materializado/);
+    const file=nativeCompletionPath(scope,{threadId:'child',turnId:'child-turn',sha256:sha256(literal)});
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)),{agentId,status:'completed',finalResponse:literal});
+    phase='closed';return run(o);
+   }
+   assert.match(prompt,/turno corretivo separado/);assert.equal(++count,1);
+   const parent={threadId:o.threadId,turnId:'corrective-parent'},child={threadId:'child',turnId:'child-turn'};
+   o.onAccepted(parent);phase='running';
+   for(const kind of ['started','completed'])emit({method:'item/completed',params:{...parent,item:{type:'subAgentActivity',agentThreadId:child.threadId,agentPath:agentId,kind}}});
+   emit({method:'item/completed',params:{...child,item:{type:'agentMessage',phase:'final_answer',id:'final-corrective',text:literal}}});
+   emit({method:'turn/completed',params:{threadId:child.threadId,turn:{id:child.turnId,status:'completed'}}});
+   return {status:'completed',...parent};
+  }
+  if(f.authority().current.output.normalHandoff?.operation==='EXECUTE_SLICE'){
+   const result=await run(o);f.setOp('EXECUTE_SLICE');phase='captured';return result;
+  }
+  return run(o);
+ };
+ const r=await f.run();
+ assert.equal(count,1);assert.equal(r.status,captureSource?'PASS':'BLOCKED',r.error);
+ const actions=r.automaticRecovery.filter(row=>row.event.endsWith('dispatched')).map(row=>row.action);
+ assert.deepEqual(actions,captureSource?['CORRECT_NATIVE_COVERAGE','SETTLE_NATIVE_RESULT']:['CORRECT_NATIVE_COVERAGE']);
+});

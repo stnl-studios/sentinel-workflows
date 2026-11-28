@@ -356,11 +356,20 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
           // An Initial recovery can discover a concrete coverage omission;
           // the resulting correction or publication is not another Initial retry.
           const checked=api.readNativeReceipt(scope),captured=api.readNativeOwner(m,scope);
-          if(checked.rawSha256===proof.rawSha256&&checked.handleFile===proof.handleFile&&
-             captured?.exitCode===0&&captured.output?.phase==='captured'){
-           const changed=digest(captured.output);
-           if(changed!==nativeStateSha256&&(captured.output.nextAction==='publish'&&!alreadyDispatched('SETTLE_NATIVE_RESULT',changed)||
-              !alreadyDispatched('CORRECT_NATIVE_COVERAGE',changed)&&nativeCoverageRepairPrompt(scope,captured.output)))continue;
+          if(checked.rawSha256===proof.rawSha256&&checked.handleFile===proof.handleFile&&captured?.exitCode===0){
+           const current=captured.output,changed=digest(current);
+           if(changed!==nativeStateSha256&&current.phase==='captured'&&
+             (current.nextAction==='publish'&&!alreadyDispatched('SETTLE_NATIVE_RESULT',changed)||
+              !alreadyDispatched('CORRECT_NATIVE_COVERAGE',changed)&&nativeCoverageRepairPrompt(scope,current)))continue;
+           // A corrective child can already have finished even though the
+           // coordinator failed to deliver the handoff. Re-enter owner routing,
+           // not the verifier, only on a concrete conclusion and capture source.
+           if(changed!==nativeStateSha256&&current.phase==='running'&&current.nextAction==='await-same-agent'&&
+              ['observation','divergence'].includes(current.captureSource)&&!current.priorTestCoverageClarification&&
+              !alreadyDispatched('SETTLE_NATIVE_RESULT',changed)){
+            const completed=observeNativeConclusion(nativeCompletionEvents,{parentThreadId:previous.threadId,parentTurnId:outcome.turnId,agentId:current.agentId});
+            if(completed.status==='concluded')continue;
+           }
           }
          }
         }

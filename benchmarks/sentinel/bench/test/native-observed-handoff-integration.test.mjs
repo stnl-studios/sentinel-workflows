@@ -4,9 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
 import {sha256,writeOnce} from '../core.mjs';
 import {nativeReceiptScope} from '../native-operation-receipt.mjs';
-import {stageObservedBind,bindFromObservedScope,captureObservedScope} from '../native-observed-bind.mjs';
+import {stageObservedBind,bindFromObservedScope,captureObservedScope,installNativeHandoffAlias} from '../native-observed-bind.mjs';
 import {collectCommunicationProof} from '../communication-proof.mjs';
 const u=n=>n.repeat(8)+'-'+n.repeat(4)+'-'+n.repeat(4)+'-'+n.repeat(4)+'-'+n.repeat(12);
 
@@ -18,6 +19,7 @@ test('isolated helper calls only the official controller with observed child and
  const engineRoot=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
  const helper=path.join(engineRoot,'native-observed-bind.mjs');
  const m={workspace,tmpDir,evidence,codexHome,engineRoot};
+ m.nativeHandoffAlias=installNativeHandoffAlias(m);
  const operation='EXECUTE_SLICE',slice='slice-02',activationId=u('a'),deliveryId=u('b'),operationId=u('c');
  const specPath=path.join(workspace,'specs/sample');
  const scope=nativeReceiptScope(m,{specPath,current:{exitCode:0,output:{activationId,normalHandoff:{operation,slice,deliveryId}}}});
@@ -33,12 +35,16 @@ test('isolated helper calls only the official controller with observed child and
  const before={cwd:process.cwd(),tmp:process.env.TMPDIR,home:process.env.CODEX_HOME};
  process.chdir(workspace);process.env.TMPDIR=tmpDir;process.env.CODEX_HOME=codexHome;
  t.after(()=>{process.chdir(before.cwd);if(before.tmp===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=before.tmp;if(before.home===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=before.home;});
+ // A prior handoff on the same long-lived parent must not contaminate communication proof.
+ const previous={payload:{method:'benchmark/dispatch',params:{threadId:'parent',turnId:'past'}},context:{stage:operation}};
+ fs.writeFileSync(eventsFile,JSON.stringify(previous)+'\n');
  const cmds=stageObservedBind(m,scope,eventsFile,'parent',Date.now()+12000,2);
+ assert.deepEqual(cmds,{bind:'node ../native-handoff.mjs bind',capture:'node ../native-handoff.mjs capture'});
  const row=(method,params,context)=>({payload:{method,params:{threadId:'parent',turnId:'turn',...params}},context});
  const command=(id,command,output)=>row('item/completed',{item:{id,type:'commandExecution',command,exitCode:0,cwd:workspace,aggregatedOutput:JSON.stringify(output)}});
  const agentId='/root/actual';
  const activity=kind=>row('item/completed',{item:{id:kind,type:'subAgentActivity',kind,agentPath:agentId,agentThreadId:'child'}});
- const rows=[
+ const rows=[previous,
   row('benchmark/dispatch',{}, {stage:operation}),
   command('reserve',`node ${scope.runtime} reserve-dispatch --handle ${scope.handleFile}`,{phase:'dispatch-reserved',nextAction:'spawn-and-bind',owner,dispatchId,originFile,requestFile,requestSha256}),
   activity('started'),
@@ -51,7 +57,12 @@ test('isolated helper calls only the official controller with observed child and
   calls.push(args);assert.equal(exe,process.execPath);
   assert.deepEqual(args,[scope.runtime,'bind-native','--handle',scope.handleFile,'--agent-id',agentId]);return reply(bound);
  });
- rows.push(command('bind',cmds.bind,bind));flush();
+ // The real short alias loads the case pointer with no caller transcription.
+ fs.mkdirSync(path.dirname(scope.runtime),{recursive:true});
+ fs.writeFileSync(scope.runtime,`if(JSON.stringify(process.argv.slice(2))!==${JSON.stringify(JSON.stringify(['bind-native','--handle',scope.handleFile,'--agent-id',agentId]))})process.exit(91); console.log(${JSON.stringify(JSON.stringify(bound))});`);
+ const aliasBind=JSON.parse(execFileSync(process.execPath,['../native-handoff.mjs','bind'],{encoding:'utf8'}));
+ assert.deepEqual(aliasBind,{...bind,benchmarkScopeFile:file});
+ rows.push(command('bind',cmds.bind,aliasBind));flush();
  assert.throws(()=>captureObservedScope(file,helper,()=>assert.fail('pending called controller')),/OBSERVED_CAPTURE_PENDING/);
  const literal='{"format":"stnl-current-native-judgment-v1","result":{}}}';
  rows.push(
@@ -68,7 +79,7 @@ test('isolated helper calls only the official controller with observed child and
   return reply({phase:'captured',rawResponseSha256:'sha256:'+sha256(literal),captureClass:'initial-rejection',nextAction:'publish'});
  });
  assert.equal(calls.length,3);assert.equal(captured.captureClass,'initial-rejection');
- rows.push(command('capture',cmds.capture,captured));flush();
+ rows.push(command('capture',cmds.capture,{...captured,benchmarkScopeFile:file}));flush();
  const proof=await collectCommunicationProof({events:rows,workspace,tmpDir,home,eventsFile,observedBindHelper:helper});
  assert.equal(proof.pairs.length,1);assert.equal(proof.pairs[0].status,'MATCH');
  assert.equal(proof.pairs[0].officialCaptures[0].captureClass,'initial-rejection');
