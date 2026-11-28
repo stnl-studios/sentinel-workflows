@@ -285,7 +285,8 @@ function readReservedFilePage(config,action,args){
  const bytes=authorizeObservedReservation(config,identity,observed.reservation)[action];
  if(Date.now()>=config.deadline||readNativeReceiptBinding(config.scope).rawSha256!==identity.rawSha256)
   throw Error('OBSERVED_READ_RECEIPT_CHANGED');
- return renderPage(action,pageTextBytes(bytes,...cursor));
+ // Same bounded page size already used for authenticated snapshot views.
+ return renderPage(action,pageTextBytes(bytes,...cursor,8192));
 }
 export function runNativeHandoffAlias(workspace,helper){
  try{

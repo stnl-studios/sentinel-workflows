@@ -30,7 +30,7 @@ test('isolated helper calls only the official controller with observed child and
  const originFile=path.join(workspace,'tmp/sentinel/base',operationId,'round-1.origin.json'),requestFile=originFile.replace('.origin.','.request.');
  fs.mkdirSync(path.dirname(originFile),{recursive:true});
  const request=JSON.stringify({real:'ação'.repeat(4300)})+'\n',requestSha256='sha256:'+sha256(request),dispatchId=u('f');
- fs.writeFileSync(requestFile,request);writeOnce(originFile,{owner,requestSha256,dispatchId});
+ fs.writeFileSync(requestFile,request);writeOnce(originFile,{owner,requestSha256,dispatchId,context:'実際'.repeat(1900)});
  const file=path.join(evidence,'turn-2-native-bind-scope.json'),eventsFile=path.join(evidence,'events.jsonl');
  const before={cwd:process.cwd(),tmp:process.env.TMPDIR,home:process.env.CODEX_HOME};
  process.chdir(workspace);process.env.TMPDIR=tmpDir;process.env.CODEX_HOME=codexHome;
@@ -96,18 +96,24 @@ test('isolated helper calls only the official controller with observed child and
  flush();
  const readAlias=(action,...args)=>execFileSync(process.execPath,['../native-handoff.mjs',action,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
  const parsePage=out=>{const sep=out.indexOf('\n');return [JSON.parse(out.slice(0,sep)),out.slice(sep+1,-1)];};
- const pages=[];
- let readArgs=[];
- do {
-  const [page,body]=parsePage(readAlias('request',...readArgs));
-  assert.ok(Buffer.byteLength(body)<=4096);
-  pages.push(body);
-  readArgs=page.nextCommand===null?null:page.nextCommand.split(' ').slice(-2);
- }while(readArgs);
- assert.equal(pages.join(''),request);
- assert.equal(parsePage(readAlias('origin'))[1],fs.readFileSync(originFile,'utf8'));
- assert.throws(()=>readAlias('request','other/path'),/OBSERVED_READ_CURSOR/);
- assert.throws(()=>readAlias('request','4096','f'.repeat(64)),/REVIEW_PAGE_CURSOR/);
+ for(const [action,text] of [['request',request],['origin',fs.readFileSync(originFile,'utf8')]]){
+  const pages=[];
+  let readArgs=[],current=0;
+  do {
+   const [page,body]=parsePage(readAlias(action,...readArgs));
+   assert.equal(page.offset,current);
+   assert.equal(page.end-page.offset,Buffer.byteLength(body));
+   assert.equal(page.sha256,sha256(text));
+   assert.ok(Buffer.byteLength(body)<=8192);
+   pages.push(body);current=page.end;
+   readArgs=page.nextCommand===null?null:page.nextCommand.split(' ').slice(-2);
+  }while(readArgs);
+  assert.equal(pages.join(''),text);
+  assert.equal(pages.length,Math.ceil(Buffer.byteLength(text)/8192));
+  assert.ok(pages.length<Math.ceil(Buffer.byteLength(text)/4096));
+  assert.throws(()=>readAlias(action,'other/path'),/OBSERVED_READ_CURSOR/);
+  assert.throws(()=>readAlias(action,'8192','f'.repeat(64)),/REVIEW_PAGE_CURSOR/);
+ }
  fs.writeFileSync(requestFile,request+' ');
  assert.throws(()=>readAlias('request'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
  fs.writeFileSync(requestFile,request);
