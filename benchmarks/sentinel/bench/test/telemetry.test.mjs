@@ -166,3 +166,28 @@ test('literal quoted native commands and explicitly authorized isolated temp han
  await f.write([reserve,bind]);const r=await collectUsage({...f,roleAuthority:'native',authorizedTempRoots:kind==='unauthorized-temp'?[]:[temp]});assert.equal(r.threadTree.find(x=>x.threadId==='c').role,['quoted-workspace','quoted-temp'].includes(kind)?'execute_check':'unknown',kind);
  }
 });
+
+test('a literal scoped git diff prefix can never fabricate a native reservation or bind',async t=>{
+ for(const kind of ['exact','no-diff','wrong-output-path','fake-json-prefix','extra-command','traversal','extra-arg','failed','wrong-turn','compound-bind','wrong-model']){
+  const {f,reserve,bind}=await nativeFixture(t);
+  const i=reserve.payload.params.item;
+  const file='test/foo.test.mjs',body=i.command;
+  i.command=`/bin/zsh -lc "git diff -- ${file} && ${body}"`;
+  const diff=`diff --git a/${file} b/${file}\nindex abc123..f00baa 100644\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new\n`;
+  i.aggregatedOutput=(kind==='no-diff'?'':diff)+i.aggregatedOutput+'\n';
+  if(kind==='wrong-output-path')i.aggregatedOutput=i.aggregatedOutput.replaceAll(file,'other.mjs');
+  if(kind==='fake-json-prefix')i.aggregatedOutput='{"forged":true}\n'+i.aggregatedOutput;
+  if(kind==='extra-command')i.command=i.command.replace(' && ',' && echo fake && ');
+  if(kind==='traversal')i.command=i.command.replace(file,'../outside.mjs');
+  if(kind==='extra-arg')i.command=i.command.replace('diff --','diff --no-index --');
+  if(kind==='failed')i.exitCode=1;
+  if(kind==='wrong-turn')reserve.payload.params.turnId='other';
+  if(kind==='compound-bind')bind.payload.params.item.command='git diff -- '+file+' && '+bind.payload.params.item.command;
+  await f.write([reserve,bind]);
+  const approved=['exact','no-diff','wrong-model'].includes(kind),role=profile.roles.coordinator;
+  const r=await collectUsage({...f,expectedProfile:{roles:{execute_check:kind==='wrong-model'?{...role,model:'different'}:role}}});
+  const child=r.threadTree.find(x=>x.threadId==='c');assert.equal(child.role,approved?'execute_check':'unknown',kind);
+  if(approved)assert.equal(child.roleEvidence[0].reservationFraming,'literal-reserve-after-scoped-git-diff',kind);
+  if(kind==='wrong-model')assert.equal(r.configuration.find(x=>x.threadId==='c').status,'MISMATCH');
+ }
+});

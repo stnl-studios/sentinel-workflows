@@ -40,6 +40,30 @@ function allowedHandle(handle,cwd,authorizedTempRoots=[]){
  return true;
 }
 
+// The native command still has to be the final literal command. Recognize only
+// the fixed read-only diff prefix seen in transport, not general shell syntax.
+function nativeInvocation(command){
+ const direct=literalTokens(command);
+ if(direct)return {tokens:direct,diffPath:null};
+ if(typeof command!=='string')return null;
+ const wrapped=/^\/bin\/(?:zsh|bash|sh) -lc (["'])([^\r\n]+)\1$/.exec(command);
+ const body=wrapped?.[2]??command;
+ const m=/^git diff -- ([A-Za-z0-9_.][A-Za-z0-9_./-]*) && (.+)$/.exec(body);
+ if(!m||m[1].split('/').some(p=>!p||p==='.'||p==='..'))return null;
+ const tokens=literalTokens(m[2]);
+ return tokens?.[2]==='reserve-dispatch'?{tokens,diffPath:m[1]}:null;
+}
+function reservationOutput(output,diffPath){
+ if(!diffPath)return JSON.parse(output);
+ if(typeof output!=='string'||output.includes('\r'))return null;
+ const lines=output.trimEnd().split('\n'),last=lines.pop();
+ if(lines.length&&(lines[0]!==`diff --git a/${diffPath} b/${diffPath}`||
+  lines.slice(1).some(line=>!line.startsWith(' ')&&!/^[-+@]/.test(line)&&
+   !/^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?$/.test(line)&&line!=='\\ No newline at end of file')))return null;
+ if(!last?.startsWith('{')||!last.endsWith('}'))return null;
+ return JSON.parse(last);
+}
+
 function nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots){
  if(typeof sessionRoot!=='string'||!sessionRoot)return [];
  const home=path.dirname(path.resolve(sessionRoot)),runtimes=new Set(['stnl-slice-executor','stnl-slice-quality-manager'].map(skill=>path.join(home,'skills',skill,'runtime/execution-current-operation.mjs')));
@@ -47,7 +71,7 @@ function nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots){
  for(const {row,source} of publicRows){
   const p=row.payload?.params,i=p?.item;
   if(row.payload?.method!=='item/completed'||i?.type!=='commandExecution'||i.exitCode!==0||!p.threadId||!p.turnId||typeof i.command!=='string')continue;
-  const tokens=literalTokens(i.command);if(!tokens||!['node',process.execPath].includes(tokens[0])||!runtimes.has(tokens[1])||!['reserve-dispatch','bind-native'].includes(tokens[2]))continue;
+  const invocation=nativeInvocation(i.command),tokens=invocation?.tokens;if(!tokens||!['node',process.execPath].includes(tokens[0])||!runtimes.has(tokens[1])||!['reserve-dispatch','bind-native'].includes(tokens[2]))continue;
   const allowed=tokens[2]==='reserve-dispatch'?new Set(['--handle','--response-variant','--terminal']):new Set(['--handle','--agent-id']);
   const args={};let valid=true;for(let n=3;n<tokens.length;){const flag=tokens[n++];if(!allowed.has(flag)||args[flag]!==undefined){valid=false;break;}if(flag==='--terminal'){args[flag]=true;continue;}const value=tokens[n++];if(!value||value.startsWith('--')){valid=false;break;}args[flag]=value;}
   if(!valid||!args['--handle']||(tokens[2]==='bind-native'&&!args['--agent-id']))continue;
@@ -55,10 +79,10 @@ function nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots){
   if(cwds.length!==1||!path.isAbsolute(cwds[0])||i.cwd!==cwds[0])continue;
   const cwd=path.resolve(cwds[0]),handle=path.resolve(cwd,args['--handle']);
   if(!allowedHandle(args['--handle'],cwd,authorizedTempRoots))continue;
-  let data;try{data=JSON.parse(i.aggregatedOutput);}catch{continue;}
-  if(typeof data.originFile!=='string'||!path.isAbsolute(data.originFile)||!/^.*\/round-[0-9]+\.origin\.json$/.test(data.originFile))continue;
+  let data;try{data=reservationOutput(i.aggregatedOutput,invocation.diffPath);}catch{continue;}
+  if(typeof data?.originFile!=='string'||!path.isAbsolute(data.originFile)||!/^.*\/round-[0-9]+\.origin\.json$/.test(data.originFile))continue;
   if(data.originFile.split('/').includes('..')||!path.resolve(data.originFile).startsWith(path.join(cwd,'tmp/sentinel')+path.sep))continue;
-  const common={parentThreadId:p.threadId,parentTurnId:p.turnId,originFile:data.originFile,handle,source,itemId:i.id};
+  const common={parentThreadId:p.threadId,parentTurnId:p.turnId,originFile:data.originFile,handle,source,itemId:i.id,...(invocation.diffPath?{framing:'literal-reserve-after-scoped-git-diff'}:{})};
   if(tokens[2]==='reserve-dispatch'&&data.phase==='dispatch-reserved'&&typeof data.owner?.operationAttemptId==='string'&&typeof data.dispatchId==='string'&&/^sha256:[a-f0-9]{64}$/.test(data.requestSha256??'')&&typeof data.owner?.slice==='string')out.push({...common,kind:'reserve',operation:data.owner.operation,operationAttemptId:data.owner.operationAttemptId,dispatchId:data.dispatchId,requestSha256:data.requestSha256,slice:data.owner.slice});
   if(tokens[2]==='bind-native'&&data.phase==='running'&&data.agentId===args['--agent-id']&&/^\/root\/[a-zA-Z0-9_/-]+$/.test(data.agentId??''))out.push({...common,kind:'bind',agentPath:data.agentId});
  }
@@ -76,7 +100,7 @@ function nativeRoleFor({parents,paths,metadata,records,roots}){
   if(keys.size!==1){incomplete=true;continue;}
   const r=reservations[0],role={EXECUTE_SLICE:'execute_check',APPLY_FINDINGS:'execute_check',VALIDATE_SLICE:'formal_validate'}[r.operation];
   if(!role){incomplete=true;continue;}
-  evidence.push({role,operation:r.operation,slice:r.slice,operationAttemptId:r.operationAttemptId,dispatchId:r.dispatchId,requestSha256:r.requestSha256,originFile:r.originFile,reservation:r.source,binding:bind.source,agentPath:bind.agentPath,parentThreadId:bind.parentThreadId,parentTurnId:bind.parentTurnId});
+  evidence.push({role,operation:r.operation,slice:r.slice,operationAttemptId:r.operationAttemptId,dispatchId:r.dispatchId,requestSha256:r.requestSha256,originFile:r.originFile,reservation:r.source,...(r.framing?{reservationFraming:r.framing}:{}),binding:bind.source,agentPath:bind.agentPath,parentThreadId:bind.parentThreadId,parentTurnId:bind.parentTurnId});
  }
  const identities=new Set(evidence.map(e=>JSON.stringify([e.role,e.operationAttemptId,e.dispatchId,e.requestSha256,e.originFile]))),roles=new Set(evidence.map(e=>e.role));
  return{role:!incomplete&&identities.size===1&&roles.size===1?evidence[0].role:null,evidence,conflict:incomplete||identities.size>1};

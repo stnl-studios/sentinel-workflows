@@ -100,3 +100,20 @@ test('same-owner Initial recovery distinguishes the captured predecessor from th
  assert.equal(nativeCoverageRepairPrompt(scope,{...owner,testCoverageClarification:{}}),'');
  assert.equal(nativeCoverageRepairPrompt({...scope,operation:'VALIDATE_SLICE'},owner),'');
 });
+
+test('the reviewer can correct only local literal contract read typos before verification',()=>{
+ const a={...authority,lifecycle:{exitCode:0,output:{lifecycle_status:'ready'}},current:{exitCode:0,output:{state:'ACTIVE',normalHandoff:{operation:'VALIDATE_SLICE',slice:'slice-01'}}}};
+ const prompt=stagePrompt({manifest,operation:'VALIDATE_SLICE',authority:a});
+ assert.match(prompt,/No such file or directory.*linha tentada divergir/);
+ assert.match(prompt,/antes de iniciar verify-native, repita apenas a leitura no mesmo turno/);
+ assert.match(prompt,/cat literal também falhar, o acesso for negado, a saída estiver incompleta ou os bytes divergirem, pare/);
+});
+
+test('case-bound read-only mirror removes source path transcription from the literal commands',()=>{
+ const a={...authority,lifecycle:{exitCode:0,output:{lifecycle_status:'ready'}},current:{exitCode:0,output:{state:'ACTIVE',normalHandoff:{operation:'VALIDATE_SLICE',slice:'slice-01'}}}};
+ const m={...manifest,runnerContract:{...manifest.runnerContract,readAlias:'/isolated/runner-contract.toml'}};
+ const prompt=stagePrompt({manifest:m,operation:'VALIDATE_SLICE',authority:a});
+ assert.match(prompt,/cat '\.\.\/runner-contract\.toml'/);
+ assert.match(prompt,/'\.\.\/runner-contract\.toml' \| shasum -a 256 -c/);
+ assert.ok(prompt.includes(manifest.runnerContract.path));
+});

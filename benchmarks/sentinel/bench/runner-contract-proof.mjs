@@ -37,6 +37,14 @@ function reads(command,source,sourceHash){
   return m?[{file:m[3],kind:'range',start:Number(m[1]),end:Number(m[2])}]:[];
  });
 }
+function missingLiteralCat(item,file){
+ if(item.exitCode!==1||typeof item.command!=='string'||!/^\/[A-Za-z0-9_./-]+$/.test(file))return false;
+ const commands=[file,"'"+file+"'"].flatMap(literal=>{
+  const body='cat '+literal;
+  return [body,"/bin/zsh -lc '"+body+"'","/bin/zsh -lc \""+body+"\""];
+ });
+ return commands.includes(item.command)&&[false,true].some(end=>item.aggregatedOutput==='cat: '+file+': No such file or directory'+(end?'\n':''));
+}
 function framedCopyRead(item,manifest,source,bytes){
  if(item.exitCode!==0||typeof item.aggregatedOutput!=='string')return null;
  const output=Buffer.from(item.aggregatedOutput),first=output.indexOf(10),second=output.indexOf(10,first+1);if(first<1||second<0)return null;
@@ -75,17 +83,42 @@ export function collectRunnerContractProof({manifest,usage,events}={}){
  if(!children.length){report.status='NOT_APPLICABLE';return report;}
  const rows=selectedRows(events);
  for(const child of children){
-  const result={threadId:child.threadId,role:child.role,status:'INCOMPLETE',evidence:[],gaps:[]};const seen=new Set();
+  const result={threadId:child.threadId,role:child.role,status:'INCOMPLETE',evidence:[],gaps:[]};const seen=new Set(),firstVerification=new Map();
   for(let index=0;index<rows.length;index++){
    const row=rows[index],p=row.payload?.params,item=p?.item;
    if(row.payload?.method!=='item/completed'||p.threadId!==child.threadId||item?.type!=='commandExecution'||seen.has(item.id))continue;
    seen.add(item.id);
+   if(p.turnId&&/\bverify-native\b/.test(String(item.command))&&!firstVerification.has(p.turnId))
+    firstVerification.set(p.turnId,index+1);
    const framed=framedCopyRead(item,manifest,source,bytes);
    if(framed){const proof={eventLine:index+1,itemId:item.id,threadId:p.threadId,turnId:p.turnId??null,path:source,exitCode:item.exitCode,outputSha256:sha256(item.aggregatedOutput),...framed};if(framed.commandProven){result.evidence.push(proof);if(result.status!=='MISMATCH')result.status='MATCH';continue;}result.gaps.push({code:'FRAMED_CONTENT_ONLY_ORIGIN_UNPROVEN',...proof});}
-   const candidates=reads(item.command,source,report.source.sha256);if(!candidates.length)continue;
+   const candidates=reads(item.command,source,report.source.sha256);
+   if(typeof manifest.workspace==='string'&&path.isAbsolute(manifest.workspace)&&
+      manifest.runnerContract?.readAlias===path.join(path.dirname(manifest.workspace),'runner-contract.toml')&&
+      item.cwd===manifest.workspace&&item.exitCode===0&&
+      ['cat ../runner-contract.toml',"cat '../runner-contract.toml'"].some(command=>[command,
+       "/bin/zsh -lc '"+command+"'","/bin/zsh -lc \""+command+"\""].includes(item.command))){
+    const alias=manifest.runnerContract.readAlias;
+    try{
+     if(manifest.runnerContract.path!==source||manifest.runnerContract.sha256!==report.source.sha256||
+        canonicalFile(manifest.workspace)!==manifest.workspace||canonicalFile(alias)!==alias||
+        !fs.statSync(alias).isFile()||(fs.statSync(alias).mode&0o222)!==0||
+        !fs.readFileSync(alias).equals(bytes)||typeof item.aggregatedOutput!=='string'||
+        !Buffer.from(item.aggregatedOutput).equals(bytes))throw Error('not exact');
+     result.evidence.push({eventLine:index+1,itemId:item.id,threadId:p.threadId,turnId:p.turnId??null,path:source,
+      readPath:alias,readKind:'short-exact-source-mirror',byteProof:'full-output-and-read-only-source-mirror',
+      exitCode:0,outputSha256:report.source.sha256,matchesSourceBytes:true,matchesSourcePath:true});
+     if(result.status!=='MISMATCH')result.status='MATCH';
+    }catch{result.gaps.push({code:'SOURCE_MIRROR_UNPROVEN',path:alias,eventLine:index+1,itemId:item.id});}
+    continue;
+   }
+   if(!candidates.length)continue;
    for(const read of candidates){
     const evidence={eventLine:index+1,itemId:item.id,threadId:p.threadId,turnId:p.turnId??null,path:read.file,readKind:read.kind,exitCode:item.exitCode??null,outputSha256:sha256(String(item.aggregatedOutput??''))};
-    if(item.exitCode!==0||typeof item.aggregatedOutput!=='string'){result.gaps.push({code:'READ_NOT_SUCCESSFUL',...evidence});continue;}
+    if(item.exitCode!==0||typeof item.aggregatedOutput!=='string'){
+     result.gaps.push({code:read.file!==source&&read.kind==='full'&&missingLiteralCat(item,read.file)
+      ?'WRONG_LITERAL_CAT_PATH_NOT_READ':'READ_NOT_SUCCESSFUL',...evidence});continue;
+    }
     let actualFile,actual;try{actualFile=canonicalFile(read.file);actual=fs.readFileSync(actualFile);}catch{result.gaps.push({code:'READ_PATH_UNVERIFIABLE',...evidence});continue;}
     const output=item.aggregatedOutput,hash=sha256(actual),samePath=actualFile===source;
     evidence.observedFileSha256=hash;
@@ -114,7 +147,14 @@ export function collectRunnerContractProof({manifest,usage,events}={}){
     result.gaps.push({code:'FULL_READ_BYTES_NOT_PROVEN',...evidence});
    }
   }
-  if(result.status==='MATCH'&&result.gaps.some(g=>g.path&&g.path!==source))result.status='INCOMPLETE';
+  for(const gap of result.gaps){
+   if(gap.code!=='WRONG_LITERAL_CAT_PATH_NOT_READ'||!gap.turnId)continue;
+   const verifiedAt=firstVerification.get(gap.turnId)??Infinity;
+   const correction=result.evidence.find(e=>e.matchesSourcePath===true&&e.matchesSourceBytes===true
+    &&e.turnId===gap.turnId&&e.eventLine>gap.eventLine&&e.eventLine<verifiedAt);
+   if(correction)Object.assign(gap,{correctedByEventLine:correction.eventLine,correctedByItemId:correction.itemId});
+  }
+  if(result.status==='MATCH'&&result.gaps.some(g=>g.path&&g.path!==source&&!g.correctedByEventLine))result.status='INCOMPLETE';
   if(!result.evidence.length)result.gaps.push({code:'NO_PROVEN_CONTRACT_READ'});
   report.children.push(result);
  }

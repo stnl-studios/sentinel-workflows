@@ -100,3 +100,41 @@ test('literal source read with trailing checksum exit proof still requires exact
   assert.equal(collectRunnerContractProof(f).status,['quoted','literal-stdin','and'].includes(mode)?'MATCH':'INCOMPLETE',mode);
  }
 });
+
+test('only a proven failed literal cat can be corrected in the same child turn before verification',t=>{
+ for(const kind of ['exact','different-turn','different-child','denied','successful-wrong','verify-first','reversed','compound','canonical-missing','forged-output']){
+  const f=fixture(t),other=path.join(f.base,'stnl_validation_runner.toml'),bytes=fs.readFileSync(f.file,'utf8');
+  const attempted=kind==='canonical-missing'?f.file:other;
+  if(kind==='successful-wrong')fs.writeFileSync(other,bytes);
+  const cmd=`/bin/zsh -lc "cat '${attempted}'"`;
+  const failed=row(kind==='compound'?'cat '+attempted+'; echo extra':cmd,
+   kind==='successful-wrong'?bytes:'cat: '+attempted+': '+(kind==='denied'?'Permission denied':'No such file or directory')+'\n'+(kind==='forged-output'?'extra\n':''),
+   {id:'failed',exitCode:kind==='successful-wrong'?0:1});
+  const fix=row('cat '+f.file,bytes,{id:'fix',threadId:kind==='different-child'?'other':'child'});
+  if(kind==='different-turn')fix.payload.params.turnId='other';
+  const verify=row('node runner.mjs verify-native --origin-file /own/origin.json','{}',{id:'verify'});
+  f.events=kind==='verify-first'?[failed,verify,fix]:kind==='reversed'?[fix,failed,verify]:[failed,fix,verify];
+  const result=collectRunnerContractProof(f),recovered=result.children[0].gaps.find(g=>g.correctedByItemId==='fix');
+  assert.equal(Boolean(recovered),kind==='exact',kind);
+  assert.equal(result.status,kind==='exact'||kind==='canonical-missing'?'MATCH':kind==='successful-wrong'?'MISMATCH':'INCOMPLETE',kind);
+ }
+});
+
+test('short read needs exact working directory, frozen mirror and complete attributed bytes',t=>{
+ for(const kind of ['exact','wrong-cwd','no-cwd','wrong-thread','unbound','writable','symlink','changed-mirror','changed-source','truncated','compound']){
+  const f=fixture(t),workspace=path.join(f.base,'workspace'),readAlias=path.join(f.base,'runner-contract.toml');
+  fs.mkdirSync(workspace);const bytes=fs.readFileSync(f.file,'utf8');
+  if(kind==='symlink')fs.symlinkSync(f.file,readAlias);
+  else fs.writeFileSync(readAlias,kind==='changed-mirror'?'different':bytes,{mode:kind==='writable'?0o644:0o444});
+  f.manifest.workspace=workspace;
+  f.manifest.runnerContract={readAlias,path:f.file,sha256:sha256(bytes)};
+  if(kind==='unbound')delete f.manifest.runnerContract;
+  if(kind==='changed-source')fs.writeFileSync(f.file,'different');
+  const event=row(`/bin/zsh -lc "cat '../runner-contract.toml'${kind==='compound'?'; true':''}"`,kind==='truncated'?bytes.slice(1):bytes,{threadId:kind==='wrong-thread'?'parent':'child'});
+  if(kind!=='no-cwd')event.payload.params.item.cwd=kind==='wrong-cwd'?f.base:workspace;
+  f.events=[event];
+  const result=collectRunnerContractProof(f);
+  assert.equal(result.status,kind==='exact'?'MATCH':'INCOMPLETE',kind);
+  if(kind==='exact')assert.equal(result.children[0].evidence[0].readKind,'short-exact-source-mirror');
+ }
+});
