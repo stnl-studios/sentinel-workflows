@@ -5,7 +5,9 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 async function legacyTerminalRuntime(t){
- const runtime=await fs.mkdtemp('/tmp/sentinel-legacy-q20-');
+ const scratch=path.resolve('benchmark-temp');
+ await fs.mkdir(scratch,{recursive:true});
+ const runtime=await fs.mkdtemp(path.join(scratch,'legacy-q20-'));
  t.after(()=>fs.rm(runtime,{recursive:true,force:true}));
  await fs.cp(path.resolve('skills'),path.join(runtime,'skills'),{recursive:true});
  await fs.cp(path.resolve('scripts/fixtures'),path.join(runtime,'scripts/fixtures'),{recursive:true});
@@ -59,6 +61,9 @@ export async function legacyQ20Proof(t){
 
 export async function legacyInitialQ20Proof(t){
  const runtime=await legacyTerminalRuntime(t),resultPath=path.join(runtime,'initial-q20-result.json');
+ // The copied test module imports benchmark helpers at module load even
+ // when Node's test-name filter runs only the historical producer case.
+ await fs.cp(path.resolve('benchmarks/sentinel/bench'),path.join(runtime,'benchmarks/sentinel/bench'),{recursive:true});
  const testPath='scripts/test-current-initial-native-operation.mjs';
  let source=await fs.readFile(path.resolve(testPath),'utf8');
  const title='Initial EXECUTE proof survives Q18 and the Q20 terminal formal after Q18 moved its normative hash';
