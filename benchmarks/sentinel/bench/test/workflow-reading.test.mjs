@@ -18,6 +18,15 @@ test('author and independent review require concrete admissible evidence for eac
   assert.match(p,/asserção concreta|asserção\/teste/);
   assert.match(p,/não prova cobertura|não demonstra cobertura/);
  }
+ const m={...manifest,tmpDir:'/isolated/repository/benchmark-temp/case/temp'};
+ const plan={candidateExecutionRoot:'/isolated/draft',captureSha256:'sha256:'+'b'.repeat(64)};
+ const review=stagePrompt({manifest:m,operation:'REVIEW_PLAN',authority,plan});
+ assert.ok(review.includes(m.tmpDir));
+ assert.ok(review.includes('mktemp -d "$TMPDIR/stnl-review.XXXXXXXX"'));
+ assert.match(review,/revisor independente: o TMPDIR já concedido/);
+ assert.match(review,/redirecionamento sem sobrescrita/);
+ assert.match(review,/não tente outro caminho, outro modo de permissão/);
+ assert.ok(!stagePrompt({manifest:m,operation:'PLAN',authority,plan}).includes(m.tmpDir));
  assert.match(planApproverPrompt({requirements:'requirement',capture:{snapshot:{}}}),/não esteja descrita em uma asserção existente concreta ou planejada em teste que o dono está autorizado a modificar/);
 });
 test('PLAN preserves official structure and explicit canonical YAML spacing without approval',()=>{
