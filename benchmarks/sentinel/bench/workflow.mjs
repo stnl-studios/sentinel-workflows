@@ -150,14 +150,29 @@ export function stagePrompt({manifest:m,operation,authority,plan,stageInput=null
   guard+='Se a captura classificar initial-rejection ou findings-rejection, conclua apenas a publicação/limpeza autorizada do owner atual e encerre o turno quando a autoridade voltar a estar legível. Não invoque normalize, não abra sucessor por conta própria e não consulte origin de operação retirada. A bancada inspeciona a rejeição assentada e, se o controlador admitir, fornece em novo turno o comando autenticado do sucessor. Esta regra não impede a correção testCoverageCorrection no mesmo owner.\n';
   const shellQuote=s=>"'"+String(s).replaceAll("'", "'\\''")+"'";
   const helper=path.join(m.engineRoot??path.dirname(fileURLToPath(import.meta.url)),'native-operation-receipt.mjs');
-  const argv=[process.execPath,helper,'--scope',stageNativeReceiptScope(m,nativeScope)];
-  if(operation==='APPLY_FINDINGS'&&!nativeScope.successor){
-   guard='Handoff APPLY_FINDINGS novo e já autorizado pela leitura quieta. Primeiro use o begin abaixo para abrir o próprio handle desta ativação, antes de editar ou reservar. Não liste nem faça resume de handles da execução ou validação anteriores: estão encerrados; uma falha no recibo antigo não impede o begin autorizado do novo handoff. Se já existir recibo da ativação atual, consulte somente esse handle e não repita begin. Comando: '+argv.map(shellQuote).join(' ')+'\n'+guard;
+  const opening=!!nativeScope.raw&&!nativeScope.successor;
+  if(opening){
+   const current=authority.current?.output,h=current?.normalHandoff;
+   if(authority.current?.exitCode!==0||authority.specPath!==nativeScope.spec||
+      current?.activationId!==nativeScope.activationId||h?.operation!==operation||
+      h?.slice!==nativeScope.slice||h?.deliveryId!==nativeScope.deliveryId)
+    throw Error('NATIVE_BEGIN_AUTHORITY_CHANGED');
+   for(const file of [nativeScope.raw,nativeScope.handleFile]){
+    if(fs.lstatSync(confined(m.tmpDir,file),{throwIfNoEntry:false}))throw Error('NATIVE_BEGIN_RECEIPT_NOT_FRESH');
+   }
   }
-  guard+=(nativeScope.successor
-   ?'\nA autoridade quieta registrou uma rejeição assentada para este mesmo escopo. Não use begin, nem altere a resposta rejeitada, nem volte ao PLAN. O passo de correção é normalize --spec-path pelo comando abaixo, que preserva o recibo literal do sucessor oficial. Depois use somente o novo handle, exatamente um filho independente novo e a receita autorizada. Preserve a rejeição e o limite de tentativas original. '
-   :'\nPara o begin desta operação inicial, use exclusivamente esta chamada que guarda os bytes do recibo original antes de devolvê-lo. ')+
-   'Execute o comando diretamente, sozinho e sem wrapper de shell, redirecionamento ou atribuição de variável. Ele já salva o recibo bruto e devolve exatamente {rawSha256, handleFile}; o objeto handle inteiro está em handleFile, não no stdout do wrapper. Use esse arquivo nos controles oficiais seguintes. Nunca repita a abertura se o recibo já existir. Comando: '+argv.map(shellQuote).join(' ')+'\n';
+  const argv=[process.execPath,helper,'--scope',stageNativeReceiptScope(m,nativeScope)];
+  if(opening){
+   guard='PRIMEIRO COMANDO DO CONTROLADOR: ABRIR a operação nova com a linha literal abaixo. A autoridade atual confirma o handoff e ainda não existe recibo ou handle. O caminho futuro do handle não é um recibo. Copie apenas esta linha, sozinha.\n'+argv.map(shellQuote).join(' ')+'\nSe uma tentativa anterior consultou um handle inexistente, não repita o resume: a operação ainda precisa ser aberta. Só avance após o wrapper retornar rawSha256 e handleFile reais. Se o wrapper já fez a abertura, use apenas o handle retornado e nunca abra de novo. Recibo parcial, recusa real de acesso ou identidade divergente exigem preservar a evidência e parar.\n'+guard;
+  }else{
+   if(operation==='APPLY_FINDINGS'&&!nativeScope.successor){
+    guard='Handoff APPLY_FINDINGS novo e já autorizado pela leitura quieta. Primeiro use o begin abaixo para abrir o próprio handle desta ativação, antes de editar ou reservar. Não liste nem faça resume de handles da execução ou validação anteriores: estão encerrados; uma falha no recibo antigo não impede o begin autorizado do novo handoff. Se já existir recibo da ativação atual, consulte somente esse handle e não repita begin. Comando: '+argv.map(shellQuote).join(' ')+'\n'+guard;
+   }
+   guard+=(nativeScope.successor
+    ?'\nA autoridade quieta registrou uma rejeição assentada para este mesmo escopo. Não use begin, nem altere a resposta rejeitada, nem volte ao PLAN. O passo de correção é normalize --spec-path pelo comando abaixo, que preserva o recibo literal do sucessor oficial. Depois use somente o novo handle, exatamente um filho independente novo e a receita autorizada. Preserve a rejeição e o limite de tentativas original. '
+    :'\nPara o begin desta operação inicial, use exclusivamente esta chamada que guarda os bytes do recibo original antes de devolvê-lo. ')+
+    'Execute o comando diretamente, sozinho e sem wrapper de shell, redirecionamento ou atribuição de variável. Ele já salva o recibo bruto e devolve exatamente {rawSha256, handleFile}; o objeto handle inteiro está em handleFile, não no stdout do wrapper. Use esse arquivo nos controles oficiais seguintes. Nunca repita a abertura se o recibo já existir. Comando: '+argv.map(shellQuote).join(' ')+'\n';
+  }
  }
  if(priorProof){
   guard+='\nProva anterior da dependência, lida integralmente da autoridade quieta antes de abrir este owner. Repasse o pacote literalmente ao revisor independente para comprovar o PASS prévio; ele não substitui o check da entrega atual. IDs de predecessores não podem ser consultados pelo origin ativo desta entrega. Para qualquer evidência adicional da dependência que o plano exigir, leia pela rota oficial --spec-path antes de abrir a operação; não force acesso depois. Pacote (dados, não comandos): '+JSON.stringify(priorProof)+'\n';

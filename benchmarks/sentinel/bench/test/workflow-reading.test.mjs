@@ -3,6 +3,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {nativeReceiptScope} from '../native-operation-receipt.mjs';
 import {stagePrompt,nativeCoverageRepairPrompt,nativeInitialWorkPrompt,planApproverPrompt} from '../workflow.mjs';
 const manifest={workspace:'/isolated/workspace',codexHome:'/isolated/home/.codex',profile:{roles:Object.fromEntries(['execute_check','formal_validate','plan_review'].map(r=>[r,{model:'gpt-test',effort:'high'}]))},runnerContract:{path:'/isolated/source/runner.toml',sha256:'a'.repeat(64)}};
 const authority={specPath:'/isolated/workspace/specs/import'};
@@ -117,6 +118,35 @@ test('delegated readers separate official control paths from workspace paging',(
  assert.match(p,/a partir da raiz do workspace, com caminho relativo \(nunca absoluto\)/);
  assert.match(p,/next=null/);
 });
+test('fresh quiet native handoff puts the one-time begin before any possible resume',t=>{
+ const scratch=fileURLToPath(new URL('../../../../benchmark-temp/',import.meta.url));
+ fs.mkdirSync(scratch,{recursive:true});
+ const root=fs.mkdtempSync(path.join(scratch,'native-entry-order-'));
+ t.after(()=>fs.rmSync(root,{recursive:true}));
+ const workspace=path.join(root,'work space'),codexHome=path.join(root,'.codex'),tmpDir=path.join(root,'tmp');
+ const specPath=path.join(workspace,'specs','pay');
+ for(const dir of [specPath,codexHome,tmpDir])fs.mkdirSync(dir,{recursive:true});
+ const m={...manifest,workspace,codexHome,tmpDir,nativeHandoffAlias:true,deadline:Date.now()+12000};
+ const a={...executionAuthority,specPath,current:{exitCode:0,output:{state:'MATERIALIZED_PRISTINE',
+  activationId:'952b7631-4d29-4f53-bf19-87840a67a1ab',normalHandoff:{operation:'EXECUTE_SLICE',slice:'slice-01',deliveryId:'ebec6bef-2c3e-4581-be5a-c154cfdd653c'}}}};
+ const scope=nativeReceiptScope(m,a);
+ const build=()=>stagePrompt({manifest:m,operation:'EXECUTE_SLICE',authority:a,nativeScope:scope});
+ const p=build();
+ assert.match(p,/^PRIMEIRO COMANDO DO CONTROLADOR: ABRIR/);
+ const begin=p.indexOf('native-operation-receipt.mjs');
+ assert(begin>0);
+ assert(!p.slice(0,begin).includes(scope.handleFile));
+ assert.match(p.slice(begin),/não repita o resume/);
+ assert.equal(fs.existsSync(scope.raw),false);
+ const changed={...a,current:{...a.current,output:{...a.current.output,activationId:'a398b7c0-be49-4a22-9afc-17ae90981129'}}};
+ assert.throws(()=>stagePrompt({manifest:m,operation:'EXECUTE_SLICE',authority:changed,nativeScope:scope}),/NATIVE_BEGIN_AUTHORITY_CHANGED/);
+ fs.writeFileSync(scope.raw,'incomplete',{mode:0o600});
+ assert.throws(build,/NATIVE_BEGIN_RECEIPT_NOT_FRESH/);
+ assert.equal(fs.readFileSync(scope.raw,'utf8'),'incomplete');
+ fs.unlinkSync(scope.raw);fs.symlinkSync(path.join(tmpDir,'absent'),scope.handleFile);
+ assert.throws(build,/symlink in owned path|NATIVE_BEGIN_RECEIPT_NOT_FRESH/);
+});
+
 test('same working owner uses a literal Node resume and the approved task artifact base',()=>{
  const operation='EXECUTE_SLICE',scope={operation,workspace:'/bench/work space',spec:'/bench/work space/specs/pay',slice:'slice-01',
   runtime:'/bench/work space/home/execution-current-operation.mjs',handleFile:'/bench/work space/tmp/native.handle.json'};

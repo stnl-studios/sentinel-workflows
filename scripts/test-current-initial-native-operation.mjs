@@ -1,4 +1,4 @@
-import {nativeBindPrompt} from '../benchmarks/sentinel/bench/workflow.mjs';
+import {nativeBindPrompt,stagePrompt} from '../benchmarks/sentinel/bench/workflow.mjs';
 import {installNativeHandoffAlias,stageObservedBind} from '../benchmarks/sentinel/bench/native-observed-bind.mjs';
 import {nativeReceiptScope} from '../benchmarks/sentinel/bench/native-operation-receipt.mjs';
 import {readApplyFindings} from '../benchmarks/sentinel/bench/apply-findings-read.mjs';
@@ -143,9 +143,20 @@ test('benchmark same verifier recovers required reads without replaying the nati
   await fs.mkdir(path.dirname(dest),{recursive:true});
   await fs.cp(path.join(repo,'skills/workflows',skill,'runtime'),dest,{recursive:true});
  }
- const m={workspace:f.root,home,codexHome,tmpDir,evidence,engineRoot:path.join(repo,'benchmarks/sentinel/bench')};
- const scope=nativeReceiptScope(m,{specPath:f.specPath,current:{exitCode:0,output:pristine}});
- const receipt=beginWithReceipt(scope);
+ const m={workspace:f.root,home,codexHome,tmpDir,evidence,engineRoot:path.join(repo,'benchmarks/sentinel/bench'),
+  deadline:Date.now()+30000,profile:{roles:Object.fromEntries(['execute_check','formal_validate','plan_review'].map(r=>[r,{model:'gpt-test',effort:'high'}]))},runnerContract:{path:path.join(f.root,'runner-contract.toml'),sha256:'a'.repeat(64)}};
+ const authority={specPath:f.specPath,lifecycle:{exitCode:0,output:{lifecycle_status:'ready'}},current:{exitCode:0,output:pristine}};
+ const scope=nativeReceiptScope(m,authority);
+ const env={...process.env,CODEX_HOME:codexHome,TMPDIR:tmpDir};
+ const prompt=stagePrompt({manifest:m,operation:'EXECUTE_SLICE',authority,nativeScope:scope});
+ const [firstAction,command]=prompt.split('\n');
+ assert.match(firstAction,/^PRIMEIRO COMANDO DO CONTROLADOR: ABRIR/);
+ const runLiteral=()=>run('/bin/sh',['-c',command],{cwd:f.root,env});
+ const receipt=JSON.parse((await runLiteral()).stdout);
+ assert.deepEqual(receipt,readNativeReceipt(scope));
+ const rawReceipt=await fs.readFile(scope.raw);
+ await assert.rejects(runLiteral(),/NATIVE_RECEIPT_EXISTS/u);
+ assert.deepEqual(await fs.readFile(scope.raw),rawReceipt);
  const handle=JSON.parse(await fs.readFile(receipt.handleFile,'utf8'));
  const agentId='/root/independent-recovery',child='independent-child',childTurn='same-child-turn',parent='coordinator',parentTurn='same-parent-turn';
  const eventsFile=path.join(evidence,'events.jsonl');
@@ -153,7 +164,6 @@ test('benchmark same verifier recovers required reads without replaying the nati
  m.nativeHandoffAlias=true;
  await fs.writeFile(eventsFile,'');
  stageObservedBind(m,scope,eventsFile,parent,Date.now()+30000,1);
- const env={...process.env,CODEX_HOME:codexHome,TMPDIR:tmpDir};
  const invoke=(args)=>run(process.execPath,args,{cwd:f.root,env});
  const beforeResume=await resume(handle);
  assert.equal(beforeResume.nextAction,'reserve-dispatch');
