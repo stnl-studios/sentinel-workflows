@@ -147,15 +147,28 @@ test('benchmark same verifier recovers required reads without replaying the nati
  const scope=nativeReceiptScope(m,{specPath:f.specPath,current:{exitCode:0,output:pristine}});
  const receipt=beginWithReceipt(scope);
  const handle=JSON.parse(await fs.readFile(receipt.handleFile,'utf8'));
- await fs.writeFile(path.join(f.root,'src/pay.mjs'),`export const pay=()=>${JSON.stringify(shouldFail?'wrong':'paid')};\n`);
- const dispatch=await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'});
  const agentId='/root/independent-recovery',child='independent-child',childTurn='same-child-turn',parent='coordinator',parentTurn='same-parent-turn';
- const bound=await bindNative(handle,agentId);
  const eventsFile=path.join(evidence,'events.jsonl');
  installNativeHandoffAlias(m);
  m.nativeHandoffAlias=true;
  await fs.writeFile(eventsFile,'');
  stageObservedBind(m,scope,eventsFile,parent,Date.now()+30000,1);
+ const env={...process.env,CODEX_HOME:codexHome,TMPDIR:tmpDir};
+ const invoke=(args)=>run(process.execPath,args,{cwd:f.root,env});
+ const beforeResume=await resume(handle);
+ assert.equal(beforeResume.nextAction,'reserve-dispatch');
+ const firstPage=(await invoke(['../native-handoff.mjs','snapshot','artifact','tasks/slice-01.md'])).stdout;
+ const artifactHeader=JSON.parse(firstPage.slice(0,firstPage.indexOf('\n')));
+ const taskBase=path.join(f.specPath,'execution/tasks');
+ assert.equal(artifactHeader.productClaimBase,path.relative(f.root,taskBase).split(path.sep).join('/'));
+ const knownPath='../../../../src/pay.mjs';
+ assert.notEqual(path.resolve(f.specPath,knownPath),path.join(f.root,'src/pay.mjs'));
+ assert.equal(path.resolve(f.root,artifactHeader.productClaimBase,knownPath),path.join(f.root,'src/pay.mjs'));
+ assert.deepEqual(await resume(handle),beforeResume);
+ await fs.writeFile(path.join(f.root,'src/pay.mjs'),`export const pay=()=>${JSON.stringify(shouldFail?'wrong':'paid')};\n`);
+ const dispatch=await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'});
+ const bound=await bindNative(handle,agentId);
+
  const events=[];
  const append=async(method,params,context={})=>{
   const event={payload:{method,params},context};events.push(event);
@@ -172,8 +185,6 @@ test('benchmark same verifier recovers required reads without replaying the nati
  await append('item/completed',{...at,item:{type:'subAgentActivity',id:'child-start',kind:'started',agentPath:agentId,agentThreadId:child}});
  await append('item/completed',{...at,item:{type:'commandExecution',id:'binding',cwd:f.root,status:'completed',exitCode:0,
   command:`node '${scope.runtime}' bind-native --handle '${scope.handleFile}' --agent-id ${agentId}`,aggregatedOutput:JSON.stringify(bound)}});
- const env={...process.env,CODEX_HOME:codexHome,TMPDIR:tmpDir};
- const invoke=(args)=>run(process.execPath,args,{cwd:f.root,env});
  const diagnostic=(...args)=>invoke(['../native-handoff.mjs','observation',...args]);
  const recipe=await invoke([scope.runtime,'verify-native','--origin-file',dispatch.originFile]);
  const measured=JSON.parse(recipe.stdout);

@@ -256,7 +256,7 @@ function renderPage(action,{body,...cursor},extra={}){
  const nextCommand=cursor.next===null?null:commandFor(action)+' '+cursor.next+' '+cursor.sha256;
  return JSON.stringify({...cursor,nextCommand,...extra})+'\n'+body+'\n';
 }
-export function readApprovedSnapshotPage(config,args){
+export async function readApprovedSnapshotPage(config,args){
  const {workspace,scope}=config;
  const directory=path.basename(scope.spec)==='feature_spec.md'?path.dirname(scope.spec):scope.spec;
  const relative=path.relative(workspace,path.join(directory,'execution/approved-preparation.json'));
@@ -269,7 +269,14 @@ export function readApprovedSnapshotPage(config,args){
   if(rows.length!==1||typeof rows[0].utf8!=='string')throw Error('OBSERVED_SNAPSHOT_ARTIFACT_MISSING');
   const bytes=Buffer.from(rows[0].utf8);
   if(rows[0].sha256!=='sha256:'+sha256(bytes))throw Error('OBSERVED_SNAPSHOT_ARTIFACT_HASH');
-  return renderPage('snapshot artifact '+key,pageTextBytes(bytes,...cursor,8192));
+  const installed=path.dirname(scope.runtime);
+  const {resolveCurrentExecutionContext}=await import(pathToFileURL(confined(installed,'execution-workspace.mjs')).href);
+  const {logicalArtifactPath}=await import(pathToFileURL(confined(installed,'execution-current.mjs')).href);
+  const {context}=await resolveCurrentExecutionContext(scope.spec);
+  if(context.productRoot!==workspace||context.logicalExecutionRoot!==path.dirname(path.join(workspace,relative)))
+   throw Error('OBSERVED_SNAPSHOT_PRODUCT_ROOT');
+  const productClaimBase=path.relative(workspace,path.dirname(logicalArtifactPath(context,key))).split(path.sep).join('/');
+  return renderPage('snapshot artifact '+key,pageTextBytes(bytes,...cursor,8192),{productClaimBase});
  }
  const cursor=cursorArgs(args.slice(1));
  const value=approved.normativeProjection;
@@ -367,7 +374,7 @@ export async function runNativeHandoffAlias(workspace,helper,expectedContractHas
   const {file}=JSON.parse(regular(activePath(workspace),{max:65536}));
   if(reads.includes(action)){
    const config=readObservedBindScope(file),args=process.argv.slice(3);
-   process.stdout.write(action==='snapshot'?readApprovedSnapshotPage(config,args):
+   process.stdout.write(action==='snapshot'?await readApprovedSnapshotPage(config,args):
     action==='artifact'?await readCanonicalArtifactPage(config,args):
     action==='observation'?readRecipeObservationPage(config,args):readReservedFilePage(config,action,args));
    return;

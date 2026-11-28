@@ -3,7 +3,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {stagePrompt,nativeCoverageRepairPrompt,planApproverPrompt} from '../workflow.mjs';
+import {stagePrompt,nativeCoverageRepairPrompt,nativeInitialWorkPrompt,planApproverPrompt} from '../workflow.mjs';
 const manifest={workspace:'/isolated/workspace',codexHome:'/isolated/home/.codex',profile:{roles:Object.fromEntries(['execute_check','formal_validate','plan_review'].map(r=>[r,{model:'gpt-test',effort:'high'}]))},runnerContract:{path:'/isolated/source/runner.toml',sha256:'a'.repeat(64)}};
 const authority={specPath:'/isolated/workspace/specs/import'};
 const executionAuthority={...authority,lifecycle:{exitCode:0,output:{lifecycle_status:'ready'}},current:{exitCode:0,output:{state:'ACTIVE',normalHandoff:{operation:'EXECUTE_SLICE',slice:'slice-01'}}}};
@@ -117,6 +117,17 @@ test('delegated readers separate official control paths from workspace paging',(
  assert.match(p,/a partir da raiz do workspace, com caminho relativo \(nunca absoluto\)/);
  assert.match(p,/next=null/);
 });
+test('same working owner uses a literal Node resume and the approved task artifact base',()=>{
+ const operation='EXECUTE_SLICE',scope={operation,workspace:'/bench/work space',spec:'/bench/work space/specs/pay',slice:'slice-01',
+  runtime:'/bench/work space/home/execution-current-operation.mjs',handleFile:'/bench/work space/tmp/native.handle.json'};
+ const owner={phase:'working',nextAction:'reserve-dispatch'};
+ const p=nativeInitialWorkPrompt(scope,owner);
+ assert(p.includes([process.execPath,scope.runtime,'resume','--handle',scope.handleFile].map(x=>"'"+x+"'").join(' ')));
+ for(const text of ['snapshot artifact tasks/slice-01.md','productClaimBase','não use realpath -e','não volte a begin'])
+  assert(p.includes(text),text);
+ assert.equal(nativeInitialWorkPrompt(scope,{phase:'captured',nextAction:'publish'}),'');
+});
+
 test('same-owner Initial recovery distinguishes the captured predecessor from the unpublished check',()=>{
  const scope={operation:'EXECUTE_SLICE'};
  const owner={phase:'captured',nextAction:'reserve-dispatch',testCoverageCorrection:{paths:['test/cli.test.mjs']}};

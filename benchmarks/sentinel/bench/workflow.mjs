@@ -16,10 +16,16 @@ export function nativeBindPrompt({runtime,handleFile,observedFresh=false}){
 
  return '\nSe o controlador admitir spawn-and-bind ou bind-same-agent, copie a chamada literal abaixo. Substitua somente CAMINHO_EXATO_DO_AGENTE pelo caminho real do filho admitido; não redigite nem altere nenhum outro argumento. Se um ENOENT indicar que --handle foi digitado diferente desta chamada, o bind não leu o handle: corrija somente esse argumento com a chamada literal, uma vez e dentro do prazo original, para o MESMO filho. Não repita a reserva, o spawn ou a receita. Handle exato realmente ausente, recusa de autoridade ou erro sem causa comprovada continuam bloqueando.\n'+template+'\n';
 }
+function nativeProductReadGuidance(scope){
+ const slice=scope.slice;
+ if(!/^slice-[0-9]{2,}$/u.test(slice??''))return '';
+ return `\nNa raiz do workspace, leia node ../native-handoff.mjs snapshot artifact tasks/${slice}.md e siga nextCommand até null. Para interpretar um caminho de produto do artefato aprovado, use o productClaimBase do cabeçalho daquela página, relativo à raiz do workspace. O caminho é relativo ao diretório do artefato que o declarou, nunca ao diretório da SPEC ou à raiz por conveniência. Se a primeira resolução falhar por base incorreta, refaça só essa leitura usando a base declarada, não use realpath -e (GNU) no Mac, não adivinhe caminhos, não amplie o escopo nem contorne uma negativa real. Um Expected File novo pode ainda não existir; isso não autoriza outro caminho.\n`;
+}
 export function nativeInitialWorkPrompt(scope,owner){
  // reserve-dispatch is not authority to skip authored Initial work.
  if(scope.operation!=='EXECUTE_SLICE'||owner.phase!=='working'||owner.nextAction!=='reserve-dispatch')return '';
- return '\nRetomada da implementação inicial, ainda sem verificador reservado. No mesmo handle, releia Plan/Tasks aprovados e confira o diff existente. Se falta implementação ou teste exigido, complete somente o trabalho restante dentro das áreas autorizadas e confira o diff antes de reserve-dispatch. Não despache verificador sobre a base intacta e não reaplique mudanças já presentes. Não repita begin.';
+ const literal=scope.runtime&&scope.handleFile?[process.execPath,scope.runtime,'resume','--handle',scope.handleFile].map(v=>"'"+v.replaceAll("'","'\\''")+"'").join(' '):'';
+ return nativeProductReadGuidance(scope)+(literal?'Neste owner ativo, consulte resume com a chamada literal abaixo, não inspect genérico, e não volte a begin. Execute pelo Node, nunca o arquivo .mjs diretamente.\n'+literal+'\n':'')+'\nRetomada da implementação inicial, ainda sem verificador reservado. No mesmo handle, releia Plan/Tasks aprovados e confira o diff existente. Se falta implementação ou teste exigido, complete somente o trabalho restante dentro das áreas autorizadas e confira o diff antes de reserve-dispatch. Não despache verificador sobre a base intacta e não reaplique mudanças já presentes. Não repita begin.';
 }
 export function nativeCoverageRepairPrompt(scope,owner){
  if(scope.operation!=='EXECUTE_SLICE'||owner.nextAction!=='reserve-dispatch'||owner.phase!=='captured'||
@@ -135,6 +141,12 @@ export function stagePrompt({manifest:m,operation,authority,plan,stageInput=null
  const installedRoute=installedRoutes[operation];
  if(installedRoute){const [skill,entry]=installedRoute;guard+=`Distribuição Sentinel já instalada neste isolamento: leia ${m.codexHome}/skills/${skill}/SKILL.md e use o entrypoint oficial absoluto ${m.codexHome}/skills/${skill}/runtime/${entry} para esta etapa, com os argumentos exigidos pela skill. Não procure esse controlador no workspace/tmp do produto nem exija Sentinel ou SDK no package.json do produto: o produto e a distribuição instalada são separados. Não instale dependências para descobrir o controlador. Se esse path oficial estiver realmente ausente ou ilegível, preserve o diagnóstico e pare; não substitua o controlador.\n`;}
  if(nativeScope){
+  if(m.nativeHandoffAlias&&operation==='EXECUTE_SLICE')guard+=nativeProductReadGuidance(nativeScope);
+  if(nativeScope.runtime&&!nativeScope.successor){
+   const prefix=[process.execPath,nativeScope.runtime].map(v=>"'"+v.replaceAll("'","'\\''")+"'").join(' ');
+   guard+='Use sempre este prefixo literal do Node para o controle oficial, seguido dos argumentos documentados, nunca exec direto do .mjs: '+prefix+'\n';
+   guard+='Depois de abrir o owner, a consulta apropriada é resume --handle com o recibo da própria operação, não inspect genérico. Um erro de invocação por tentar executar o .mjs diretamente não prova recusa do controlador. Refaça só a leitura com o prefixo Node; recusa real de autoridade, sandbox ou acesso permanece bloqueante.\n';
+  }
   guard+='Se a captura classificar initial-rejection ou findings-rejection, conclua apenas a publicação/limpeza autorizada do owner atual e encerre o turno quando a autoridade voltar a estar legível. Não invoque normalize, não abra sucessor por conta própria e não consulte origin de operação retirada. A bancada inspeciona a rejeição assentada e, se o controlador admitir, fornece em novo turno o comando autenticado do sucessor. Esta regra não impede a correção testCoverageCorrection no mesmo owner.\n';
   const shellQuote=s=>"'"+String(s).replaceAll("'", "'\\''")+"'";
   const helper=path.join(m.engineRoot??path.dirname(fileURLToPath(import.meta.url)),'native-operation-receipt.mjs');
