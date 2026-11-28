@@ -78,3 +78,12 @@ test('a separately admitted round in the same turn uses its own child and stock 
  const completed=selectObservedCompletion(config,[...next,stock2,final,late,activity2('completed')],helper,file);
  assert.equal(completed.completion.text,final.payload.params.item.text);
 });
+
+test('same stock reservation output cannot authenticate a copied handle path',()=>{
+ const exact=command('reserve',`node ${runtime} reserve-dispatch --handle ${handleFile} --response-variant stnl-current-native-judgment-v1`,reserveValue);
+ const copy=structuredClone(exact);
+ copy.payload.params.item.command=copy.payload.params.item.command.replace(handleFile,path.join(root,'copied-handle.json'));
+ assert.equal(observeBinding(config,[dispatch,exact,activity()],identity).status,'observed');
+ assert.deepEqual(observeBinding(config,[dispatch,copy,activity()],identity),{status:'pending'});
+ assert.equal(replayObservedBinding(config,[dispatch,copy,activity()],proof),null);
+});

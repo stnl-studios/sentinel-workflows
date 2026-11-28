@@ -216,3 +216,21 @@ test('review-blocked preparation archives exact capture and approval, never reus
  assert.equal(fs.existsSync(f.paths.approval),false);
  assert.equal(fs.existsSync(f.paths.capture),false);
 });
+
+test('scoped native handoff has one receipt source and never directs the coordinator to copy its handle',async t=>{
+ const {m,spec}=await mock(t),slice='slice-01',activationId='selected-activation',deliveryId='selected-delivery';
+ for(const [operation,state] of [['EXECUTE_SLICE','MATERIALIZED_PRISTINE'],['APPLY_FINDINGS','VALIDATION_NEEDS_FIX'],['VALIDATE_SLICE','IMPLEMENTED_AWAITING_VALIDATION']]){
+  const authority={...ready({state,activationId,normalHandoff:{operation,slice,deliveryId}}),specPath:spec};
+  const args={manifest:{...manifest,...m,deadline:Date.now()+30000},operation,authority};
+  const scope={spec,operation,slice,activationId,deliveryId,runtime:path.join(m.codexHome,'native.mjs'),handleFile:path.join(m.tmpDir,'exact-handle.json')};
+  for(const variant of [{...scope,raw:path.join(m.tmpDir,'fresh.raw.json')},{...scope,successor:true}]){
+   const prompt=stagePrompt({...args,nativeScope:variant});
+   assert.doesNotMatch(prompt,/Para begin, planeje antes da chamada um arquivo privado novo/);
+   assert.doesNotMatch(prompt,/grave também exatamente o campo handle extraído por parse/);
+   assert.match(prompt,/Não copie, não serialize novamente e não salve uma segunda via/u);
+   assert.match(prompt,/Use exatamente este arquivo em todo controle com --handle/u);
+   assert.ok(prompt.includes(scope.handleFile));
+  }
+  assert.match(stagePrompt(args),/Para begin, planeje antes da chamada um arquivo privado novo/);
+ }
+});
