@@ -139,5 +139,15 @@ test('case-bound read-only mirror removes source path transcription from the lit
  const prompt=stagePrompt({manifest:m,operation:'VALIDATE_SLICE',authority:a});
  assert.match(prompt,/cat '\.\.\/runner-contract\.toml'/);
  assert.match(prompt,/'\.\.\/runner-contract\.toml' \| shasum -a 256 -c/);
+ const withAlias=stagePrompt({manifest:{...m,nativeHandoffAlias:true},operation:'VALIDATE_SLICE',authority:a});
+ assert.match(withAlias,/cat '\.\.\/runner-contract\.toml'\nnode \.\.\/native-handoff\.mjs contract-check\n/);
+ assert.doesNotMatch(withAlias,/shasum -a 256 -c/);
+ for(const specPath of ['/isolated/work/specs/example','/isolated/work/specs/example/feature_spec.md']){
+  const p=stagePrompt({manifest:{...m,nativeHandoffAlias:true},operation:'VALIDATE_SLICE',authority:{...a,specPath}});
+  assert.match(p,/diretório canônico desta SPEC é "\/isolated\/work\/specs\/example"/);
+  assert.match(p,/Canonica[l] Artifact Index são relativos a esse diretório, nunca à raiz/);
+  assert.match(p,/repita só a leitura com a base correta/);
+ }
+
  assert.ok(prompt.includes(manifest.runnerContract.path));
 });

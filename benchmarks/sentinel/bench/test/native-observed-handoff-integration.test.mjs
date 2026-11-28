@@ -18,7 +18,9 @@ test('isolated helper calls only the official controller with observed child and
  for(const p of [workspace,tmpDir,evidence,codexHome])fs.mkdirSync(p,{recursive:true});
  const engineRoot=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
  const helper=path.join(engineRoot,'native-observed-bind.mjs');
- const m={workspace,tmpDir,evidence,codexHome,engineRoot};
+ const contract=path.join(dir,'runner-contract.toml'),contractText='pinned runner instructions\n';
+ fs.writeFileSync(contract,contractText,{mode:0o444});
+ const m={workspace,tmpDir,evidence,codexHome,engineRoot,runnerContract:{sha256:sha256(contractText)}};
  m.nativeHandoffAlias=installNativeHandoffAlias(m);
  const operation='EXECUTE_SLICE',slice='slice-02',activationId=u('a'),deliveryId=u('b'),operationId=u('c');
  const specPath=path.join(workspace,'specs/sample');
@@ -34,6 +36,14 @@ test('isolated helper calls only the official controller with observed child and
  const file=path.join(evidence,'turn-2-native-bind-scope.json'),eventsFile=path.join(evidence,'events.jsonl');
  const before={cwd:process.cwd(),tmp:process.env.TMPDIR,home:process.env.CODEX_HOME};
  process.chdir(workspace);process.env.TMPDIR=tmpDir;process.env.CODEX_HOME=codexHome;
+ const contractCheck=(...args)=>execFileSync(process.execPath,['../native-handoff.mjs','contract-check',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+ assert.equal(contractCheck(),'runner-contract.toml: OK\n');
+ assert.throws(()=>contractCheck('.'),/OBSERVED_HANDOFF_ALIAS_ARGS/);
+ fs.chmodSync(contract,0o644);
+ assert.throws(()=>contractCheck(),/OBSERVED_CONTRACT_CHECK_FAILED/);
+ fs.writeFileSync(contract,contractText+'wrong');fs.chmodSync(contract,0o444);
+ assert.throws(()=>contractCheck(),/OBSERVED_CONTRACT_CHECK_FAILED/);
+ fs.chmodSync(contract,0o644);fs.writeFileSync(contract,contractText);fs.chmodSync(contract,0o444);
  t.after(()=>{process.chdir(before.cwd);if(before.tmp===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=before.tmp;if(before.home===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=before.home;});
  // A prior handoff on the same long-lived parent must not contaminate communication proof.
  const previous={payload:{method:'benchmark/dispatch',params:{threadId:'parent',turnId:'past'}},context:{stage:operation}};
@@ -101,6 +111,9 @@ test('isolated helper calls only the official controller with observed child and
   let readArgs=[],current=0;
   do {
    const [page,body]=parsePage(readAlias(action,...readArgs));
+   if(action==='request'&&current===0)
+    assert.equal(page.inspectEvidenceCommand,[process.execPath,scope.runtime,'inspect-evidence','--origin-file',originFile,'--delivery-id',deliveryId].map(x=>"'"+x+"'").join(' '));
+   else assert.equal(page.inspectEvidenceCommand,undefined);
    assert.equal(page.offset,current);
    assert.equal(page.end-page.offset,Buffer.byteLength(body));
    assert.equal(page.sha256,sha256(text));

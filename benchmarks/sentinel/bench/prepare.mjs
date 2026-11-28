@@ -41,8 +41,8 @@ export async function prepareCase({base,campaignId,caseId,repetition,profile,req
  const runnerContractPath=confined(source,'agents/codex/.codex/agents/stnl_validation_runner.toml');const runnerBytes=fs.readFileSync(runnerContractPath);
  // Short, read-only mirror next to the case workspace, never inside product scope.
  const readAlias=path.join(run,'runner-contract.toml');fs.writeFileSync(readAlias,runnerBytes,{flag:'wx',mode:0o444});
- const nativeHandoffAlias=installNativeHandoffAlias({workspace,engineRoot});
  const runnerContract={path:runnerContractPath,sha256:sha256(runnerBytes),readAlias,sourceRevision:profile.sentinelRevision,selection:'immutable-candidate-distribution-not-personal-installation'};writeOnce(path.join(evidence,'runner-contract-source.json'),runnerContract);
+ const nativeHandoffAlias=installNativeHandoffAlias({workspace,engineRoot,runnerContract});
  const codexHome=path.join(home,'.codex');fs.writeFileSync(path.join(codexHome,'config.toml'),`cli_auth_credentials_store = "file"\n[features]\nmulti_agent = true\n[projects.${JSON.stringify(workspace)}]\ntrust_level = "trusted"\n`);
  // Same authenticated account, no credential bytes copied into artifacts or logs.
  checkDeadline();stage='authentication-link';if(!fs.existsSync(authFile))throw Error('existing Codex authentication unavailable');fs.symlinkSync(authFile,path.join(codexHome,'auth.json'));

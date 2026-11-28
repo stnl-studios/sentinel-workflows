@@ -35,7 +35,9 @@ const commandFor=action=>`node ${ALIAS} ${action}`;
 export function installNativeHandoffAlias(m){
  const helper=confined(m.engineRoot,'native-observed-bind.mjs');
  const expectedCwd=JSON.stringify(m.workspace);
- const source=`import {runNativeHandoffAlias} from ${JSON.stringify(pathToFileURL(helper).href)};\nrunNativeHandoffAlias(${expectedCwd},${JSON.stringify(helper)});\n`;
+ const expectedHash=m.runnerContract?.sha256??null;
+ if(expectedHash!==null&&!/^[a-f0-9]{64}$/u.test(expectedHash))throw Error('OBSERVED_CONTRACT_HASH_INVALID');
+ const source=`import {runNativeHandoffAlias} from ${JSON.stringify(pathToFileURL(helper).href)};\nrunNativeHandoffAlias(${expectedCwd},${JSON.stringify(helper)},${JSON.stringify(expectedHash)});\n`;
  fs.writeFileSync(aliasPath(m.workspace),source,{flag:'wx',mode:0o444});
  return true;
 }
@@ -248,9 +250,9 @@ function cursorArgs([offset,hash,...extra]){
     (offset===undefined)!==(hash===undefined))throw Error('OBSERVED_READ_CURSOR');
  return [offset===undefined?0:Number(offset),hash??null];
 }
-function renderPage(action,{body,...cursor}){
+function renderPage(action,{body,...cursor},extra={}){
  const nextCommand=cursor.next===null?null:commandFor(action)+' '+cursor.next+' '+cursor.sha256;
- return JSON.stringify({...cursor,nextCommand})+'\n'+body+'\n';
+ return JSON.stringify({...cursor,nextCommand,...extra})+'\n'+body+'\n';
 }
 export function readApprovedSnapshotPage(config,args){
  const {workspace,scope}=config;
@@ -286,15 +288,26 @@ function readReservedFilePage(config,action,args){
  if(Date.now()>=config.deadline||readNativeReceiptBinding(config.scope).rawSha256!==identity.rawSha256)
   throw Error('OBSERVED_READ_RECEIPT_CHANGED');
  // Same bounded page size already used for authenticated snapshot views.
- return renderPage(action,pageTextBytes(bytes,...cursor,8192));
+ const page=pageTextBytes(bytes,...cursor,8192);
+ // This is a copyable command, not a read or authorization to invoke it.
+ const extra=action==='request'&&cursor[0]===0?{inspectEvidenceCommand:
+  [process.execPath,config.scope.runtime,'inspect-evidence','--origin-file',observed.reservation.originFile,'--delivery-id',config.scope.deliveryId].map(quote).join(' ')}:{};
+ return renderPage(action,page,extra);
 }
-export function runNativeHandoffAlias(workspace,helper){
+export function runNativeHandoffAlias(workspace,helper,expectedContractHash=null){
  try{
   const action=process.argv[2];
   const reads=['snapshot','request','origin'];
-  if(!['bind','capture',...reads].includes(action)||(!reads.includes(action)&&process.argv.length!==3)||
+  if(!['bind','capture','contract-check',...reads].includes(action)||(!reads.includes(action)&&process.argv.length!==3)||
      fs.realpathSync(process.cwd())!==workspace||path.resolve(process.argv[1])!==aliasPath(workspace))
    throw Error('OBSERVED_HANDOFF_ALIAS_ARGS');
+  if(action==='contract-check'){
+   const mirror=path.resolve(workspace,'../runner-contract.toml');
+   if(!/^[a-f0-9]{64}$/u.test(expectedContractHash??'')||fs.realpathSync(mirror)!==mirror||
+      (fs.lstatSync(mirror).mode&0o222)!==0||sha256(regular(mirror))!==expectedContractHash)
+    throw Error('OBSERVED_CONTRACT_CHECK_FAILED');
+   process.stdout.write('runner-contract.toml: OK\n');return;
+  }
   const {file}=JSON.parse(regular(activePath(workspace),{max:65536}));
   if(reads.includes(action)){
    const config=readObservedBindScope(file),args=process.argv.slice(3);
