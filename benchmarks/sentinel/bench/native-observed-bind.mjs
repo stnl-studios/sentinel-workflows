@@ -8,6 +8,7 @@ import {nativeReceiptScope,readNativeReceiptBinding} from './native-operation-re
 import {observedFreshReservations,selectFreshNativeBind} from './native-bind-observation.mjs';
 import {literalTokens} from './native-command-frame.mjs';
 import {observeNativeConclusion,stageNativeCompletion} from './native-completion.mjs';
+import {reviewPage} from './review-page.mjs';
 
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
 const sleep=new Int32Array(new SharedArrayBuffer(4));
@@ -78,7 +79,7 @@ export function readObservedBindScope(file,expected=null){
  if(!exact||!isDeepStrictEqual(scope,exact))throw Error('OBSERVED_BIND_SCOPE_MISMATCH');
  return s;
 }
-function observe(config,rows,identity){
+function currentReservation(config,rows,identity){
  const {scope,parentThreadId}=config;
  const turns=rows.filter(r=>r.payload?.method==='benchmark/dispatch'&&r.payload.params?.threadId===parentThreadId&&
    (r.payload.params.context??r.context)?.stage===scope.operation);
@@ -87,9 +88,27 @@ function observe(config,rows,identity){
  const parentTurnId=turns[0].payload.params.turnId;
  if(typeof parentTurnId!=='string'||!parentTurnId)return {status:'uncertain'};
  const matches=observedFreshReservations(rows,{scope,owner:identity?.owner,operationId:identity?.handle.operationId,parentThreadId,parentTurnId});
- if(matches.length>1)return {status:'uncertain'};
- if(matches.length!==1)return {status:'pending'};
- const reservation=matches[0];
+ if(!matches.length)return {status:'pending'};
+ const indexFor=reservation=>rows.findIndex(row=>row.payload?.method==='item/completed'&&row.payload.params?.threadId===parentThreadId&&
+  row.payload.params.turnId===parentTurnId&&row.payload.params.item?.type==='commandExecution'&&row.payload.params.item.id===reservation.itemId);
+ const positions=matches.map(indexFor);
+ const round=r=>Number(/round-(\d+)\.origin\.json$/u.exec(r.originFile)?.[1]);
+ for(let n=1;n<matches.length;n++){
+  const prev=matches[n-1],next=matches[n],start=positions[n-1],end=positions[n];
+  if(start<0||end<=start||path.dirname(prev.originFile)!==path.dirname(next.originFile)||round(prev)+1!==round(next)||
+     matches.slice(0,n).some(r=>r.requestSha256===next.requestSha256))
+   return {status:'uncertain'};
+  // Official admission of the following round proves prior capture was
+  // accepted; the transport must separately show the prior child ended.
+  const prior=selectFreshNativeBind(rows.slice(0,end),{parentThreadId,parentTurnId,operation:scope.operation,reservation:prev});
+  if(prior.status!=='ended')return {status:'uncertain'};
+ }
+ return {status:'current',parentTurnId,reservation:matches.at(-1),after:positions.at(-1)};
+}
+function observe(config,rows,identity){
+ const current=currentReservation(config,rows,identity);
+ if(current.status!=='current')return current;
+ const {parentTurnId,reservation}=current,{scope,parentThreadId}=config;
  const found=selectFreshNativeBind(rows,{parentThreadId,parentTurnId,operation:scope.operation,reservation});
  return found.status==='observed'?{...found,parentTurnId,reservation}:found;
 }
@@ -166,8 +185,11 @@ function stockBindInvocation(tokens,scope){
  return args.get('--handle')===scope.handleFile?args.get('--agent-id')??null:null;
 }
 export function selectObservedCompletion(config,rows,helper,file){
+ const reserved=currentReservation(config,rows,null);
+ if(reserved.status!=='current')return {status:reserved.status};
  let ambiguous=false;
  const accepted=rows.flatMap((r,index)=>{
+  if(index<=reserved.after)return [];
   const p=r.payload?.params,i=p?.item,t=literalTokens(i?.command);
   if(r.payload?.method!=='item/completed'||p.threadId!==config.parentThreadId||i?.type!=='commandExecution'||
     i.exitCode!==0||i.cwd!==config.workspace)return [];
@@ -219,13 +241,27 @@ export function captureObservedScope(file,helper,spawn=spawnSync){
  // Keep the independent final literal, including any malformed JSON.
  return {...run('capture-native',['--tool-result-file',envelope.file]),toolResultFile:envelope.file};
 }
+export function readApprovedSnapshotPage(config,args){
+ const {workspace,scope}=config,[offset,hash,...extra]=args;
+ if(extra.length||offset!==undefined&&!/^(?:0|[1-9][0-9]*)$/u.test(offset)||
+    (offset===undefined)!==(hash===undefined))throw Error('OBSERVED_SNAPSHOT_CURSOR');
+ const directory=path.basename(scope.spec)==='feature_spec.md'?path.dirname(scope.spec):scope.spec;
+ const relative=path.relative(workspace,path.join(directory,'execution/approved-preparation.json'));
+ const {body,...cursor}=reviewPage(workspace,relative,offset===undefined?0:Number(offset),hash??null);
+ const nextCommand=cursor.next===null?null:commandFor('snapshot')+' '+cursor.next+' '+cursor.sha256;
+ return JSON.stringify({...cursor,nextCommand})+'\n'+body+'\n';
+}
 export function runNativeHandoffAlias(workspace,helper){
  try{
   const action=process.argv[2];
-  if(process.argv.length!==3||!['bind','capture'].includes(action)||
+  if(!['bind','capture','snapshot'].includes(action)||(action!=='snapshot'&&process.argv.length!==3)||
      fs.realpathSync(process.cwd())!==workspace||path.resolve(process.argv[1])!==aliasPath(workspace))
    throw Error('OBSERVED_HANDOFF_ALIAS_ARGS');
   const {file}=JSON.parse(regular(activePath(workspace),{max:65536}));
+  if(action==='snapshot'){
+   process.stdout.write(readApprovedSnapshotPage(readObservedBindScope(file),process.argv.slice(3)));
+   return;
+  }
   const result=action==='capture'?captureObservedScope(file,helper):bindFromObservedScope(file);
   process.stdout.write(JSON.stringify({...result,benchmarkScopeFile:file})+'\n');
  }catch(error){process.stderr.write(error.message+'\n');process.exitCode=1;}

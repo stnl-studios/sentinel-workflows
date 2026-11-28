@@ -60,3 +60,21 @@ test('an observed stock bind can be followed by alias capture, but a copied or a
  const foreign=structuredClone(stock('/root/actual'));foreign.payload.params.item.command+=' && echo fake';
  assert.equal(select([...initial,foreign,...end]).status,'pending');
 });
+
+test('a separately admitted round in the same turn uses its own child and stock result',()=>{
+ const secondRequest='sha256:'+'b'.repeat(64);
+ const secondOrigin=originFile.replace('round-1.','round-2.');
+ const reserve2=command('reserve-2',`node ${runtime} reserve-dispatch --handle ${handleFile}`,{
+  ...reserveValue,originFile:secondOrigin,requestFile:secondOrigin.replace('.origin.','.request.'),requestSha256:secondRequest});
+ const activity2=kind=>row('item/completed',{item:{id:'second-'+kind,type:'subAgentActivity',kind,agentPath:'/root/second',agentThreadId:'child-2'}});
+ const stock2=command('bind-2',`node ${runtime} bind-native --handle ${handleFile} --agent-id /root/second`,{
+  phase:'running',nextAction:'await-same-agent',agentId:'/root/second',originFile:secondOrigin});
+ const past=[...initial,bind,term,activity('completed')],next=[...past,reserve2,activity2('started')];
+ assert.equal(observeBinding(config,next,identity).agentId,'/root/second');
+ assert.equal(observeBinding(config,[...initial,bind,reserve2,activity2('started')],identity).status,'uncertain');
+ assert.equal(observeBinding(config,[...past,{...reserve2,payload:{...reserve2.payload,params:{...reserve2.payload.params,item:{...reserve2.payload.params.item,aggregatedOutput:JSON.stringify({...reserveValue,originFile:secondOrigin,requestFile:secondOrigin.replace('.origin.','.request.')})}}}},activity2('started')],identity).status,'uncertain');
+ const final=row('item/completed',{threadId:'child-2',turnId:'child-2-turn',item:{id:'final-2',type:'agentMessage',phase:'final_answer',text:'{"status":"new"}'}});
+ const late=row('turn/completed',{threadId:'child-2',turn:{id:'child-2-turn',status:'completed'}});
+ const completed=selectObservedCompletion(config,[...next,stock2,final,late,activity2('completed')],helper,file);
+ assert.equal(completed.completion.text,final.payload.params.item.text);
+});

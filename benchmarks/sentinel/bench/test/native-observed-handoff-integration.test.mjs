@@ -40,6 +40,20 @@ test('isolated helper calls only the official controller with observed child and
  fs.writeFileSync(eventsFile,JSON.stringify(previous)+'\n');
  const cmds=stageObservedBind(m,scope,eventsFile,'parent',Date.now()+12000,2);
  assert.deepEqual(cmds,{bind:'node ../native-handoff.mjs bind',capture:'node ../native-handoff.mjs capture'});
+ const approved=path.join(specPath,'execution/approved-preparation.json');
+ fs.mkdirSync(path.dirname(approved),{recursive:true});
+ const rawApproved=JSON.stringify({normativeProjection:{terms:'ação'.repeat(1200)},reviewedArtifacts:[{path:'tasks.md',utf8:'provas'.repeat(1300)}]})+'\n';
+ fs.writeFileSync(approved,rawApproved);
+ let args=[],joined='';
+ do {
+  const out=execFileSync(process.execPath,['../native-handoff.mjs','snapshot',...args],{encoding:'utf8'});
+  const sep=out.indexOf('\n'),page=JSON.parse(out.slice(0,sep));
+  const body=out.slice(sep+1,-1);assert.ok(Buffer.byteLength(body)<=4096);
+  joined+=body;
+  args=page.nextCommand===null?null:page.nextCommand.split(' ').slice(-2);
+ }while(args);
+ assert.equal(joined,rawApproved);
+
  const row=(method,params,context)=>({payload:{method,params:{threadId:'parent',turnId:'turn',...params}},context});
  const command=(id,command,output)=>row('item/completed',{item:{id,type:'commandExecution',command,exitCode:0,cwd:workspace,aggregatedOutput:JSON.stringify(output)}});
  const agentId='/root/actual';
