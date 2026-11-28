@@ -2,6 +2,8 @@ import fsSync from'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {literalTokens,nativeInvocation,allowedHandle,reservationOutput} from './native-command-frame.mjs';
+import {replayObservedBinding,readObservedBindScope} from './native-observed-bind.mjs';
 export const USAGE_FIELDS=['inputTokens','cachedInputTokens','cacheWriteInputTokens','outputTokens','reasoningOutputTokens','totalTokens'];
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const normalize=u=>Object.fromEntries(USAGE_FIELDS.map(k=>{const v=u?.[k]??u?.[k.replace(/[A-Z]/g,c=>'_'+c.toLowerCase())];return[k,Number.isSafeInteger(v)&&v>=0?v:null]}));
@@ -24,53 +26,35 @@ function resolveRole(agentPath,rules){
  ranked.sort((a,b)=>b.rank-a.rank||b.length-a.length);const best=ranked.filter(r=>r.rank===ranked[0]?.rank&&r.length===ranked[0]?.length);
  return new Set(best.map(r=>r.role)).size===1?best[0].role:null;
 }
-// Deliberately narrower than shell grammar. No evaluation, escapes, expansion or operators.
-function literalTokens(command){
- if(typeof command!=='string'||/[\r\n;$|&<>`\\*?\[\]{}~]/.test(command))return null;
- const shell=/^\/bin\/(?:zsh|bash|sh) -lc (["'])(.*)\1$/.exec(command);if(shell)command=shell[2];
- const tokens=[];let token='',quote=null,started=false;
- for(const c of command){if(quote){if(c===quote)quote=null;else token+=c;started=true;}else if(c==='"'||c==="'"){quote=c;started=true;}else if(/\s/.test(c)){if(started){tokens.push(token);token='';started=false;}}else{token+=c;started=true;}}
- if(quote)return null;if(started)tokens.push(token);return tokens;
-}
-function allowedHandle(handle,cwd,authorizedTempRoots=[]){
- if(typeof handle!=='string'||handle.split('/').includes('..'))return false;
- const target=path.resolve(cwd,handle),roots=[cwd,...authorizedTempRoots];
- if(!roots.some(root=>path.isAbsolute(root)&&target.startsWith(path.resolve(root)+path.sep)))return false;
- let at=path.parse(target).root;for(const part of target.slice(at.length).split(path.sep)){at=path.join(at,part);try{if(fsSync.lstatSync(at).isSymbolicLink())return false;}catch(e){if(e.code!=='ENOENT')return false;break;}}
- return true;
-}
-
-// The native command still has to be the final literal command. Recognize only
-// the fixed read-only diff prefix seen in transport, not general shell syntax.
-function nativeInvocation(command){
- const direct=literalTokens(command);
- if(direct)return {tokens:direct,diffPath:null};
- if(typeof command!=='string')return null;
- const wrapped=/^\/bin\/(?:zsh|bash|sh) -lc (["'])([^\r\n]+)\1$/.exec(command);
- const body=wrapped?.[2]??command;
- const m=/^git diff -- ([A-Za-z0-9_.][A-Za-z0-9_./-]*) && (.+)$/.exec(body);
- if(!m||m[1].split('/').some(p=>!p||p==='.'||p==='..'))return null;
- const tokens=literalTokens(m[2]);
- return tokens?.[2]==='reserve-dispatch'?{tokens,diffPath:m[1]}:null;
-}
-function reservationOutput(output,diffPath){
- if(!diffPath)return JSON.parse(output);
- if(typeof output!=='string'||output.includes('\r'))return null;
- const lines=output.trimEnd().split('\n'),last=lines.pop();
- if(lines.length&&(lines[0]!==`diff --git a/${diffPath} b/${diffPath}`||
-  lines.slice(1).some(line=>!line.startsWith(' ')&&!/^[-+@]/.test(line)&&
-   !/^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?$/.test(line)&&line!=='\\ No newline at end of file')))return null;
- if(!last?.startsWith('{')||!last.endsWith('}'))return null;
- return JSON.parse(last);
-}
-
-function nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots){
+function nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots,observedBindHelper){
  if(typeof sessionRoot!=='string'||!sessionRoot)return [];
  const home=path.dirname(path.resolve(sessionRoot)),runtimes=new Set(['stnl-slice-executor','stnl-slice-quality-manager'].map(skill=>path.join(home,'skills',skill,'runtime/execution-current-operation.mjs')));
  const out=[];
  for(const {row,source} of publicRows){
   const p=row.payload?.params,i=p?.item;
   if(row.payload?.method!=='item/completed'||i?.type!=='commandExecution'||i.exitCode!==0||!p.threadId||!p.turnId||typeof i.command!=='string')continue;
+  if(observedBindHelper){
+   const t=literalTokens(i.command),scopeFile=t?.[3];
+   if(t?.length===4&&t[0]===process.execPath&&t[1]===observedBindHelper&&t[2]==='--scope'&&
+      path.dirname(scopeFile)===path.dirname(source.file)&&/^turn-[1-9][0-9]*-native-bind-scope\.json$/u.test(path.basename(scopeFile))){
+    try{
+     const cwds=[...new Set(metadata.filter(m=>m.threadId===p.threadId&&typeof m.cwd==='string').map(m=>m.cwd))];
+     if(cwds.length!==1||i.cwd!==cwds[0])continue;
+     const config=readObservedBindScope(scopeFile,{workspace:i.cwd,codexHome:home,authorizedTempRoots,eventsFile:source.file,parentThreadId:p.threadId});
+     const prefix=publicRows.filter(({row,source:ref})=>{
+      const q=row.payload?.params;
+      return ref.file===source.file&&ref.line<source.line&&q?.threadId===p.threadId&&
+       (q.turnId??q.turn?.id)===p.turnId;
+     }).map(x=>x.row);
+     const data=JSON.parse(i.aggregatedOutput),proof=replayObservedBinding(config,prefix,data);
+     if(!proof||proof.parentTurnId!==p.turnId)continue;
+     out.push({kind:'bind',parentThreadId:p.threadId,parentTurnId:p.turnId,originFile:data.originFile,
+       handle:config.scope.handleFile,source,itemId:i.id,agentPath:proof.agentId,childThreadId:proof.childThreadId,
+       framing:'observed-fresh-native-bind'});
+    }catch{ /* No proof means no role attribution; not inferred from agent names. */ }
+    continue;
+   }
+  }
   const invocation=nativeInvocation(i.command),tokens=invocation?.tokens;if(!tokens||!['node',process.execPath].includes(tokens[0])||!runtimes.has(tokens[1])||!['reserve-dispatch','bind-native'].includes(tokens[2]))continue;
   const allowed=tokens[2]==='reserve-dispatch'?new Set(['--handle','--response-variant','--terminal']):new Set(['--handle','--agent-id']);
   const args={};let valid=true;for(let n=3;n<tokens.length;){const flag=tokens[n++];if(!allowed.has(flag)||args[flag]!==undefined){valid=false;break;}if(flag==='--terminal'){args[flag]=true;continue;}const value=tokens[n++];if(!value||value.startsWith('--')){valid=false;break;}args[flag]=value;}
@@ -97,7 +81,7 @@ function nativeRoleFor({parents,paths,metadata,records,roots}){
  for(const bind of binds){
   const reservations=records.filter(r=>r.kind==='reserve'&&r.parentThreadId===bind.parentThreadId&&r.parentTurnId===bind.parentTurnId&&r.originFile===bind.originFile&&r.handle===bind.handle);
   const keys=new Set(reservations.map(r=>JSON.stringify([r.operation,r.slice,r.operationAttemptId,r.dispatchId,r.requestSha256])));
-  if(keys.size!==1){incomplete=true;continue;}
+  if(keys.size!==1||bind.childThreadId&&!aliases.has(bind.childThreadId)){incomplete=true;continue;}
   const r=reservations[0],role={EXECUTE_SLICE:'execute_check',APPLY_FINDINGS:'execute_check',VALIDATE_SLICE:'formal_validate'}[r.operation];
   if(!role){incomplete=true;continue;}
   evidence.push({role,operation:r.operation,slice:r.slice,operationAttemptId:r.operationAttemptId,dispatchId:r.dispatchId,requestSha256:r.requestSha256,originFile:r.originFile,reservation:r.source,...(r.framing?{reservationFraming:r.framing}:{}),binding:bind.source,agentPath:bind.agentPath,parentThreadId:bind.parentThreadId,parentTurnId:bind.parentTurnId});
@@ -127,14 +111,14 @@ function reviewRoleFor({threadId,parents,paths,metadata,rootThreads,eventScopes,
  return {role:conflict?null:'plan_review',conflict,evidence:[{kind:'observed-parent-stage-and-unique-child',parentThreadId:parent,stage:'REVIEW_PLAN',childThreadId:threadId,rootDeclaration:declared,relationSources:metadata.filter(m=>m.threadId===threadId&&m.parentThreadId===parent).map(m=>m.source),dispatchSources:dispatches.map(e=>e.source),limitation:'Role attribution only; official plan approval and byte binding require a separate gate.'}]};
 }
 /** Read-only telemetry. Local CLI records are version-specific observations, not billing truth. */
-export async function collectUsage({sessionRoot,eventFiles=[],rootThreads=[],roleRules=[],expectedProfile={},threadConfigurations=[],roleAuthority='name-fallback',authorizedTempRoots=[]}={}){
+export async function collectUsage({sessionRoot,eventFiles=[],rootThreads=[],roleRules=[],expectedProfile={},threadConfigurations=[],roleAuthority='name-fallback',authorizedTempRoots=[],observedBindHelper=null}={}){
  if(!['native','name-fallback'].includes(roleAuthority))throw Error('INVALID_ROLE_AUTHORITY');
  const gaps=[],observations=[],metadata=[],contexts=[],snapshots=[],eventScopes=[],publicRows=[];const roots=new Map(rootThreads.map(r=>[r.threadId,r]));
  for(const file of await filesUnder(sessionRoot))for(const {row:r,source} of await lines(file,gaps,l=>/"type"\s*:\s*"(?:session_meta|token_usage_record|turn_context)"/.test(l))){const p=r.payload??{};source.ordinal=r.ordinal??null;if(r.type==='session_meta')metadata.push({threadId:p.id,parentThreadId:p.parent_thread_id??p.source?.subagent?.thread_spawn?.parent_thread_id??null,agentPath:p.agent_path??p.source?.subagent?.thread_spawn?.agent_path??null,cwd:p.cwd??null,cliVersion:p.cli_version??null,source});else if(r.type==='turn_context')contexts.push({turnId:p.turn_id,rootTurnId:p.root_turn_id??null,actual:selectedConfig(p),cwd:p.cwd??null,source});else if(r.type==='token_usage_record')observations.push({sourceKind:'local-rollout',threadId:p.thread_id,turnId:p.turn_id,rootTurnId:p.root_turn_id??null,responseId:p.response_id,at:r.timestamp??null,usage:normalize(p.usage),turnCumulative:normalize(p.turn_token_usage),threadCumulative:normalize(p.thread_token_usage),source});}
  for(const file of eventFiles){let threadId=null,turnId=null;for(const {row:r,source} of await lines(file,gaps,()=>true)){publicRows.push({row:r,source});const p=r.payload??{},q=p.params??{},ctx=p.method==='benchmark/dispatch'?(q.context??r.context??{}):(r.context??{});if(r.kind==='dispatch.intent')threadId=p.resumeThread??threadId;if(p.type==='thread.started')threadId=p.thread_id;if(r.kind==='thread.effective')threadId=p.threadId;if(r.kind==='dispatch.accepted')turnId=p.turnId;if(p.method==='benchmark/dispatch'){threadId=q.threadId??threadId;turnId=q.turnId??turnId;if(!q.threadId||!q.turnId)gaps.push({code:'DISPATCH_CONTEXT_IDENTITY_MISSING',source})}if(p.method==='turn/started'){threadId=q.threadId??threadId;turnId=q.turn?.id??turnId}if(Object.keys(ctx).length&&(q.threadId??threadId))eventScopes.push({threadId:q.threadId??threadId,turnId:q.turnId??q.turn?.id??turnId,context:ctx,explicit:p.method==='benchmark/dispatch',at:r.at??null,source});if(p.method==='rawResponse/completed')observations.push({sourceKind:'public-raw',threadId:q.threadId,turnId:q.turnId,rootTurnId:null,responseId:q.responseId,at:r.at??null,context:ctx,usage:normalize(q.usage),source});if(p.method==='thread/tokenUsage/updated')snapshots.push({kind:'thread-cumulative',threadId:q.threadId,turnId:q.turnId,at:r.at??null,usage:normalize(q.tokenUsage?.total),context:ctx,source});if(p.type==='turn.completed')snapshots.push({kind:'sdk-terminal-cumulative',threadId,turnId,at:r.at??null,usage:normalize(p.usage),context:ctx,source});}}
  const groups=new Map();for(const o of observations){if(!o.threadId||!o.responseId){gaps.push({code:'RESPONSE_IDENTITY_MISSING',source:o.source});continue}const key=o.threadId+'/'+o.responseId;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(o)}
  const responses=[],sourceComparisons=[];for(const list of groups.values()){list.sort((a,b)=>Number(b.sourceKind==='local-rollout')-Number(a.sourceKind==='local-rollout'));const first=list[0],usage={...first.usage},conflicts=[];for(const k of USAGE_FIELDS){const vals=new Set(list.map(x=>x.usage[k]).filter(x=>x!==null));if(vals.size>1){usage[k]=null;conflicts.push(k)}else if(vals.size===1)usage[k]=[...vals][0]}if(conflicts.length)gaps.push({code:'CONFLICTING_USAGE',threadId:first.threadId,responseId:first.responseId,fields:conflicts});responses.push({...first,usage,sources:list.map(x=>({kind:x.sourceKind,...x.source})),context:list.find(x=>x.context&&Object.keys(x.context).length)?.context??null,conflicts});if(list.length>1)sourceComparisons.push({threadId:first.threadId,responseId:first.responseId,status:conflicts.length?'CONFLICT':'CONSISTENT',sources:list.map(x=>x.source),fields:conflicts});}
- const nativeRecords=nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots);
+ const nativeRecords=nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots,observedBindHelper);
  const reviewActivities=publicRows.flatMap(({row,source})=>{
   const p=row.payload?.params,i=p?.item;
   return row.payload?.method==='item/completed'&&i?.type==='subAgentActivity'&&['started','completed'].includes(i.kind)?

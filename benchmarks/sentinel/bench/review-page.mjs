@@ -5,6 +5,10 @@ import {confined,sha256} from './core.mjs';
 
 const PAGE_BYTES=4096;
 const quote=value=>"'"+value.replaceAll("'","'\\''")+"'";
+export function boundedReviewReadInstruction(engineRoot){
+ const page=path.join(engineRoot,'review-page.mjs');
+ return "Para ler conteúdo de um snapshot aprovado (approved-preparation.json) ou outro documento autorizado grande, não expanda o snapshot e vários artefatos em uma só chamada. Leia um campo ou artefato aplicável por vez com seleção limitada. Para JSON de uma linha ou se o campo inteiro for grande, a partir da raiz use "+quote(process.execPath)+" "+quote(page)+" CAMINHO_RELATIVO para ler o arquivo autorizado em páginas de até 4096 bytes. Execute o nextCommand literal até completar as partes exigidas, ou, ao ler o arquivo completo, até next=null. Se qualquer leitura truncar, continue na mesma fonte em páginas menores antes de concluir, mesmo que verify-native já tenha retornado; não repita a receita nem o despacho. Só reporte BLOCKED por leitura quando encontrar impedimento concreto ou atingir o prazo fixo. Preserve autenticação, escopo e independência. Não use o paginador para contrato ou controles origin/request/capture em tmp/sentinel.";
+}
 /** Read one already-authorized text artifact, never a concatenated bundle. */
 export function reviewPage(root,relative,offset=0,expectedHash=null){
  if(typeof relative!=='string'||!relative||path.isAbsolute(relative)||path.normalize(relative)!==relative||

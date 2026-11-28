@@ -50,12 +50,17 @@ function parse(scope,raw){
     !id.test(handle.operationId??'')||!id.test(handle.ownershipToken??'')||
     !id.test(owner.operationAttemptId??'')||handle.ownershipToken!==owner.ownershipToken)
   throw Error('NATIVE_RECEIPT_SCOPE_MISMATCH');
- return handle;
+ const {operationRef,...reservationOwner}=owner;
+ return {handle,owner:reservationOwner,operationRef};
+}
+export function readNativeReceiptBinding(scope){
+ const raw=bytes(scope.root,scope.raw),{handle,owner,operationRef}=parse(scope,raw),stored=bytes(scope.root,scope.handleFile);
+ if(!stored.equals(Buffer.from(JSON.stringify(handle,null,2)+'\n')))throw Error('NATIVE_RECEIPT_HANDLE_CHANGED');
+ return {rawSha256:sha256(raw),handleFile:scope.handleFile,handle,owner,operationRef};
 }
 export function readNativeReceipt(scope){
- const raw=bytes(scope.root,scope.raw),handle=parse(scope,raw),stored=bytes(scope.root,scope.handleFile);
- if(!stored.equals(Buffer.from(JSON.stringify(handle,null,2)+'\n')))throw Error('NATIVE_RECEIPT_HANDLE_CHANGED');
- return {rawSha256:sha256(raw),handleFile:scope.handleFile};
+ const {rawSha256,handleFile}=readNativeReceiptBinding(scope);
+ return {rawSha256,handleFile};
 }
 const boundName=raw=>'bench-native-scope-'+sha256(raw)+'.json';
 export function stageNativeReceiptScope(manifest,scope){
@@ -96,6 +101,16 @@ export function readNativeSuccessor(scope,authority,index){
   throw Error('NATIVE_SUCCESSOR_BINDING_MISMATCH');
  return next;
 }
+// Consume a settled predecessor, not its entire episode. Its current identity
+// is authenticated by inspect-evidence and rechecked immediately before dispatch.
+export function assertFreshNativeSuccessor(retry,history=[]){
+ const fields=['episodeId','operationAttemptId','deliveryId','operation','slice'];
+ if(fields.some(key=>typeof retry?.[key]!=='string'||!retry[key]))throw Error('NATIVE_SUCCESSOR_IDENTITY_MISSING');
+ if(history.some(row=>row.action==='NORMALIZE_REJECTED_OWNER'&&
+    (row.event==='successor-reserved'||row.event==='dispatched')&&
+    fields.every(key=>retry[key]===row[key])))
+  throw Object.assign(Error('NATIVE_SUCCESSOR_ALREADY_ATTEMPTED'),{operation:retry.operation});
+}
 export function beginWithReceipt(scope,spawn=spawnSync){
  const remaining=scope.deadline==null?60000:scope.deadline-Date.now();
  if(!Number.isFinite(remaining)||remaining<=0)throw Error('NATIVE_BEGIN_DEADLINE');
@@ -110,7 +125,7 @@ export function beginWithReceipt(scope,spawn=spawnSync){
   fs.fsyncSync(fd);
   if(r.error||r.status!==0)throw Error('NATIVE_BEGIN_REFUSED');
  }finally{fs.closeSync(fd);}
- const raw=bytes(scope.root,scope.raw),handle=parse(scope,raw);
+ const raw=bytes(scope.root,scope.raw),{handle}=parse(scope,raw);
  writeOnce(scope.handleFile,handle);
  return readNativeReceipt(scope);
 }

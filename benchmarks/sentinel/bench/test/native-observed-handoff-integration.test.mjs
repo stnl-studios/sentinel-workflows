@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {sha256,writeOnce} from '../core.mjs';
+import {nativeReceiptScope} from '../native-operation-receipt.mjs';
+import {stageObservedBind,bindFromObservedScope,captureObservedScope} from '../native-observed-bind.mjs';
+import {collectCommunicationProof} from '../communication-proof.mjs';
+const u=n=>n.repeat(8)+'-'+n.repeat(4)+'-'+n.repeat(4)+'-'+n.repeat(4)+'-'+n.repeat(12);
+
+test('isolated helper calls only the official controller with observed child and literal, with attributable proof',async t=>{
+ const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'sentinel-observed-')));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const workspace=path.join(dir,'workspace'),tmpDir=path.join(dir,'temp'),evidence=path.join(dir,'evidence'),home=path.join(dir,'home'),codexHome=path.join(home,'.codex');
+ for(const p of [workspace,tmpDir,evidence,codexHome])fs.mkdirSync(p,{recursive:true});
+ const engineRoot=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+ const helper=path.join(engineRoot,'native-observed-bind.mjs');
+ const m={workspace,tmpDir,evidence,codexHome,engineRoot};
+ const operation='EXECUTE_SLICE',slice='slice-02',activationId=u('a'),deliveryId=u('b'),operationId=u('c');
+ const specPath=path.join(workspace,'specs/sample');
+ const scope=nativeReceiptScope(m,{specPath,current:{exitCode:0,output:{activationId,normalHandoff:{operation,slice,deliveryId}}}});
+ const owner={operation,slice,deliveryId,originActivationId:activationId,operationAttemptId:u('d'),ownershipToken:u('e')};
+ const handle={format:'stnl-current-operation-handle-v1',operationId,ownershipToken:owner.ownershipToken,specPath};
+ writeOnce(scope.raw,{owner:{...owner,operationRef:{operationId,allocationSha256:'sha256:'+'a'.repeat(64)}},handle,activationA0:activationId,activationA1:u('f'),phase:'working',nextAction:'reserve-dispatch'});
+ writeOnce(scope.handleFile,handle);
+ const originFile=path.join(workspace,'tmp/sentinel/base',operationId,'round-1.origin.json'),requestFile=originFile.replace('.origin.','.request.');
+ fs.mkdirSync(path.dirname(originFile),{recursive:true});
+ const request='{"real":"request"}',requestSha256='sha256:'+sha256(request),dispatchId=u('f');
+ fs.writeFileSync(requestFile,request);writeOnce(originFile,{owner,requestSha256,dispatchId});
+ const file=path.join(evidence,'turn-2-native-bind-scope.json'),eventsFile=path.join(evidence,'events.jsonl');
+ const before={cwd:process.cwd(),tmp:process.env.TMPDIR,home:process.env.CODEX_HOME};
+ process.chdir(workspace);process.env.TMPDIR=tmpDir;process.env.CODEX_HOME=codexHome;
+ t.after(()=>{process.chdir(before.cwd);if(before.tmp===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=before.tmp;if(before.home===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=before.home;});
+ const cmds=stageObservedBind(m,scope,eventsFile,'parent',Date.now()+12000,2);
+ const row=(method,params,context)=>({payload:{method,params:{threadId:'parent',turnId:'turn',...params}},context});
+ const command=(id,command,output)=>row('item/completed',{item:{id,type:'commandExecution',command,exitCode:0,cwd:workspace,aggregatedOutput:JSON.stringify(output)}});
+ const agentId='/root/actual';
+ const activity=kind=>row('item/completed',{item:{id:kind,type:'subAgentActivity',kind,agentPath:agentId,agentThreadId:'child'}});
+ const rows=[
+  row('benchmark/dispatch',{}, {stage:operation}),
+  command('reserve',`node ${scope.runtime} reserve-dispatch --handle ${scope.handleFile}`,{phase:'dispatch-reserved',nextAction:'spawn-and-bind',owner,dispatchId,originFile,requestFile,requestSha256}),
+  activity('started'),
+ ];
+ const flush=()=>fs.writeFileSync(eventsFile,rows.map(v=>JSON.stringify(v)+'\n').join(''));
+ flush();
+ const calls=[],reply=value=>({status:0,stdout:JSON.stringify(value)});
+ const bound={phase:'running',agentId,originFile,nextAction:'await-same-agent'};
+ const bind=bindFromObservedScope(file,(exe,args)=>{
+  calls.push(args);assert.equal(exe,process.execPath);
+  assert.deepEqual(args,[scope.runtime,'bind-native','--handle',scope.handleFile,'--agent-id',agentId]);return reply(bound);
+ });
+ rows.push(command('bind',cmds.bind,bind));flush();
+ assert.throws(()=>captureObservedScope(file,helper,()=>assert.fail('pending called controller')),/OBSERVED_CAPTURE_PENDING/);
+ const literal='{"format":"stnl-current-native-judgment-v1","result":{}}}';
+ rows.push(
+  row('item/completed',{threadId:'child',turnId:'child-turn',item:{id:'answer',type:'agentMessage',phase:'final_answer',text:literal}}),
+  row('turn/completed',{threadId:'child',turn:{id:'child-turn',status:'completed'}}),activity('completed'),
+ );
+ flush();
+ const captured=captureObservedScope(file,helper,(exe,args)=>{
+  calls.push(args);assert.equal(exe,process.execPath);
+  assert.deepEqual(args.slice(0,4),[scope.runtime,args[1],'--handle',scope.handleFile]);
+  if(args[1]==='resume')return reply({...bound,captureSource:'observation'});
+  assert.equal(args[1],'capture-native');assert.equal(args[4],'--tool-result-file');
+  assert.deepEqual(JSON.parse(fs.readFileSync(args[5],'utf8')),{agentId,status:'completed',finalResponse:literal});
+  return reply({phase:'captured',rawResponseSha256:'sha256:'+sha256(literal),captureClass:'initial-rejection',nextAction:'publish'});
+ });
+ assert.equal(calls.length,3);assert.equal(captured.captureClass,'initial-rejection');
+ rows.push(command('capture',cmds.capture,captured));flush();
+ const proof=await collectCommunicationProof({events:rows,workspace,tmpDir,home,eventsFile,observedBindHelper:helper});
+ assert.equal(proof.pairs.length,1);assert.equal(proof.pairs[0].status,'MATCH');
+ assert.equal(proof.pairs[0].officialCaptures[0].captureClass,'initial-rejection');
+});

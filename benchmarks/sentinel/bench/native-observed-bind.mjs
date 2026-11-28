@@ -1,0 +1,174 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
+import {confined,sha256,writeOnce} from './core.mjs';
+import {nativeReceiptScope,readNativeReceiptBinding} from './native-operation-receipt.mjs';
+import {observedFreshReservations,selectFreshNativeBind} from './native-bind-observation.mjs';
+import {literalTokens} from './native-command-frame.mjs';
+import {observeNativeConclusion,stageNativeCompletion} from './native-completion.mjs';
+
+const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
+const sleep=new Int32Array(new SharedArrayBuffer(4));
+const maxRead=32*1024*1024;
+function regular(file,{offset=0,max=maxRead,allowAbsent=false}={}){
+ let fd;try{fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
+ catch(e){if(allowAbsent&&e.code==='ENOENT')return Buffer.alloc(0);throw e;}
+ try{
+  const stat=fs.fstatSync(fd);
+  if(!stat.isFile()||stat.nlink!==1||stat.size<offset||stat.size-offset>max)throw Error('OBSERVED_BIND_SOURCE_INVALID');
+  const bytes=Buffer.alloc(stat.size-offset);
+  for(let n=0;n<bytes.length;){
+   const read=fs.readSync(fd,bytes,n,bytes.length-n,offset+n);
+   if(!read)throw Error('OBSERVED_BIND_SOURCE_CHANGED');
+   n+=read;
+  }
+  return bytes;
+ }finally{fs.closeSync(fd);}
+}
+export function stageObservedBind(m,scope,eventsFile,parentThreadId,deadline,index){
+ const entry={workspace:m.workspace,codexHome:m.codexHome,tmpDir:m.tmpDir,scope,evidence:m.evidence,
+  eventsFile,parentThreadId,deadline,offset:fs.existsSync(eventsFile)?fs.statSync(eventsFile).size:0};
+ const file=confined(m.evidence,'turn-'+index+'-native-bind-scope.json');
+ writeOnce(file,entry);
+ const command=[process.execPath,confined(m.engineRoot,'native-observed-bind.mjs'),'--scope',file].map(quote).join(' ');
+ return {bind:command,capture:command+" '--capture'"};
+}
+export function readObservedBindScope(file,expected=null){
+ const s=JSON.parse(regular(file,{max:65536}));
+ const {workspace,codexHome,tmpDir,scope,evidence,eventsFile,parentThreadId,deadline,offset}=s;
+ if(!Number.isSafeInteger(deadline)||!Number.isSafeInteger(offset)||offset<0||
+    typeof parentThreadId!=='string'||!parentThreadId||
+    (expected?expected.workspace!==workspace||expected.codexHome!==codexHome||
+      !expected.authorizedTempRoots?.includes(tmpDir)||expected.eventsFile!==eventsFile||expected.parentThreadId!==parentThreadId:
+      fs.realpathSync(process.cwd())!==workspace||fs.realpathSync(process.env.TMPDIR)!==tmpDir||
+      fs.realpathSync(process.env.CODEX_HOME)!==codexHome)||
+    file!==confined(evidence,file)||path.dirname(file)!==evidence||!/^turn-[1-9][0-9]*-native-bind-scope\.json$/u.test(path.basename(file))||
+    path.dirname(eventsFile)!==evidence||!/^(?:events|recovery-[0-9]+-events)\.jsonl$/u.test(path.basename(eventsFile))||
+    fs.realpathSync(evidence)!==evidence||evidence.startsWith(workspace+path.sep)||evidence.startsWith(tmpDir+path.sep)||
+    evidence===workspace||evidence===tmpDir)
+  throw Error('OBSERVED_BIND_ENVIRONMENT_MISMATCH');
+ const exact=nativeReceiptScope({workspace,codexHome,tmpDir},{specPath:scope.spec,current:{exitCode:0,output:{
+  activationId:scope.activationId,normalHandoff:{operation:scope.operation,slice:scope.slice,deliveryId:scope.deliveryId}}}});
+ if(!exact||!isDeepStrictEqual(scope,exact))throw Error('OBSERVED_BIND_SCOPE_MISMATCH');
+ return s;
+}
+function observe(config,rows,identity){
+ const {scope,parentThreadId}=config;
+ const turns=rows.filter(r=>r.payload?.method==='benchmark/dispatch'&&r.payload.params?.threadId===parentThreadId&&
+   (r.payload.params.context??r.context)?.stage===scope.operation);
+ if(turns.length>1)return {status:'uncertain'};
+ if(turns.length!==1)return {status:'pending'};
+ const parentTurnId=turns[0].payload.params.turnId;
+ if(typeof parentTurnId!=='string'||!parentTurnId)return {status:'uncertain'};
+ const matches=observedFreshReservations(rows,{scope,owner:identity?.owner,operationId:identity?.handle.operationId,parentThreadId,parentTurnId});
+ if(matches.length>1)return {status:'uncertain'};
+ if(matches.length!==1)return {status:'pending'};
+ const reservation=matches[0];
+ const found=selectFreshNativeBind(rows,{parentThreadId,parentTurnId,operation:scope.operation,reservation});
+ return found.status==='observed'?{...found,parentTurnId,reservation}:found;
+}
+export function observeBinding(config,rows,identity){
+ if(identity.operationRef?.operationId!==identity.handle.operationId||
+   !/^sha256:[a-f0-9]{64}$/u.test(identity.operationRef?.allocationSha256??''))return {status:'uncertain'};
+ return observe(config,rows,identity);
+}
+export function replayObservedBinding(config,rows,completion){
+ const proof=observe(config,rows,null);
+ if(proof.status!=='observed'||completion?.phase!=='running'||
+    completion.agentId!==proof.agentId||completion.originFile!==proof.reservation.originFile||
+    !isDeepStrictEqual(completion.benchmarkObservation,{
+     reservationItemId:proof.reservation.itemId,startItemId:proof.itemId,
+     parentTurnId:proof.parentTurnId,childThreadId:proof.childThreadId,
+     requestSha256:proof.reservation.requestSha256,dispatchId:proof.reservation.dispatchId,
+    }))return null;
+ return proof;
+}
+function eventRows(config){
+ const file=confined(config.evidence,config.eventsFile);
+ const lines=regular(file,{offset:config.offset,allowAbsent:true}).toString('utf8').split('\n');
+ lines.pop(); // The host may be committing a line concurrently.
+ return lines.map(line=>JSON.parse(line));
+}
+export function authorizeObservedReservation(config,identity,reservation){
+ const {scope}=config;
+ const request=regular(confined(scope.workspace,reservation.requestFile));
+ const origin=JSON.parse(regular(confined(scope.workspace,reservation.originFile)));
+ if('sha256:'+sha256(request)!==reservation.requestSha256||
+    origin.requestSha256!==reservation.requestSha256||origin.dispatchId!==reservation.dispatchId||
+    !isDeepStrictEqual(identity.owner,origin.owner))throw Error('OBSERVED_BIND_ORIGIN_MISMATCH');
+}
+export function bindFromObservedScope(file,spawn=spawnSync){
+ const s=readObservedBindScope(file),waitUntil=Math.min(s.deadline,Date.now()+2000);
+ if(Date.now()>=waitUntil)throw Error('OBSERVED_BIND_DEADLINE');
+ const identity=readNativeReceiptBinding(s.scope);
+ let result;
+ do{
+  result=observeBinding(s,eventRows(s),identity);
+  if(result.status!=='pending')break;
+  Atomics.wait(sleep,0,0,Math.max(0,Math.min(40,waitUntil-Date.now())));
+ }while(Date.now()<waitUntil);
+ if(result.status!=='observed')throw Error('OBSERVED_BIND_'+result.status.toUpperCase());
+ authorizeObservedReservation(s,identity,result.reservation);
+ if(Date.now()>=s.deadline)throw Error('OBSERVED_BIND_DEADLINE');
+ if(readNativeReceiptBinding(s.scope).rawSha256!==identity.rawSha256)throw Error('OBSERVED_BIND_RECEIPT_CHANGED');
+ const r=spawn(process.execPath,[s.scope.runtime,'bind-native','--handle',s.scope.handleFile,'--agent-id',result.agentId],
+  {cwd:s.workspace,encoding:'utf8',timeout:Math.min(10000,s.deadline-Date.now()),maxBuffer:65536});
+ if(r.error||r.status!==0)throw Error('OBSERVED_BIND_STOCK_REFUSED');
+ const binding=JSON.parse(r.stdout);
+ if(binding.phase!=='running'||binding.agentId!==result.agentId||binding.originFile!==result.reservation.originFile)
+  throw Error('OBSERVED_BIND_STOCK_OUTPUT_MISMATCH');
+ return {...binding,benchmarkObservation:{
+  reservationItemId:result.reservation.itemId,startItemId:result.itemId,
+  parentTurnId:result.parentTurnId,childThreadId:result.childThreadId,
+  requestSha256:result.reservation.requestSha256,dispatchId:result.reservation.dispatchId,
+ }};
+}
+export function selectObservedCompletion(config,rows,helper,file){
+ const accepted=rows.flatMap((r,index)=>{
+  const p=r.payload?.params,i=p?.item,t=literalTokens(i?.command);
+  if(r.payload?.method!=='item/completed'||p.threadId!==config.parentThreadId||i?.type!=='commandExecution'||
+    i.exitCode!==0||i.cwd!==config.workspace||!isDeepStrictEqual(t,[process.execPath,helper,'--scope',file]))return [];
+  let result;try{result=JSON.parse(i.aggregatedOutput);}catch{return [];}
+  const proof=replayObservedBinding(config,rows.slice(0,index),result);
+  return proof&&proof.parentTurnId===p.turnId?[proof]:[];
+ });
+ if(accepted.length!==1)return {status:accepted.length?'uncertain':'pending'};
+ const proof=accepted[0];
+ const conclusion=observeNativeConclusion(rows.map(r=>r.payload),{
+  parentThreadId:config.parentThreadId,parentTurnId:proof.parentTurnId,agentId:proof.agentId,
+ });
+ if(conclusion.status==='concluded'&&conclusion.completion.threadId!==proof.childThreadId)return {status:'uncertain'};
+ return conclusion;
+}
+export function captureObservedScope(file,helper,spawn=spawnSync){
+ const s=readObservedBindScope(file);
+ if(Date.now()>=s.deadline)throw Error('OBSERVED_CAPTURE_DEADLINE');
+ const read=readNativeReceiptBinding(s.scope),seen=selectObservedCompletion(s,eventRows(s),helper,file);
+ if(seen.status!=='concluded')throw Error('OBSERVED_CAPTURE_'+seen.status.toUpperCase());
+ const run=(cmd,args)=>{
+  const remaining=s.deadline-Date.now();
+  if(remaining<=0)throw Error('OBSERVED_CAPTURE_DEADLINE');
+  const p=spawn(process.execPath,[s.scope.runtime,cmd,'--handle',s.scope.handleFile,...args],
+    {cwd:s.workspace,encoding:'utf8',timeout:Math.min(10000,remaining),maxBuffer:65536});
+  if(p.error||p.status!==0)throw Error('OBSERVED_CAPTURE_STOCK_REFUSED');
+  return JSON.parse(p.stdout);
+ };
+ const owner=run('resume',[]);
+ if(owner.phase!=='running'||owner.nextAction!=='await-same-agent'||owner.agentId!==seen.completion.agentId||
+    !['observation','divergence'].includes(owner.captureSource)||owner.priorTestCoverageClarification||
+    readNativeReceiptBinding(s.scope).rawSha256!==read.rawSha256)
+  throw Error('OBSERVED_CAPTURE_OWNER_NOT_ADMITTED');
+ const envelope=stageNativeCompletion(s.scope,seen.completion);
+ // Keep the independent final literal, including any malformed JSON.
+ return {...run('capture-native',['--tool-result-file',envelope.file]),toolResultFile:envelope.file};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+ try{
+  if(![4,5].includes(process.argv.length)||process.argv[2]!=='--scope'||
+     process.argv.length===5&&process.argv[4]!=='--capture')throw Error('OBSERVED_BIND_ARGS');
+  const result=process.argv[4]==='--capture'?captureObservedScope(process.argv[3],process.argv[1]):bindFromObservedScope(process.argv[3]);
+  process.stdout.write(JSON.stringify(result)+'\n');
+ }catch(error){process.stderr.write(error.message+'\n');process.exitCode=1;}
+}

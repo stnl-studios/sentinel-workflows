@@ -2,10 +2,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+import {literalTokens} from './native-command-frame.mjs';
+import {readObservedBindScope,selectObservedCompletion} from './native-observed-bind.mjs';
+import {nativeCompletionPath} from './native-completion.mjs';
 const sha=value=>'sha256:'+createHash('sha256').update(value).digest('hex');
 const nonempty=value=>typeof value==='string'&&value.length>0;
 /** Read-only byte-chain comparison. No sessions, reasoning, authentication or outside paths. */
-export async function collectCommunicationProof({events=[],workspace,sessionRoot,home,tmpDir}){
+export async function collectCommunicationProof({events=[],workspace,sessionRoot,home,tmpDir,observedBindHelper=null,eventsFile=null}){
  async function canonical(file){const absolute=path.resolve(file);let cursor=path.parse(absolute).root;for(const part of absolute.slice(cursor.length).split(path.sep)){cursor=path.join(cursor,part);if((await fs.lstat(cursor)).isSymbolicLink())throw Error('symlink refused');}if(await fs.realpath(absolute)!==absolute)throw Error('noncanonical path');return absolute;}
  const root=await canonical(workspace),gaps=[],envelopes=[],native=[],captures=[],relations=new Map();
  let authorizedTemp=null;
@@ -37,10 +40,29 @@ export async function collectCommunicationProof({events=[],workspace,sessionRoot
   const item=q.item??p?.item;
   if(p?.method!=='item/completed'||!['commandExecution','command_execution'].includes(item?.type)||(item.exitCode??item.exit_code)!==0)continue;
   const command=item.command??'';
-  if(!/execution-current-operation\.mjs\s+capture-native\b/.test(command))continue;
-  const match=/--tool-result-file\s+(?:"([^"]+)"|'([^']+)'|([^\s'"]+))/.exec(command);
-  if(!match){gaps.push({code:'CAPTURE_TOOL_RESULT_PATH_UNOBSERVED',index});continue;}
-  let toolResultFile;try{toolResultFile=await bounded(match[1]??match[2]??match[3]);}catch{gaps.push({code:'CAPTURE_TOOL_RESULT_PATH_UNSAFE_OR_MISSING',index});continue;}
+  const tokens=literalTokens(command);
+  let observedCapture=null,observedFile=null;
+  if(observedBindHelper&&eventsFile&&authorizedTemp&&home&&tokens?.length===5&&tokens[0]===process.execPath&&
+     tokens[1]===observedBindHelper&&tokens[2]==='--scope'&&tokens[4]==='--capture'&&path.dirname(tokens[3])===path.dirname(eventsFile)){
+   try{
+    const config=readObservedBindScope(tokens[3],{workspace:root,codexHome:path.join(home,'.codex'),authorizedTempRoots:[authorizedTemp],eventsFile,parentThreadId:q.threadId});
+    const current=selectObservedCompletion(config,events.slice(0,index),observedBindHelper,tokens[3]);
+    if(current.status!=='concluded')throw Error('final answer not proved');
+    observedCapture=JSON.parse(item.aggregatedOutput);
+    observedFile=nativeCompletionPath(config.scope,current.completion);
+    if(observedCapture.toolResultFile!==observedFile||observedCapture.rawResponseSha256!=='sha256:'+current.completion.sha256)
+     throw Error('capture differs from final bytes');
+    const {threadId,turnId,itemId,agentId:agentPath,text}=current.completion;
+    const selected={threadId,turnId,itemId,agentPath,parentThreadId:q.threadId,text};
+    native.push({...selected,source:eventRef(index,selected)});
+   }catch{gaps.push({code:'OBSERVED_CAPTURE_PROOF_INVALID',index});continue;}
+  }else{
+   if(!/execution-current-operation\.mjs\s+capture-native\b/.test(command))continue;
+   const match=/--tool-result-file\s+(?:"([^"]+)"|'([^']+)'|([^\s'"]+))/.exec(command);
+   if(!match){gaps.push({code:'CAPTURE_TOOL_RESULT_PATH_UNOBSERVED',index});continue;}
+   observedFile=match[1]??match[2]??match[3];
+  }
+  let toolResultFile;try{toolResultFile=await bounded(observedFile);}catch{gaps.push({code:'CAPTURE_TOOL_RESULT_PATH_UNSAFE_OR_MISSING',index});continue;}
   for(const line of (item.aggregatedOutput??item.aggregated_output??'').split('\n')){
    let result;try{result=JSON.parse(line);}catch{continue;}
    if(result?.phase!=='captured'||!/^sha256:[0-9a-f]{64}$/.test(result.rawResponseSha256??''))continue;
@@ -114,5 +136,5 @@ export async function collectCommunicationProof({events=[],workspace,sessionRoot
  });
  if(!native.length)gaps.push({code:'NO_NATIVE_TASK_COMPLETE_OBSERVATIONS'});
  if(!pairs.length)gaps.push({code:'NO_COMPLETED_DELIVERY_ENVELOPES'});
- return {schemaVersion:1,pairs,gaps,capability:{scope:'provided sanitized events, workspace tmp/sentinel or .benchmark-temp delivery envelopes, and explicitly supplied isolated selected session records',nativeSource:'task_complete.last_agent_message with explicit child identity',officialCaptureSource:'successful public capture-native command output bound to exact tool-result file',meaning:'Observed literal byte/hash consistency, not authentication of arbitrary forged input, not Sentinel PASS.',authorizedTempRoot:authorizedTemp,tempEnvelopePolicy:'explicit-capture-paths-only',sessionsRead,sessionRoot:sessionRoot?path.resolve(sessionRoot):null,reasoningRead:false,authRead:false}};
+ return {schemaVersion:1,pairs,gaps,capability:{scope:'provided sanitized events, workspace tmp/sentinel or .benchmark-temp delivery envelopes, and explicitly supplied isolated selected session records',nativeSource:'task_complete.last_agent_message or authenticated App Server final item with explicit child identity',officialCaptureSource:'successful public capture-native command output bound to exact tool-result file',meaning:'Observed literal byte/hash consistency, not authentication of arbitrary forged input, not Sentinel PASS.',authorizedTempRoot:authorizedTemp,tempEnvelopePolicy:'explicit-capture-paths-only',sessionsRead,sessionRoot:sessionRoot?path.resolve(sessionRoot):null,reasoningRead:false,authRead:false}};
 }
