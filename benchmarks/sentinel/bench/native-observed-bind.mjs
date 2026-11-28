@@ -8,7 +8,7 @@ import {nativeReceiptScope,readNativeReceiptBinding} from './native-operation-re
 import {observedFreshReservations,selectFreshNativeBind} from './native-bind-observation.mjs';
 import {literalTokens} from './native-command-frame.mjs';
 import {observeNativeConclusion,stageNativeCompletion} from './native-completion.mjs';
-import {reviewPage} from './review-page.mjs';
+import {pageTextBytes,reviewPage} from './review-page.mjs';
 
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
 const sleep=new Int32Array(new SharedArrayBuffer(4));
@@ -147,10 +147,12 @@ export function scopeEventRows(rows,offset){
 export function authorizeObservedReservation(config,identity,reservation){
  const {scope}=config;
  const request=regular(confined(scope.workspace,reservation.requestFile));
- const origin=JSON.parse(regular(confined(scope.workspace,reservation.originFile)));
+ const originBytes=regular(confined(scope.workspace,reservation.originFile));
+ const origin=JSON.parse(originBytes);
  if('sha256:'+sha256(request)!==reservation.requestSha256||
     origin.requestSha256!==reservation.requestSha256||origin.dispatchId!==reservation.dispatchId||
     !isDeepStrictEqual(identity.owner,origin.owner))throw Error('OBSERVED_BIND_ORIGIN_MISMATCH');
+ return {request,origin:originBytes};
 }
 export function bindFromObservedScope(file,spawn=spawnSync){
  const s=readObservedBindScope(file),waitUntil=Math.min(s.deadline,Date.now()+2000);
@@ -241,25 +243,45 @@ export function captureObservedScope(file,helper,spawn=spawnSync){
  // Keep the independent final literal, including any malformed JSON.
  return {...run('capture-native',['--tool-result-file',envelope.file]),toolResultFile:envelope.file};
 }
+function cursorArgs([offset,hash,...extra]){
+ if(extra.length||offset!==undefined&&(!/^(?:0|[1-9][0-9]*)$/u.test(offset)||!/^[a-f0-9]{64}$/u.test(hash??''))||
+    (offset===undefined)!==(hash===undefined))throw Error('OBSERVED_READ_CURSOR');
+ return [offset===undefined?0:Number(offset),hash??null];
+}
+function renderPage(action,{body,...cursor}){
+ const nextCommand=cursor.next===null?null:commandFor(action)+' '+cursor.next+' '+cursor.sha256;
+ return JSON.stringify({...cursor,nextCommand})+'\n'+body+'\n';
+}
 export function readApprovedSnapshotPage(config,args){
- const {workspace,scope}=config,[offset,hash,...extra]=args;
- if(extra.length||offset!==undefined&&!/^(?:0|[1-9][0-9]*)$/u.test(offset)||
-    (offset===undefined)!==(hash===undefined))throw Error('OBSERVED_SNAPSHOT_CURSOR');
+ const {workspace,scope}=config;
  const directory=path.basename(scope.spec)==='feature_spec.md'?path.dirname(scope.spec):scope.spec;
  const relative=path.relative(workspace,path.join(directory,'execution/approved-preparation.json'));
- const {body,...cursor}=reviewPage(workspace,relative,offset===undefined?0:Number(offset),hash??null);
- const nextCommand=cursor.next===null?null:commandFor('snapshot')+' '+cursor.next+' '+cursor.sha256;
- return JSON.stringify({...cursor,nextCommand})+'\n'+body+'\n';
+ return renderPage('snapshot',reviewPage(workspace,relative,...cursorArgs(args)));
+}
+function readReservedFilePage(config,action,args){
+ const cursor=cursorArgs(args);
+ if(Date.now()>=config.deadline)throw Error('OBSERVED_READ_DEADLINE');
+ const identity=readNativeReceiptBinding(config.scope);
+ // Only the current, stock-admitted reservation and its observed child can
+ // select the source; callers cannot supply or fix up temporary paths.
+ const observed=observeBinding(config,eventRows(config),identity);
+ if(observed.status!=='observed')throw Error('OBSERVED_READ_'+observed.status.toUpperCase());
+ const bytes=authorizeObservedReservation(config,identity,observed.reservation)[action];
+ if(Date.now()>=config.deadline||readNativeReceiptBinding(config.scope).rawSha256!==identity.rawSha256)
+  throw Error('OBSERVED_READ_RECEIPT_CHANGED');
+ return renderPage(action,pageTextBytes(bytes,...cursor));
 }
 export function runNativeHandoffAlias(workspace,helper){
  try{
   const action=process.argv[2];
-  if(!['bind','capture','snapshot'].includes(action)||(action!=='snapshot'&&process.argv.length!==3)||
+  const reads=['snapshot','request','origin'];
+  if(!['bind','capture',...reads].includes(action)||(!reads.includes(action)&&process.argv.length!==3)||
      fs.realpathSync(process.cwd())!==workspace||path.resolve(process.argv[1])!==aliasPath(workspace))
    throw Error('OBSERVED_HANDOFF_ALIAS_ARGS');
   const {file}=JSON.parse(regular(activePath(workspace),{max:65536}));
-  if(action==='snapshot'){
-   process.stdout.write(readApprovedSnapshotPage(readObservedBindScope(file),process.argv.slice(3)));
+  if(reads.includes(action)){
+   const config=readObservedBindScope(file),args=process.argv.slice(3);
+   process.stdout.write(action==='snapshot'?readApprovedSnapshotPage(config,args):readReservedFilePage(config,action,args));
    return;
   }
   const result=action==='capture'?captureObservedScope(file,helper):bindFromObservedScope(file);

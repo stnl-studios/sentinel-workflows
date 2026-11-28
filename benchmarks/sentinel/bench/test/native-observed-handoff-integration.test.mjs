@@ -29,7 +29,7 @@ test('isolated helper calls only the official controller with observed child and
  writeOnce(scope.handleFile,handle);
  const originFile=path.join(workspace,'tmp/sentinel/base',operationId,'round-1.origin.json'),requestFile=originFile.replace('.origin.','.request.');
  fs.mkdirSync(path.dirname(originFile),{recursive:true});
- const request='{"real":"request"}',requestSha256='sha256:'+sha256(request),dispatchId=u('f');
+ const request=JSON.stringify({real:'ação'.repeat(4300)})+'\n',requestSha256='sha256:'+sha256(request),dispatchId=u('f');
  fs.writeFileSync(requestFile,request);writeOnce(originFile,{owner,requestSha256,dispatchId});
  const file=path.join(evidence,'turn-2-native-bind-scope.json'),eventsFile=path.join(evidence,'events.jsonl');
  const before={cwd:process.cwd(),tmp:process.env.TMPDIR,home:process.env.CODEX_HOME};
@@ -65,6 +65,26 @@ test('isolated helper calls only the official controller with observed child and
  ];
  const flush=()=>fs.writeFileSync(eventsFile,rows.map(v=>JSON.stringify(v)+'\n').join(''));
  flush();
+ const readAlias=(action,...args)=>execFileSync(process.execPath,['../native-handoff.mjs',action,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+ const parsePage=out=>{const sep=out.indexOf('\n');return [JSON.parse(out.slice(0,sep)),out.slice(sep+1,-1)];};
+ const pages=[];
+ let readArgs=[];
+ do {
+  const [page,body]=parsePage(readAlias('request',...readArgs));
+  assert.ok(Buffer.byteLength(body)<=4096);
+  pages.push(body);
+  readArgs=page.nextCommand===null?null:page.nextCommand.split(' ').slice(-2);
+ }while(readArgs);
+ assert.equal(pages.join(''),request);
+ assert.equal(parsePage(readAlias('origin'))[1],fs.readFileSync(originFile,'utf8'));
+ assert.throws(()=>readAlias('request','other/path'),/OBSERVED_READ_CURSOR/);
+ assert.throws(()=>readAlias('request','4096','f'.repeat(64)),/REVIEW_PAGE_CURSOR/);
+ fs.writeFileSync(requestFile,request+' ');
+ assert.throws(()=>readAlias('request'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
+ fs.writeFileSync(requestFile,request);
+ const startEvent=rows.pop();flush();
+ assert.throws(()=>readAlias('request'),/OBSERVED_READ_PENDING/);
+ rows.push(startEvent);flush();
  const calls=[],reply=value=>({status:0,stdout:JSON.stringify(value)});
  const bound={phase:'running',agentId,originFile,nextAction:'await-same-agent'};
  const bind=bindFromObservedScope(file,(exe,args)=>{

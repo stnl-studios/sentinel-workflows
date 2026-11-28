@@ -16,7 +16,10 @@ export function reviewPage(root,relative,offset=0,expectedHash=null){
   throw Error('REVIEW_PAGE_PATH');
  const file=confined(root,relative);
  if(!fs.lstatSync(file).isFile())throw Error('REVIEW_PAGE_NOT_FILE');
- const bytes=fs.readFileSync(file),hash=sha256(bytes);
+ return pageTextBytes(fs.readFileSync(file),offset,expectedHash);
+}
+export function pageTextBytes(bytes,offset=0,expectedHash=null){
+ const hash=sha256(bytes);
  if(!Number.isSafeInteger(offset)||offset<0||offset>bytes.length||offset>0&&expectedHash!==hash||
     offset<bytes.length&&(bytes[offset]&0xc0)===0x80)throw Error('REVIEW_PAGE_CURSOR');
  let end=Math.min(offset+PAGE_BYTES,bytes.length);
