@@ -173,7 +173,7 @@ test('only the exact authenticated unpublished first check avoids looking for it
  }
 });
 
-test('official verification calls preserve shell launch shape without rewriting environment',()=>{const prompt=stagePrompt({manifest,operation:'INIT',authority:ready({state:'NO_EXECUTION'})});assert.match(prompt,/Node como último comando/);assert.match(prompt,/sem cat\/echo\/exit após Node/);assert.match(prompt,/Não normalize nem reescreva variáveis/);assert.match(prompt,/preserve e pare sem repetir receita/);});
+test('official verification calls preserve shell launch shape without rewriting environment',()=>{const prompt=stagePrompt({manifest,operation:'EXECUTE_SLICE',authority:ready({state:'ACTIVE',normalHandoff:{operation:'EXECUTE_SLICE',slice:'slice-01'}})});assert.match(prompt,/Node como último comando/);assert.match(prompt,/sem cat\/echo\/exit após Node/);assert.match(prompt,/Não normalize nem reescreva variáveis/);assert.match(prompt,/preserve e pare sem repetir receita/);});
 
 test('typed draft input cause is preserved without admitting generic stale evidence',async t=>{
  const reasonCode='DRAFT_EXISTING_INPUT_UNAVAILABLE';
@@ -188,7 +188,7 @@ test('typed draft input cause is preserved without admitting generic stale evide
 });
 
 test('local contract bytes are referenced or directly copied, never model-transcribed as a reading receipt',()=>{
- const prompt=stagePrompt({manifest,operation:'INIT',authority:ready({state:'NO_EXECUTION'})});
+ const prompt=stagePrompt({manifest,operation:'EXECUTE_SLICE',authority:ready({state:'ACTIVE',normalHandoff:{operation:'EXECUTE_SLICE',slice:'slice-01'}})});
  for(const expected of ['passe caminho canônico e hash ao filho, sem retranscrever','heredocs, literais de comandos ou novas configurações','O próprio filho deve ler integralmente','hash isolado não provam leitura independente','cat da fonte canônica para contract.toml','shasum para contract.sha256','tee arbitrário não comprova','não torna capture-native um recibo genérico','contexto novo, alteração, truncamento ou identidade incerta'])assert.ok(prompt.includes(expected),expected);
  assert.ok(prompt.includes('finalResponse é uma string com o texto inteiro literal'));
  assert.ok(prompt.includes('sem redirecionamento, encadeamento ou composição de comandos'));
