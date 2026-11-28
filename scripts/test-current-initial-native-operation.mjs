@@ -123,7 +123,8 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
     'commit','-qm','fixture baseline']);
   return {root,specPath,preparationRoot,review};
 }
-test('benchmark same verifier recovers a masked canonical document read without replaying the native recipe',async t=>{
+for(const shouldFail of [false,true])
+test('benchmark same verifier recovers required reads without replaying the native recipe ('+(shouldFail?'failed':'passed')+' check)',async t=>{
  const benchmark=path.join(repo,'benchmark-temp');
  await fs.mkdir(benchmark,{recursive:true});
  const scratch=await fs.mkdtemp(path.join(benchmark,'offline-verifier-read-'));
@@ -146,7 +147,7 @@ test('benchmark same verifier recovers a masked canonical document read without 
  const scope=nativeReceiptScope(m,{specPath:f.specPath,current:{exitCode:0,output:pristine}});
  const receipt=beginWithReceipt(scope);
  const handle=JSON.parse(await fs.readFile(receipt.handleFile,'utf8'));
- await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n');
+ await fs.writeFile(path.join(f.root,'src/pay.mjs'),`export const pay=()=>${JSON.stringify(shouldFail?'wrong':'paid')};\n`);
  const dispatch=await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'});
  const agentId='/root/independent-recovery',child='independent-child',childTurn='same-child-turn',parent='coordinator',parentTurn='same-parent-turn';
  const bound=await bindNative(handle,agentId);
@@ -173,10 +174,11 @@ test('benchmark same verifier recovers a masked canonical document read without 
   command:`node '${scope.runtime}' bind-native --handle '${scope.handleFile}' --agent-id ${agentId}`,aggregatedOutput:JSON.stringify(bound)}});
  const env={...process.env,CODEX_HOME:codexHome,TMPDIR:tmpDir};
  const invoke=(args)=>run(process.execPath,args,{cwd:f.root,env});
+ const diagnostic=(...args)=>invoke(['../native-handoff.mjs','observation',...args]);
  const recipe=await invoke([scope.runtime,'verify-native','--origin-file',dispatch.originFile]);
  const measured=JSON.parse(recipe.stdout);
  assert.equal(measured.commands.length,1);
- assert.equal(measured.commands[0].exit,0);
+ assert.equal(measured.commands[0].exit,shouldFail?1:0);
  await effect('native-recipe-once',recipe.stdout,'verify-native');
  const observation=measured.observationFile;
  const prior=await fs.readFile(observation);
@@ -189,6 +191,28 @@ test('benchmark same verifier recovers a masked canonical document read without 
  const requestPage=(await invoke(['../native-handoff.mjs','request'])).stdout;
  const requestHeader=JSON.parse(requestPage.slice(0,requestPage.indexOf('\n')));
  const artifact=(...args)=>invoke(['../native-handoff.mjs','artifact',...args]);
+ await assert.rejects(artifact('plan.md'),/OBSERVED_ARTIFACT_CATEGORY/u);
+ for(const [name,key] of [['plan','plan.md'],['tasks','tasks.md'],['slicePlan','plans/slice-01.md'],['sliceTasks','tasks/slice-01.md']]){
+  const command=requestHeader.approvedArtifactCommands?.[name];
+  assert.equal(command,'node ../native-handoff.mjs snapshot artifact '+key);
+  await effect('corrected-'+name,(await invoke(command.split(' ').slice(1))).stdout,command);
+ }
+ assert.equal(requestHeader.observationCommand,'node ../native-handoff.mjs observation');
+ await assert.rejects(diagnostic('../foreign.json'),/OBSERVED_READ_CURSOR/u);
+ const {stdout:diagnosticOutput}=await diagnostic();
+ await effect('corrected-diagnostic',diagnosticOutput,requestHeader.observationCommand);
+ const diagnosticLines=diagnosticOutput.trimEnd().split('\n');
+ const diagnosticHeader=JSON.parse(diagnosticLines.shift());
+ const checks=JSON.parse(diagnosticLines.join('\n')).checks;
+ assert.equal(diagnosticHeader.nextCommand,null);
+ assert.deepEqual(checks,JSON.parse(prior).checks.map(({exit,stdout,stderr})=>({exit,stdout,stderr})));
+ if(shouldFail)assert.match(checks[0].stdout,/not ok|AssertionError/u);
+ else assert.equal(checks[0].exit,0);
+ const observedValue=JSON.parse(prior);
+ observedValue.binding.agentId='/root/not-the-verifier';
+ await fs.writeFile(observation,JSON.stringify(observedValue));
+ await assert.rejects(diagnostic(),/OBSERVED_RECIPE_BINDING/u);
+ await fs.writeFile(observation,prior);
  for(const [category,name] of [['requirements','requirements.md'],['acceptance_criteria','acceptance-criteria.md']]){
   const {stdout}=await artifact(category);
   await effect('corrected-'+category,stdout,'node ../native-handoff.mjs artifact '+category);
@@ -220,16 +244,21 @@ test('benchmark same verifier recovers a masked canonical document read without 
 
  // The provider events are simulated; capture and publication use the real controller.
  // Negative read outcomes never grant a verdict: the fixture's separate independent outcome follows the read.
- const {head,...result}=initialPayload(1);
+ const expectedStatus=shouldFail?'TESTS_FAIL':'TESTS_PASS';
+ const {head,...result}=initialPayload(1,expectedStatus);
  const text=JSON.stringify({format:'stnl-current-native-judgment-v1',result:{...result,commands:measured.commands}});
  await append('item/completed',{...childAt,item:{type:'agentMessage',id:'only-verdict',phase:'final_answer',text}});
  await append('turn/completed',{threadId:child,turn:{id:childTurn,status:'completed'}});
  await append('item/completed',{...at,item:{type:'subAgentActivity',id:'child-end',kind:'completed',agentPath:agentId,agentThreadId:child}});
  await assert.rejects(artifact('requirements'),/OBSERVED_READ_ENDED/u);
+ await assert.rejects(diagnostic(),/OBSERVED_READ_ENDED/u);
  const captured=JSON.parse((await invoke(['../native-handoff.mjs','capture'])).stdout);
- assert.equal(captured.status,'TESTS_PASS');
- assert.equal((await publish(handle)).publication,'confirmed');
- assert.equal((await inspectCurrentExecution(f.specPath)).normalHandoff.operation,'VALIDATE_SLICE');
+ assert.equal(captured.status,expectedStatus);
+ if(shouldFail)assert.equal((await resume(handle)).nextAction,'reserve-dispatch');
+ else {
+  assert.equal((await publish(handle)).publication,'confirmed');
+  assert.equal((await inspectCurrentExecution(f.specPath)).normalHandoff.operation,'VALIDATE_SLICE');
+ }
  assert.deepEqual(await fs.readFile(observation),prior);
 });
 
