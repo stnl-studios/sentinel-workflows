@@ -18,11 +18,11 @@ export function reviewPage(root,relative,offset=0,expectedHash=null){
  if(!fs.lstatSync(file).isFile())throw Error('REVIEW_PAGE_NOT_FILE');
  return pageTextBytes(fs.readFileSync(file),offset,expectedHash);
 }
-export function pageTextBytes(bytes,offset=0,expectedHash=null){
+export function pageTextBytes(bytes,offset=0,expectedHash=null,pageBytes=PAGE_BYTES){
  const hash=sha256(bytes);
  if(!Number.isSafeInteger(offset)||offset<0||offset>bytes.length||offset>0&&expectedHash!==hash||
     offset<bytes.length&&(bytes[offset]&0xc0)===0x80)throw Error('REVIEW_PAGE_CURSOR');
- let end=Math.min(offset+PAGE_BYTES,bytes.length);
+ let end=Math.min(offset+pageBytes,bytes.length);
  while(end<bytes.length&&(bytes[end]&0xc0)===0x80)end--;
  const body=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(offset,end));
  return {body,offset,end,bytes:bytes.length,sha256:hash,next:end===bytes.length?null:end};

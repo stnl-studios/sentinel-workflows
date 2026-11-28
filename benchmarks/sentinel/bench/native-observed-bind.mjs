@@ -256,7 +256,14 @@ export function readApprovedSnapshotPage(config,args){
  const {workspace,scope}=config;
  const directory=path.basename(scope.spec)==='feature_spec.md'?path.dirname(scope.spec):scope.spec;
  const relative=path.relative(workspace,path.join(directory,'execution/approved-preparation.json'));
- return renderPage('snapshot',reviewPage(workspace,relative,...cursorArgs(args)));
+ if(args[0]!=='authority')return renderPage('snapshot',reviewPage(workspace,relative,...cursorArgs(args)));
+ const cursor=cursorArgs(args.slice(1));
+ const approved=JSON.parse(regular(confined(workspace,relative)));
+ const value=approved.normativeProjection;
+ if(!value||typeof value!=='object'||Array.isArray(value))throw Error('OBSERVED_SNAPSHOT_AUTHORITY_MISSING');
+ // Read the entire original normative projection, not a summary or
+ // slice-filtered substitute. The raw snapshot still serves the exact text artifacts.
+ return renderPage('snapshot authority',pageTextBytes(Buffer.from(JSON.stringify(value)),...cursor,8192));
 }
 function readReservedFilePage(config,action,args){
  const cursor=cursorArgs(args);

@@ -53,6 +53,21 @@ test('isolated helper calls only the official controller with observed child and
   args=page.nextCommand===null?null:page.nextCommand.split(' ').slice(-2);
  }while(args);
  assert.equal(joined,rawApproved);
+ const expanded=JSON.parse(rawApproved);
+ expanded.normativeProjection={global:{terms:'ação'.repeat(5400)},deliveries:[{details:'実際'.repeat(2800)}]};
+ fs.writeFileSync(approved,JSON.stringify(expanded)+'\n');
+ let authorityArgs=[],normative='',authorityPages=0;
+ do{
+  const out=execFileSync(process.execPath,['../native-handoff.mjs','snapshot','authority',...authorityArgs],{encoding:'utf8'});
+  const sep=out.indexOf('\n'),page=JSON.parse(out.slice(0,sep)),body=out.slice(sep+1,-1);
+  assert.ok(Buffer.byteLength(body)<=8192);normative+=body;authorityPages++;
+  assert.ok(page.nextCommand===null||page.nextCommand.startsWith('node ../native-handoff.mjs snapshot authority '));
+  authorityArgs=page.nextCommand===null?null:page.nextCommand.split(' ').slice(-2);
+ }while(authorityArgs);
+ assert.ok(authorityPages>1);
+ assert.deepEqual(JSON.parse(normative),expanded.normativeProjection);
+ assert.equal(normative,JSON.stringify(expanded.normativeProjection));
+ assert.throws(()=>execFileSync(process.execPath,['../native-handoff.mjs','snapshot','authority','8192','0'.repeat(64)],{stdio:'pipe'}),/REVIEW_PAGE_CURSOR/);
 
  const row=(method,params,context)=>({payload:{method,params:{threadId:'parent',turnId:'turn',...params}},context});
  const command=(id,command,output)=>row('item/completed',{item:{id,type:'commandExecution',command,exitCode:0,cwd:workspace,aggregatedOutput:JSON.stringify(output)}});
