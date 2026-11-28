@@ -1,13 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {stagePrompt,nativeCoverageRepairPrompt} from '../workflow.mjs';
+import {stagePrompt,nativeCoverageRepairPrompt,planApproverPrompt} from '../workflow.mjs';
 const manifest={workspace:'/isolated/workspace',codexHome:'/isolated/home/.codex',profile:{roles:Object.fromEntries(['execute_check','formal_validate','plan_review'].map(r=>[r,{model:'gpt-test',effort:'high'}]))},runnerContract:{path:'/isolated/source/runner.toml',sha256:'a'.repeat(64)}};
 const authority={specPath:'/isolated/workspace/specs/import'};
-test('reading guard preserves state-sensitive rereads and independent child fidelity',()=>{
+const executionAuthority={...authority,lifecycle:{exitCode:0,output:{lifecycle_status:'ready'}},current:{exitCode:0,output:{state:'ACTIVE',normalHandoff:{operation:'EXECUTE_SLICE',slice:'slice-01'}}}};
+test('planning preserves state-sensitive reads without leaking native-only requirements',()=>{
  for(const operation of ['INIT','READINESS','PLAN','REVIEW_PLAN']){
   const p=stagePrompt({manifest,operation,authority,plan:{candidateExecutionRoot:'/isolated/draft',captureSha256:'sha256:'+'b'.repeat(64)}});
-  for(const text of ['mesmo contexto','mesmo estado confirmado','saída integral já persistida','mudança, truncamento, dúvida de identidade ou contexto novo','selecione campos necessários','leitura integral exigida pelo contrato','mensagem de cada filho delegado','leitura do coordenador não conta como leitura do filho'])assert(p.includes(text),operation+': '+text);
+  for(const text of ['mesmo contexto','mesmo estado confirmado','saída integral já persistida','mudança, truncamento, dúvida de identidade ou contexto novo','campos necessários','leitura do coordenador não conta como leitura do filho'])assert(p.includes(text),operation+': '+text);
+  assert.match(p,/não exija contrato\/checksum do runner nativo/);
+  assert.doesNotMatch(p,/verify-native|bind-native|capture-native|shasum/);
  }
+});
+test('author and independent review require concrete admissible evidence for each obligation',()=>{
+ for(const operation of ['PLAN','REVIEW_PLAN']){
+  const p=stagePrompt({manifest,operation,authority,plan:{candidateExecutionRoot:'/isolated/draft',captureSha256:'sha256:'+'b'.repeat(64)}});
+  assert.match(p,/asserção concreta|asserção\/teste/);
+  assert.match(p,/não prova cobertura|não demonstra cobertura/);
+ }
+ assert.match(planApproverPrompt({requirements:'requirement',capture:{snapshot:{}}}),/não esteja descrita em uma asserção existente concreta ou planejada em teste que o dono está autorizado a modificar/);
 });
 test('PLAN preserves official structure and explicit canonical YAML spacing without approval',()=>{
  const p=stagePrompt({manifest,operation:'PLAN',authority,plan:{candidateExecutionRoot:'/isolated/draft'}});
@@ -22,12 +33,12 @@ test('delegated validation retains complete candidate runner contract and stoppi
  assert(p.includes('arquivo COMPLETO por cat direto'));assert(p.includes('max_output_tokens 20000'));assert(p.includes(manifest.runnerContract.sha256));assert(p.includes('leitura do coordenador não conta como leitura do filho'));assert(p.includes('Não altere implementação. Pare antes CLOSE'));
 });
 test('native identity operations preserve transport stdout and forbid evidentiary replay',()=>{
- const p=stagePrompt({manifest,operation:'INIT',authority});
+ const p=stagePrompt({manifest,operation:'EXECUTE_SLICE',authority:executionAuthority});
  for(const text of ['Para reserve-dispatch e bind-native','chamada canônica direta de Node','argumentos literais e stdout disponível no transporte','sem redirecionamento, encadeamento ou composição','não dispensa quoting seguro quando necessário','Não repita operações já concluídas só para coletar logs','se a saída oficial faltar, preserve o estado e pare bloqueado'])assert(p.includes(text),text);
 });
 
 test('begin retains original receipt and handle without replay or renewed budget',()=>{
- const p=stagePrompt({manifest,operation:'INIT',authority});
+ const p=stagePrompt({manifest,operation:'EXECUTE_SLICE',authority:executionAuthority});
  for(const text of ['arquivo privado novo e exclusivo sob o TMPDIR autorizado','stdout original integral','sem sobrescrever outro recibo','readback/parse JSON','antes de qualquer próxima operação Sentinel','recibo original integral foi observado mas ainda não salvo','use somente o handle real com resume oficial','Nunca repita begin para recuperar handle','nem reconstrua recibo por inferência','Saída ausente, truncada, conflitante','não renovam prazo, orçamento ou tentativa','envelope {handle,...}','preserve esse stdout bruto integral','exatamente o campo handle extraído por parse','outro arquivo privado novo e exclusivo para --handle, não o envelope inteiro','sem inferir, acrescentar ou alterar campos','não autoriza redirecionar reserve-dispatch/bind-native','sem redirecionamento, encadeamento ou composição','Node como último comando da shell'])assert(p.includes(text),text);
 });
 
@@ -41,7 +52,7 @@ test('execution and close route to exact already-installed skill entrypoints',()
 });
 
 test('capture envelope keeps original final response string and requires real completion',()=>{
- const p=stagePrompt({manifest,operation:'INIT',authority});
+ const p=stagePrompt({manifest,operation:'EXECUTE_SLICE',authority:executionAuthority});
  for(const text of ['somente após conclusão real comprovada do filho','{agentId,status:"completed",finalResponse:<STRING original>}','finalResponse é uma string','nunca um objeto JSON','Não faça JSON.parse/stringify do conteúdo da resposta','serialize apenas o envelope externo','não fabrique completion','não repita o trabalho do filho'])assert(p.includes(text),text);
 });
 
@@ -52,7 +63,7 @@ test('PLAN finalizes structural readiness without granting approval or publicati
 });
 
 test('native handoff transmits official paths without reconstructing helper identity',()=>{
- const p=stagePrompt({manifest,operation:'INIT',authority});
+ const p=stagePrompt({manifest,operation:'EXECUTE_SLICE',authority:executionAuthority});
  for(const text of ['transmita literalmente verificationHelper, originFile e requestFile','retornados pela reserva oficial','não reconstrua nomes ou caminhos','sem substituir helpers','bind-native oficial','Não repita operações já concluídas'])assert(p.includes(text),text);
 });
 
