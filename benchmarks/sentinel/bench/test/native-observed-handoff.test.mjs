@@ -45,3 +45,18 @@ test('capture selects the exact literal, even if malformed; neither coordinator 
  assert.equal(select([...initial,bind,answer(malformed),term,activity('completed'),answer('{}')]).status,'uncertain');
  assert.equal(select([...initial,answer(malformed),term,activity('completed')]).status,'pending');
 });
+
+test('an observed stock bind can be followed by alias capture, but a copied or ambiguous identity cannot',()=>{
+ const stock=(agentId,overrides={})=>command('stock',`node ${runtime} bind-native --handle ${handleFile} --agent-id ${agentId}`,{
+  phase:'running',nextAction:'await-same-agent',agentId,originFile,...overrides});
+ const select=rows=>selectObservedCompletion(config,rows,helper,file);
+ const verdict=answer('{"result":{"status":"TESTS_PASS"}}');
+ const end=[verdict,term,activity('completed')];
+ assert.equal(select([...initial,stock('/root/actual')]).status,'pending');
+ assert.equal(select([...initial,stock('/root/actual'),...end]).completion.text,verdict.payload.params.item.text);
+ assert.equal(select([...initial,stock('/root/wrong'),...end]).status,'uncertain');
+ assert.equal(select([...initial,stock('/root/actual',{originFile:'/wrong'}),...end]).status,'uncertain');
+ assert.equal(select([...initial,stock('/root/actual'),bind,...end]).status,'uncertain');
+ const foreign=structuredClone(stock('/root/actual'));foreign.payload.params.item.command+=' && echo fake';
+ assert.equal(select([...initial,foreign,...end]).status,'pending');
+});

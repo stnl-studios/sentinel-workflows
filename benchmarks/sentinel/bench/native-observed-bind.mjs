@@ -159,17 +159,35 @@ export function bindFromObservedScope(file,spawn=spawnSync){
   requestSha256:result.reservation.requestSha256,dispatchId:result.reservation.dispatchId,
  }};
 }
+function stockBindInvocation(tokens,scope){
+ if(!tokens||tokens.length!==7||!['node',process.execPath].includes(tokens[0])||
+   tokens[1]!==scope.runtime||tokens[2]!=='bind-native')return null;
+ const args=new Map([[tokens[3],tokens[4]],[tokens[5],tokens[6]]]);
+ return args.get('--handle')===scope.handleFile?args.get('--agent-id')??null:null;
+}
 export function selectObservedCompletion(config,rows,helper,file){
+ let ambiguous=false;
  const accepted=rows.flatMap((r,index)=>{
   const p=r.payload?.params,i=p?.item,t=literalTokens(i?.command);
   if(r.payload?.method!=='item/completed'||p.threadId!==config.parentThreadId||i?.type!=='commandExecution'||
     i.exitCode!==0||i.cwd!==config.workspace)return [];
-  let result;try{result=JSON.parse(i.aggregatedOutput);}catch{return [];}
-  if(observedHandoffScope(t,result,{helper,action:'bind'})!==file)return [];
-  const proof=replayObservedBinding(config,rows.slice(0,index),result);
-  return proof&&proof.parentTurnId===p.turnId?[proof]:[];
+  const stock=stockBindInvocation(t,config.scope);
+  let result;try{result=JSON.parse(i.aggregatedOutput);}catch{if(stock)ambiguous=true;return [];}
+  if(observedHandoffScope(t,result,{helper,action:'bind'})===file){
+   const proof=replayObservedBinding(config,rows.slice(0,index),result);
+   return proof&&proof.parentTurnId===p.turnId?[proof]:[];
+  }
+  if(!stock)return [];
+  // The installed controller can bind directly. Accept its exact fresh
+  // binding only where the reservation and provider start identify the same
+  // child; accepting a mixed route must never trust a copied agent ID alone.
+  const proof=observe(config,rows.slice(0,index),null);
+  if(proof.status!=='observed'||proof.parentTurnId!==p.turnId||proof.agentId!==stock||
+     result.phase!=='running'||result.nextAction!=='await-same-agent'||
+     result.agentId!==stock||result.originFile!==proof.reservation.originFile){ambiguous=true;return [];}
+  return [proof];
  });
- if(accepted.length!==1)return {status:accepted.length?'uncertain':'pending'};
+ if(accepted.length!==1||ambiguous)return {status:accepted.length||ambiguous?'uncertain':'pending'};
  const proof=accepted[0];
  if(rows.some(r=>r.payload?.method==='turn/completed'&&r.payload.params?.threadId===config.parentThreadId&&
    r.payload.params.turn?.id===proof.parentTurnId))return {status:'ended'};
