@@ -133,6 +133,22 @@ test('isolated helper calls only the official controller with observed child and
   assert.throws(()=>readAlias(action,'other/path'),/OBSERVED_READ_CURSOR/);
   assert.throws(()=>readAlias(action,'8192','f'.repeat(64)),/REVIEW_PAGE_CURSOR/);
  }
+ const [single,singleBody]=parsePage(readAlias('request','full'));
+ assert.equal(single.offset,0);assert.equal(single.nextCommand,null);assert.equal(single.sha256,sha256(request));
+ assert.equal(singleBody,request);assert.equal(single.end,Buffer.byteLength(request));
+ assert.throws(()=>readAlias('origin','full'),/OBSERVED_READ_CURSOR/);
+ assert.throws(()=>readAlias('request','full','8192'),/OBSERVED_READ_CURSOR/);
+ const large=JSON.stringify({real:'ação'.repeat(10000)})+'\n';
+ const largeHash='sha256:'+sha256(large),smallOrigin=fs.readFileSync(originFile),reservation=rows.find(r=>r.payload.params?.item?.id==='reserve').payload.params.item;
+ const originalReservation=reservation.aggregatedOutput;
+ fs.writeFileSync(requestFile,large);fs.writeFileSync(originFile,JSON.stringify({...JSON.parse(smallOrigin),requestSha256:largeHash}));
+ reservation.aggregatedOutput=JSON.stringify({...JSON.parse(originalReservation),requestSha256:largeHash});flush();
+ const [largeFirst,largeText]=parsePage(readAlias('request','full'));
+ assert.equal(largeFirst.bytes,Buffer.byteLength(large));assert.equal(largeFirst.end,Buffer.byteLength(largeText));
+ assert.match(largeFirst.nextCommand,/^node \.\.\/native-handoff\.mjs request round-1 [1-9][0-9]*$/);
+ assert.ok(largeFirst.end<9000);assert.equal(largeFirst.sha256,largeHash.slice(7));
+ fs.writeFileSync(requestFile,request);fs.writeFileSync(originFile,smallOrigin);reservation.aggregatedOutput=originalReservation;flush();
+
  assert.throws(()=>readAlias('request','round-2','8192'),/OBSERVED_REQUEST_PAGE_ROUND/);
  assert.throws(()=>readAlias('request','round-1','-1'),/OBSERVED_READ_CURSOR/);
  assert.throws(()=>readAlias('request','round-1','9999999999999999999'),/REVIEW_PAGE_CURSOR/);
@@ -140,6 +156,7 @@ test('isolated helper calls only the official controller with observed child and
  fs.writeFileSync(requestFile,request+' ');
  assert.throws(()=>readAlias('request','round-1','8192'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
  assert.throws(()=>readAlias('request'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
+ assert.throws(()=>readAlias('request','full'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
  fs.writeFileSync(requestFile,request);
  const startEvent=rows.pop();flush();
  assert.throws(()=>readAlias('request'),/OBSERVED_READ_PENDING/);
