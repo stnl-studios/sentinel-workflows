@@ -243,7 +243,8 @@ test('benchmark same verifier recovers required reads without replaying the nati
   assert.equal(page.sha256,createHash('sha256').update(expected).digest('hex'));
   assert.deepEqual(Buffer.from(stdout.slice(split+1,-1)),expected);
  }
- assert.match(requestHeader.artifactRecoveryInstruction,/recupere somente a leitura falha pelo alias no mesmo turno antes do parecer/u);
+ assert.match(requestHeader.artifactRecoveryInstruction,/Leia cada fonte obrigatória até nextCommand=null antes do parecer/u);
+ assert.match(requestHeader.artifactRecoveryInstruction,/corrija só a leitura na mesma autoridade e no mesmo turno/u);
  assert.match(requestHeader.artifactRecoveryInstruction,/não repita verify-native nem abra outro verificador/u);
  await assert.rejects(artifact('../shared/requirements.md'),/OBSERVED_ARTIFACT_CATEGORY/u);
  await assert.rejects(artifact('foreigner'),/OBSERVED_ARTIFACT_NOT_INDEXED/u);
