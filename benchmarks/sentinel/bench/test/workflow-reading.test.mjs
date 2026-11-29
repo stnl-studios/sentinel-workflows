@@ -215,3 +215,23 @@ test('same-verifier artifact recovery is included in the exact native spawn inst
  }
  assert.doesNotMatch(stagePrompt({manifest:m,operation:'INIT',authority}),/native-handoff\.mjs artifact (?:requirements|acceptance_criteria)/u);
 });
+
+
+test('native successor tells its own verifier to finish concrete review without inheriting rejected judgment',t=>{
+ const base=fileURLToPath(new URL('../../../../benchmark-temp/',import.meta.url));
+ const tmpDir=fs.mkdtempSync(path.join(base,'offline-successor-prompt-'));
+ t.after(()=>fs.rmSync(tmpDir,{recursive:true}));
+ const m={...manifest,tmpDir,deadline:Date.now()+12000,nativeHandoffAlias:true};
+ for(const operation of ['EXECUTE_SLICE','APPLY_FINDINGS','VALIDATE_SLICE']){
+  const a={...executionAuthority,current:{exitCode:0,output:{...executionAuthority.current.output,
+   normalHandoff:{operation,slice:'slice-01'}}}};
+  const nativeScope={workspace:m.workspace,runtime:'/isolated/controller.mjs',handleFile:'/isolated/handle.json'};
+  const p=stagePrompt({manifest:m,operation,authority:a,nativeScope:{...nativeScope,successor:{operationAttemptId:'previous',episodeId:'native'}}});
+  assert.match(p,/rejeição anterior não comprova nenhuma leitura do novo filho/);
+  assert.match(p,/código, testes, diff e prova da dependência exigida.*antes da receita/);
+  assert.match(p,/única chamada autorizada de verify-native, use correctionFeedback do próprio controlador/);
+  assert.match(p,/não adote o parecer anterior.*termine as inspeções obrigatórias.*BLOCKED por impedimento concreto ou prazo vencido/);
+  assert.match(p,/devolva o mesmo JSON validado sem reescrever nem anexar texto/);
+  assert.doesNotMatch(stagePrompt({manifest:m,operation,authority:a,nativeScope}),/rejeição anterior não comprova nenhuma leitura/);
+ }
+});

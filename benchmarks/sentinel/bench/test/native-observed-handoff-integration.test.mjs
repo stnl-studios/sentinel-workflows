@@ -64,11 +64,20 @@ test('isolated helper calls only the official controller with observed child and
  }while(args);
  assert.equal(joined,rawApproved);
  const expanded=JSON.parse(rawApproved);
- expanded.normativeProjection={global:{terms:'ação'.repeat(5400)},deliveries:[{details:'実際'.repeat(2800)}]};
+ expanded.normativeProjection={global:{terms:'ação'.repeat(5000)},deliveries:[{details:'実際'.repeat(2800)}]};
  const artifact='ação'.repeat(4700)+'\n';
  expanded.reviewedArtifacts.push({path:'plans/slice-02.md',utf8:artifact,sha256:'sha256:'+sha256(artifact)});
  fs.writeFileSync(approved,JSON.stringify(expanded)+'\n');
- let authorityArgs=[],normative='',authorityPages=0;
+ const readProjection=(...args)=>execFileSync(process.execPath,['../native-handoff.mjs','snapshot','authority',...args],{encoding:'utf8',stdio:'pipe'});
+ const projection=JSON.stringify(expanded.normativeProjection);
+ assert.ok(Buffer.byteLength(projection)>8192&&Buffer.byteLength(projection)<49152);
+ const entireProjection=readProjection(), nl=entireProjection.indexOf('\n');
+ const projectionHeader=JSON.parse(entireProjection.slice(0,nl));
+ assert.deepEqual([projectionHeader.offset,projectionHeader.end,projectionHeader.next,projectionHeader.nextCommand,projectionHeader.sha256],
+  [0,Buffer.byteLength(projection),null,null,sha256(projection)]);
+ assert.equal(entireProjection.slice(nl+1,-1),projection);
+ assert.throws(()=>readProjection('paged','1'),/OBSERVED_READ_CURSOR/);
+ let authorityArgs=['paged'],normative='',authorityPages=0;
  do{
   const out=execFileSync(process.execPath,['../native-handoff.mjs','snapshot','authority',...authorityArgs],{encoding:'utf8'});
   const sep=out.indexOf('\n'),page=JSON.parse(out.slice(0,sep)),body=out.slice(sep+1,-1);
