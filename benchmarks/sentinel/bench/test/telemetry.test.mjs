@@ -141,6 +141,22 @@ test('native review binds separately dispatched siblings by their exact public p
   if(mode==='different-turns')assert.equal(second.roleEvidence[0].parentTurnId,'b');
  }
 });
+test('review role follows an observed existing child across bounded review retries',async t=>{
+ for(const mode of ['resume','missing-interaction','missing-completion','unanchored','wrong-path','wrong-stage','sibling','duplicate-start','before-dispatch']){
+  const dispatch=(turnId,stage='REVIEW_PLAN')=>({payload:{method:'benchmark/dispatch',params:{threadId:'p',turnId,context:{stage}}}});
+  const activity=(turnId,kind,agentThreadId='c',agentPath='/root/arbitrary')=>({payload:{method:'item/completed',params:{threadId:'p',turnId,item:{type:'subAgentActivity',agentThreadId,agentPath,kind}}}});
+  const events=[dispatch('a'),...(mode==='unanchored'?[]:[activity('a','started'),activity('a','completed')])];
+  const retry=[...(mode==='missing-interaction'?[]:[activity('b',mode==='duplicate-start'?'started':'interacted','c',mode==='wrong-path'?'/root/other':'/root/arbitrary')]),...(mode==='missing-completion'?[]:[activity('b','completed')])];
+  const b=dispatch('b',mode==='wrong-stage'?'EXECUTE_SLICE':'REVIEW_PLAN');
+  events.push(...(mode==='before-dispatch'?[...retry,b]:[b,...retry]));
+  if(mode==='sibling')events.push(activity('b','started','other','/root/other'));
+  const f=await fixture(t,[meta('p'),meta('c','p','/root/arbitrary'),...(mode==='sibling'?[meta('other','p','/root/other')]:[])],events);
+  const r=await collectUsage({...f,roleAuthority:'native',rootThreads:[{threadId:'p',role:'coordinator',stage:'REVIEW_PLAN'}]});
+  const child=r.threadTree.find(x=>x.threadId==='c');
+  assert.equal(child.role,mode==='resume'?'plan_review':'unknown',mode);
+  if(mode==='resume')assert.deepEqual(child.roleEvidence.map(x=>x.parentTurnId),['a','b']);
+ }
+});
 test('native review refuses ambiguous siblings, wrong stage, wrong parent and conflicting declarations',async t=>{
  for(const kind of ['siblings','stage','parent','declarations','dispatch']){
  const records=[meta('p'),meta('c',kind==='parent'?'other':'p','/root/plan_review'),rec('r',u(),{thread_id:'c'})];

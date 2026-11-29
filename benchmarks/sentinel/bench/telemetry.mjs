@@ -98,15 +98,26 @@ function reviewRoleFor({threadId,parents,paths,metadata,rootThreads,eventScopes,
  const dispatches=eventScopes.filter(e=>e.explicit&&e.threadId===parent);
  const activity=reviewActivities.filter(e=>e.parent===parent),childEvents=activity.filter(e=>e.child===threadId);
  if(activity.length){
-  const turns=new Set(childEvents.map(e=>e.turn)),turn=childEvents[0]?.turn;
-  const sameTurn=activity.filter(e=>e.turn===turn),dispatch=dispatches.filter(e=>e.turnId===turn);
-  const conflict=stages.length!==1||turns.size!==1||typeof turn!=='string'||!turn||
-   paths.length!==1||childEvents.some(e=>e.path!==paths[0])||
-   !childEvents.some(e=>e.kind==='started')||!childEvents.some(e=>e.kind==='completed')||
-   sameTurn.some(e=>e.child!==threadId)||dispatch.length===0||dispatches.some(e=>e.context.stage!=='REVIEW_PLAN');
-  const evidence=conflict?[]:[{kind:'observed-review-turn-and-unique-child',parentThreadId:parent,parentTurnId:turn,stage:'REVIEW_PLAN',childThreadId:threadId,
-   dispatchSources:dispatch.map(e=>e.source),activitySources:childEvents.map(e=>e.source),limitation:'Role attribution only; official plan approval and byte binding require a separate gate.'}];
-  return {role:conflict?null:'plan_review',conflict,evidence};
+  const turns=[...new Set(childEvents.map(e=>e.turn))];
+  if(stages.length!==1||paths.length!==1||!turns.length||childEvents.some(e=>e.path!==paths[0])||
+   dispatches.some(e=>e.context.stage!=='REVIEW_PLAN'))return {role:null,conflict:true,evidence:[]};
+  const before=(a,b)=>a.file===b.file&&a.line<b.line;
+  const evidence=[];
+  for(const [index,turn] of turns.entries()){
+   const byTurn=childEvents.filter(e=>e.turn===turn),dispatch=dispatches.filter(e=>e.turnId===turn);
+   const start=byTurn.find(e=>e.kind===(index?'interacted':'started'));
+   const completion=byTurn.find(e=>e.kind==='completed'&&start&&before(start.source,e.source));
+   // An already-proven child may continue in a later dispatched review, but cannot start again.
+   if(typeof turn!=='string'||!turn||dispatch.length!==1||!start||!completion||
+    byTurn.some(e=>!before(dispatch[0].source,e.source)||(index>0&&e.kind==='started'))||
+    (index>0&&!before(evidence.at(-1).activitySources.at(-1),dispatch[0].source))||
+    activity.some(e=>e.turn===turn&&e.child!==threadId))return {role:null,conflict:true,evidence:[]};
+   evidence.push({kind:index?'observed-review-continuation-of-proven-child':'observed-review-turn-and-unique-child',
+    parentThreadId:parent,parentTurnId:turn,stage:'REVIEW_PLAN',childThreadId:threadId,
+    dispatchSources:dispatch.map(e=>e.source),activitySources:byTurn.map(e=>e.source),
+    limitation:'Role attribution only; official plan approval and byte binding require a separate gate.'});
+  }
+  return {role:'plan_review',conflict:false,evidence};
  }
  const conflict=stages.length!==1||siblings.size!==1||!siblings.has(threadId)||dispatches.some(e=>e.context.stage!=='REVIEW_PLAN');
  return {role:conflict?null:'plan_review',conflict,evidence:[{kind:'observed-parent-stage-and-unique-child',parentThreadId:parent,stage:'REVIEW_PLAN',childThreadId:threadId,rootDeclaration:declared,relationSources:metadata.filter(m=>m.threadId===threadId&&m.parentThreadId===parent).map(m=>m.source),dispatchSources:dispatches.map(e=>e.source),limitation:'Role attribution only; official plan approval and byte binding require a separate gate.'}]};
@@ -122,7 +133,7 @@ export async function collectUsage({sessionRoot,eventFiles=[],rootThreads=[],rol
  const nativeRecords=nativeRoleRecords(publicRows,sessionRoot,metadata,authorizedTempRoots,observedBindHelper);
  const reviewActivities=publicRows.flatMap(({row,source})=>{
   const p=row.payload?.params,i=p?.item;
-  return row.payload?.method==='item/completed'&&i?.type==='subAgentActivity'&&['started','completed'].includes(i.kind)?
+  return row.payload?.method==='item/completed'&&i?.type==='subAgentActivity'&&['started','interacted','completed'].includes(i.kind)?
    [{parent:p.threadId,turn:p.turnId,child:i.agentThreadId,path:i.agentPath,kind:i.kind,source}]:[];
  });
  const ids=new Set([...roots.keys(),...metadata.map(m=>m.threadId),...responses.map(r=>r.threadId)].filter(Boolean)),threadTree=[];
