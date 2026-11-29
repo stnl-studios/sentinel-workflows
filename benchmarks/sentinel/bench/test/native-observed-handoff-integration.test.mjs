@@ -42,7 +42,7 @@ test('isolated helper calls only the official controller with observed child and
  const handle={format:'stnl-current-operation-handle-v1',operationId,ownershipToken:owner.ownershipToken,specPath};
  writeOnce(scope.raw,{owner:{...owner,operationRef:{operationId,allocationSha256:'sha256:'+'a'.repeat(64)}},handle,activationA0:activationId,activationA1:u('f'),phase:'working',nextAction:'reserve-dispatch'});
  writeOnce(scope.handleFile,handle);
- const originFile=path.join(workspace,'tmp/sentinel/base',operationId,'round-1.origin.json'),requestFile=originFile.replace('.origin.','.request.');
+ const originFile=path.join(workspace,'tmp/sentinel/04d903086b800445138978dd860828d149f127945e1ad859824ba8f7220683d5',operationId,'round-1.origin.json'),requestFile=originFile.replace('.origin.','.request.');
  fs.mkdirSync(path.dirname(originFile),{recursive:true});
  const request=JSON.stringify({real:'ação'.repeat(4300)})+'\n',requestSha256='sha256:'+sha256(request),dispatchId=u('f');
  fs.writeFileSync(requestFile,request);writeOnce(originFile,{owner,requestSha256,dispatchId,context:'実際'.repeat(1900)});
@@ -61,7 +61,8 @@ test('isolated helper calls only the official controller with observed child and
  // A prior handoff on the same long-lived parent must not contaminate communication proof.
  const previous={payload:{method:'benchmark/dispatch',params:{threadId:'parent',turnId:'past'}},context:{stage:operation}};
  fs.writeFileSync(eventsFile,JSON.stringify(previous)+'\n');
- const cmds=stageObservedBind(m,scope,eventsFile,'parent',Date.now()+12000,2);
+ const deadline=Date.now()+120000;
+ const cmds=stageObservedBind(m,scope,eventsFile,'parent',deadline,2);
  assert.deepEqual(cmds,{bind:'node ../native-handoff.mjs bind',capture:'node ../native-handoff.mjs capture'});
  const approved=path.join(specPath,'execution/approved-preparation.json');
  fs.mkdirSync(path.dirname(approved),{recursive:true});
@@ -159,6 +160,7 @@ test('isolated helper calls only the official controller with observed child and
    const [page,body]=parsePage(readAlias(action,...readArgs));
    if(action==='request'&&current===0){
     assert.equal(page.inspectEvidenceCommand,[process.execPath,scope.runtime,'inspect-evidence','--origin-file',originFile,'--delivery-id',deliveryId].map(x=>"'"+x+"'").join(' '));
+    assert.equal(page.verifyNativeCommand,'node ../native-handoff.mjs verify-native');
     assert.deepEqual(page.canonicalArtifactCommands,{requirements:'node ../native-handoff.mjs artifact requirements',acceptance_criteria:'node ../native-handoff.mjs artifact acceptance_criteria'});
     assert.equal(page.approvedArtifactCommands.sliceTasks,'node ../native-handoff.mjs snapshot artifact tasks/slice-02.md');
     assert.match(page.artifactRecoveryInstruction,/snapshot artifact.*não para categorias/);
@@ -206,6 +208,7 @@ test('isolated helper calls only the official controller with observed child and
  fs.writeFileSync(requestFile,request);
  const startEvent=rows.pop();flush();
  assert.throws(()=>readAlias('request'),/OBSERVED_READ_PENDING/);
+ assert.throws(()=>readAlias('verify-native'),/OBSERVED_READ_PENDING/);
  rows.push(startEvent);flush();
  const calls=[],reply=value=>({status:0,stdout:JSON.stringify(value)});
  const bound={phase:'running',agentId,originFile,nextAction:'await-same-agent'};
@@ -220,6 +223,25 @@ test('isolated helper calls only the official controller with observed child and
  assert.deepEqual(aliasBind,{...bind,benchmarkScopeFile:file});
  const pinnedAliasFrame=action=>`/bin/zsh -lc "'${process.execPath}' '../native-handoff.mjs' '${action}'"`;
  rows.push(command('bind',pinnedAliasFrame('bind'),aliasBind));flush();
+ // v58 Basic2 Import2: the generated invocation dropped "824" from the
+ // actual origin directory. Verify exact selection without running a model.
+ const wrongOrigin=originFile.replace('e1ad859824ba8','e1ad859ba8');
+ const verified=path.join(tmpDir,'verify-attempted.json'),stockArgs=['verify-native','--origin-file',originFile,'--bind-wait-until',String(deadline)];
+ fs.writeFileSync(scope.runtime,`import fs from 'node:fs';const a=process.argv.slice(2);
+ if(a[0]!=='verify-native')process.exit(91);
+ if(!fs.existsSync(a[2])){console.error('ENOENT');process.exit(1);}
+ if(JSON.stringify(a)!==${JSON.stringify(JSON.stringify(stockArgs))})process.exit(92);
+ fs.writeFileSync(${JSON.stringify(verified)},JSON.stringify(a),{flag:'wx'});
+ console.log(JSON.stringify({status:'completed'}));`);
+ assert.throws(()=>execFileSync(process.execPath,[scope.runtime,'verify-native','--origin-file',wrongOrigin,'--bind-wait-until',String(deadline)],{stdio:'pipe'}),/ENOENT/);
+ assert.equal(fs.existsSync(verified),false);
+ assert.throws(()=>readAlias('verify-native',wrongOrigin),/OBSERVED_HANDOFF_ALIAS_ARGS/);
+ fs.writeFileSync(requestFile,request+' ');
+ assert.throws(()=>readAlias('verify-native'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
+ assert.equal(fs.existsSync(verified),false);
+ fs.writeFileSync(requestFile,request);
+ assert.deepEqual(JSON.parse(readAlias('verify-native')),{status:'completed'});
+ assert.deepEqual(JSON.parse(fs.readFileSync(verified)),stockArgs);
  assert.throws(()=>captureObservedScope(file,helper,()=>assert.fail('pending called controller')),/OBSERVED_CAPTURE_PENDING/);
  const literal='{"format":"stnl-current-native-judgment-v1","result":{}}}';
  rows.push(
@@ -227,6 +249,7 @@ test('isolated helper calls only the official controller with observed child and
   row('turn/completed',{threadId:'child',turn:{id:'child-turn',status:'completed'}}),activity('completed'),
  );
  flush();
+ assert.throws(()=>readAlias('verify-native'),/OBSERVED_READ_ENDED/);
  const captured=captureObservedScope(file,helper,(exe,args)=>{
   calls.push(args);assert.equal(exe,process.execPath);
   assert.deepEqual(args.slice(0,4),[scope.runtime,args[1],'--handle',scope.handleFile]);

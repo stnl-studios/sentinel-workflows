@@ -328,6 +328,7 @@ function readReservedFilePage(config,action,args){
  const slice=config.scope.slice;
  const extra=action==='request'&&cursor[0]===0?{inspectEvidenceCommand:
   [process.execPath,config.scope.runtime,'inspect-evidence','--origin-file',observed.reservation.originFile,'--delivery-id',config.scope.deliveryId].map(quote).join(' '),
+  verifyNativeCommand:commandFor('verify-native'),
   canonicalArtifactCommands:{requirements:commandFor('artifact requirements'),acceptance_criteria:commandFor('artifact acceptance_criteria')},
   approvedArtifactCommands:{plan:commandFor('snapshot artifact plan.md'),tasks:commandFor('snapshot artifact tasks.md'),
    ...(/^slice-[0-9]{2,}$/u.test(slice)?{slicePlan:commandFor('snapshot artifact plans/'+slice+'.md'),
@@ -386,7 +387,7 @@ export async function runNativeHandoffAlias(workspace,helper,expectedContractHas
  try{
   const action=process.argv[2];
   const reads=['snapshot','request','origin','artifact','observation'];
-  if(!['bind','capture','contract-check',...reads].includes(action)||(!reads.includes(action)&&process.argv.length!==3)||
+  if(!['bind','capture','contract-check','verify-native',...reads].includes(action)||(!reads.includes(action)&&process.argv.length!==3)||
      fs.realpathSync(process.cwd())!==workspace||path.resolve(process.argv[1])!==aliasPath(workspace))
    throw Error('OBSERVED_HANDOFF_ALIAS_ARGS');
   if(action==='contract-check'){
@@ -397,6 +398,16 @@ export async function runNativeHandoffAlias(workspace,helper,expectedContractHas
    process.stdout.write('runner-contract.toml: OK\n');return;
   }
   const {file}=JSON.parse(regular(activePath(workspace),{max:65536}));
+  if(action==='verify-native'){
+   const config=readObservedBindScope(file);
+   const {reservation}=readBoundReservation(config);
+   // Forward the exact reservation and original deadline to the stock
+   // verifier. It alone admits the recipe and owns its publication lock.
+   const run=spawnSync(process.execPath,[config.scope.runtime,'verify-native','--origin-file',
+    reservation.originFile,'--bind-wait-until',String(config.deadline)],{cwd:workspace,stdio:'inherit'});
+   if(run.error)throw run.error;
+   process.exitCode=run.status??1;return;
+  }
   if(reads.includes(action)){
    const config=readObservedBindScope(file),args=process.argv.slice(3);
    process.stdout.write(action==='snapshot'?readApprovedSnapshotPage(config,args):
