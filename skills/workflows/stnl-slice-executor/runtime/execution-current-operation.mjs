@@ -1365,7 +1365,8 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
     blockedRevalidation(image,op.owner.slice,op.owner.operation,{activeOwner:op.owner});
   if(!same(image.activation,origin.admission.reservedActivation))
     fail('STALE_BASE','native reservation changed before recipe');
-  const requestBefore=(await readOwnedFile(path.join(op.root,`round-${round}.request.json`))).bytes;
+  const requestFile=path.join(op.root,`round-${round}.request.json`);
+  const requestBefore=(await readOwnedFile(requestFile)).bytes;
   if(origin.responseVariant===NATIVE_JUDGMENT_VARIANT && origin.requestSha256!==sha(requestBefore))
     fail('EVIDENCE_STALE','native request changed before recipe');
   const request=parseCurrentJson(requestBefore.toString('utf8'));
@@ -1451,7 +1452,7 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
       result.checks,origin.verification.recipeSha256);
     fail('EVIDENCE_STALE',`product changed during native recipe; divergence preserved at ${divergenceFile}`);
   }
-  const requestBytes=(await readOwnedFile(path.join(op.root,`round-${round}.request.json`))).bytes;
+  const requestBytes=(await readOwnedFile(requestFile)).bytes;
   if(!requestBytes.equals(requestBefore)) fail('EVIDENCE_STALE','native request changed during recipe');
   if(origin.responseVariant===NATIVE_JUDGMENT_VARIANT && origin.requestSha256!==sha(requestBytes))
     fail('EVIDENCE_STALE','native request changed before observation');
@@ -1478,8 +1479,14 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
         recipe.resolved.checks[index].args[argIndex])===path.resolve(op.context.productRoot,file.path))))
       .map(({path,sha256})=>({testPath:path,testedFileSha256:sha256}))
     : null;
+  // Tool output only: put the remaining action beside the recipe result.
+  // This authenticates no reading and does not alter persisted proof or authority.
+  const independentReview=origin.responseVariant===NATIVE_JUDGMENT_VARIANT?{
+    requestFile,
+    instruction:'Recipe completion is not a verdict. Before responding, finish authorized reads that remain: the bound request, approved Plan/Tasks and SPEC criteria, scoped product diff, code and tests. Do not repeat the recipe. Report BLOCKED only for a concrete impediment, not a read you have not attempted.',
+  }:null;
   return {status:'completed',agentId,commands:result.checks.map(item=>({command:verificationCommand(item.request),exit:item.exit})),
-    observationFile,...(coverageProofFiles?{coverageProofFiles}:{}),...(result.format==='stnl-runner-verification-v1'?{replayContext:'legacy-unbound',diagnostic:'Legacy completed verification has no environment/executable fingerprint. Continue only the original same-operation capture with its original observed result, or preserve and diagnose; do not delete output or rerun checks.'}:{}),...(correctionFeedback?{correctionFeedback}:{})};
+    observationFile,...(independentReview?{independentReview}:{}),...(coverageProofFiles?{coverageProofFiles}:{}),...(result.format==='stnl-runner-verification-v1'?{replayContext:'legacy-unbound',diagnostic:'Legacy completed verification has no environment/executable fingerprint. Continue only the original same-operation capture with its original observed result, or preserve and diagnose; do not delete output or rerun checks.'}:{}),...(correctionFeedback?{correctionFeedback}:{})};
 }
 
 // Local draft-envelope check BEFORE the agent's first concluded response.

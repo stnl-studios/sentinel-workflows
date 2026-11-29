@@ -1006,6 +1006,37 @@ test('Initial concluded semantic EXECUTE refusal publishes and resumes the same 
   assert.equal(JSON.parse(await fs.readFile(next.requestFile)).round,2);
 });
 
+test('completed native recipe exposes the remaining independent review in the same bound request',async t=>{
+  const scratchRoot=await fs.mkdtemp(path.join(process.env.TMPDIR??path.join(repo,'tmp'),'native-review-reminder-'));
+  t.after(()=>fs.rm(scratchRoot,{recursive:true,force:false}));
+  const f=await fixture({scratchRoot});
+  await installCurrentInitial(f);
+  const {started,dispatch}=await reserved(f,'stnl-current-native-judgment-v1');
+  await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n');
+  await bindNative(started.handle,'controlled-independent-review');
+  const measured=await verifyNative(dispatch.originFile);
+  assert.equal(measured.status,'completed');
+  assert.ok(measured.commands.length&&measured.commands.every(x=>x.exit===0));
+  assert.deepEqual(measured.independentReview,{
+    requestFile:dispatch.requestFile,
+    instruction:'Recipe completion is not a verdict. Before responding, finish authorized reads that remain: the bound request, approved Plan/Tasks and SPEC criteria, scoped product diff, code and tests. Do not repeat the recipe. Report BLOCKED only for a concrete impediment, not a read you have not attempted.',
+  });
+  assert.equal((await resume(started.handle)).nextAction,'await-same-agent');
+  const observation=JSON.parse(await fs.readFile(measured.observationFile));
+  assert.equal(observation.format,'stnl-runner-verification-v3');
+  assert.equal(Object.hasOwn(observation,'independentReview'),false);
+  const {head,...result}=initialPayload(1,'BLOCKED');
+  result.commands=measured.commands;
+  result.blockers='The inspected authority has an unresolved external dependency.';
+  const toolResult=path.join(f.root,'review-reminder-blocked.json');
+  await fs.writeFile(toolResult,JSON.stringify({agentId:'controlled-independent-review',status:'completed',
+    finalResponse:JSON.stringify({format:'stnl-current-native-judgment-v1',result})})+'\n');
+  const captured=await captureNative(started.handle,toolResult);
+  assert.equal(captured.status,'BLOCKED');
+  assert.equal(captured.nextAction,'blocked');
+  assert.equal((await resume(started.handle)).nextAction,'blocked');
+});
+
 test('Initial valid BLOCKED is distinct from semantic refusal and remains outside recovery scope',async()=>{
   const f=await fixture();
   await installCurrentInitial(f);
