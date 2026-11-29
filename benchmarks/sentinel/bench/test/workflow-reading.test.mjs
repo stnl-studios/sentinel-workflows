@@ -207,11 +207,11 @@ test('same-verifier artifact recovery is included in the exact native spawn inst
    normalHandoff:{operation,slice:'slice-01'}}}};
   const nativeScope={workspace:m.workspace,runtime:'/isolated/controller.mjs',handleFile:'/isolated/handle.json'};
   const p=stagePrompt({manifest:m,operation,authority:a,nativeScope});
-  assert.match(p,/Passe literalmente ao próprio verificador no spawn:.*node \.\.\/native-handoff\.mjs artifact CATEGORIA/u);
-  assert.match(p,/comando composto termine com zero, recupere somente a leitura falha pelo alias no mesmo turno antes do parecer/u);
+  assert.match(p,/Passe literalmente ao próprio verificador no spawn:.*node \.\.\/native-handoff\.mjs artifact requirements e node \.\.\/native-handoff\.mjs artifact acceptance_criteria/u);
+  assert.match(p,/exit 0 de um comando composto, corrija só a leitura na mesma autoridade e no mesmo turno/u);
   assert.match(p,/não repita verify-native nem abra outro verificador/u);
   assert.match(p,/Recusa real de autoridade, escopo, acesso ou arquivo bloqueia/u);
-  assert.doesNotMatch(stagePrompt({manifest:m,operation,authority:a}),/native-handoff\.mjs artifact CATEGORIA/u);
+  assert.doesNotMatch(stagePrompt({manifest:m,operation,authority:a}),/native-handoff\.mjs artifact (?:requirements|acceptance_criteria)/u);
  }
- assert.doesNotMatch(stagePrompt({manifest:m,operation:'INIT',authority}),/native-handoff\.mjs artifact CATEGORIA/u);
+ assert.doesNotMatch(stagePrompt({manifest:m,operation:'INIT',authority}),/native-handoff\.mjs artifact (?:requirements|acceptance_criteria)/u);
 });
