@@ -1,3 +1,4 @@
+import {installNativeHandoffAlias} from '../native-observed-bind.mjs';
 import{test}from'node:test';import assert from'node:assert/strict';import fs from'node:fs';import path from'node:path';import{fileURLToPath}from'node:url';import{sha256}from'../core.mjs';import{collectRunnerContractProof}from'../runner-contract-proof.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../temp/runner-contract-tests');
 function fixture(t){fs.mkdirSync(root,{recursive:true});const base=fs.mkdtempSync(path.join(root,'test-'));t.after(()=>fs.rmSync(base,{recursive:true,force:true}));const file=path.join(base,'source/agents/codex/.codex/agents/stnl_validation_runner.toml');fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'model = "x"\ndeveloper_instructions = "expected"\n');const manifest={sourceRoot:path.join(base,'source')},usage={threadTree:[{threadId:'child',role:'execute_check'}]};return{base,file,manifest,usage,events:[]};}
@@ -136,5 +137,61 @@ test('short read needs exact working directory, frozen mirror and complete attri
   const result=collectRunnerContractProof(f);
   assert.equal(result.status,kind==='exact'?'MATCH':'INCOMPLETE',kind);
   if(kind==='exact')assert.equal(result.children[0].evidence[0].readKind,'short-exact-source-mirror');
+ }
+});
+
+function combinedMirror(t){
+ const f=fixture(t),m=f.manifest;
+ m.workspace=path.join(f.base,'workspace');fs.mkdirSync(m.workspace);
+ m.engineRoot=path.join(f.base,'engine-snapshot');fs.mkdirSync(m.engineRoot);
+ fs.writeFileSync(path.join(m.engineRoot,'native-observed-bind.mjs'),'// frozen engine helper fixture\n');
+ const bytes=fs.readFileSync(f.file,'utf8'),readAlias=path.join(f.base,'runner-contract.toml');
+ fs.writeFileSync(readAlias,bytes,{mode:0o444});
+ m.runnerContract={path:f.file,readAlias,sha256:sha256(bytes)};
+ m.nativeHandoffAlias=installNativeHandoffAlias(m);
+ const command="/bin/zsh -lc \"cat '../runner-contract.toml'\nnode ../native-handoff.mjs contract-check\"";
+ const ok='runner-contract.toml: OK\n',event=row(command,bytes+ok);
+ event.payload.params.item.cwd=m.workspace;f.events=[event];
+ return {...f,bytes,ok,alias:path.join(f.base,'native-handoff.mjs'),item:event.payload.params.item};
+}
+test('genuine combined short mirror and native checksum frame proves the complete contract',t=>{
+ const f=combinedMirror(t),r=collectRunnerContractProof(f);
+ assert.equal(r.status,'MATCH');
+ assert.equal(r.children[0].evidence[0].readKind,'short-exact-source-mirror-with-native-checksum');
+});
+test('combined short proof rejects other commands, incomplete output, tampered mirrors and helper aliases and wrong attribution',t=>{
+ for(const mode of ['checksum-only','truncated','extra-output','wrong-order','extra-command','wrong-read','wrong-helper','wrong-cwd','wrong-child','child-without-own-read','mutable-mirror','changed-mirror','mutable-helper','changed-helper','symlink-helper','unbound-helper','wrong-engine-path','nonzero']){
+  const f=combinedMirror(t),p=f.events[0].payload.params;
+  if(mode==='checksum-only')f.item.aggregatedOutput=f.ok;
+  if(mode==='truncated')f.item.aggregatedOutput=f.item.aggregatedOutput.slice(1);
+  if(mode==='extra-output')f.item.aggregatedOutput+='extra\n';
+  if(mode==='wrong-order')f.item.command='/bin/zsh -lc "node ../native-handoff.mjs contract-check\ncat \'../runner-contract.toml\'"';
+  if(mode==='extra-command')f.item.command=f.item.command.replace('\nnode','\ntrue\nnode');
+  if(mode==='wrong-read')f.item.command=f.item.command.replace('cat \'../','cat \'./');
+  if(mode==='wrong-helper')f.item.command=f.item.command.replace('node ../','node ./');
+  if(mode==='wrong-cwd')f.item.cwd=f.base;
+  if(mode==='wrong-child')p.threadId='parent';
+  if(mode==='child-without-own-read')f.usage.threadTree.push({threadId:'other-child',role:'formal_validate'});
+  if(mode==='mutable-mirror')fs.chmodSync(f.manifest.runnerContract.readAlias,0o644);
+  if(mode==='changed-mirror'){const file=f.manifest.runnerContract.readAlias;fs.unlinkSync(file);fs.writeFileSync(file,'wrong',{mode:0o444});}
+  if(mode==='mutable-helper')fs.chmodSync(f.alias,0o644);
+  if(mode==='changed-helper'){const text=fs.readFileSync(f.alias,'utf8');fs.unlinkSync(f.alias);fs.writeFileSync(f.alias,text+'// altered',{mode:0o444});}
+  if(mode==='symlink-helper'){fs.renameSync(f.alias,f.alias+'.elsewhere');fs.symlinkSync(f.alias+'.elsewhere',f.alias);}
+  if(mode==='unbound-helper')f.manifest.nativeHandoffAlias=false;
+  if(mode==='wrong-engine-path')f.manifest.engineRoot=f.base;
+  if(mode==='nonzero')f.item.exitCode=1;
+  assert.equal(collectRunnerContractProof(f).status,'INCOMPLETE',mode);
+ }
+});
+test('a genuine combined frame does not erase wrong-path full proof in either event order',t=>{
+ for(const reversed of [false,true]){
+  const f=combinedMirror(t),other=path.join(f.base,'stnl_validation_runner.toml');
+  fs.writeFileSync(other,f.bytes);
+  const wrong=row('cat '+other,f.bytes,{id:'wrong-path'});
+  f.events=reversed?[wrong,...f.events]:[...f.events,wrong];
+  const r=collectRunnerContractProof(f);
+  assert.equal(r.status,'MISMATCH');
+  assert.equal(r.children[0].evidence.length,2);
+  assert.equal(r.children[0].evidence.some(e=>e.readKind==='short-exact-source-mirror-with-native-checksum'),true);
  }
 });

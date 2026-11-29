@@ -34,13 +34,15 @@ export const NATIVE_OBSERVATION_READ='No filho independente, comece com node ../
 const aliasPath=workspace=>path.resolve(workspace,ALIAS);
 const activePath=workspace=>path.resolve(workspace,'../native-handoff-active.json');
 const commandFor=action=>`node ${ALIAS} ${action}`;
-export function installNativeHandoffAlias(m){
+export function nativeHandoffAliasSource(m){
  const helper=confined(m.engineRoot,'native-observed-bind.mjs');
  const expectedCwd=JSON.stringify(m.workspace);
  const expectedHash=m.runnerContract?.sha256??null;
  if(expectedHash!==null&&!/^[a-f0-9]{64}$/u.test(expectedHash))throw Error('OBSERVED_CONTRACT_HASH_INVALID');
- const source=`import {runNativeHandoffAlias} from ${JSON.stringify(pathToFileURL(helper).href)};\nawait runNativeHandoffAlias(${expectedCwd},${JSON.stringify(helper)},${JSON.stringify(expectedHash)});\n`;
- fs.writeFileSync(aliasPath(m.workspace),source,{flag:'wx',mode:0o444});
+ return `import {runNativeHandoffAlias} from ${JSON.stringify(pathToFileURL(helper).href)};\nawait runNativeHandoffAlias(${expectedCwd},${JSON.stringify(helper)},${JSON.stringify(expectedHash)});\n`;
+}
+export function installNativeHandoffAlias(m){
+ fs.writeFileSync(aliasPath(m.workspace),nativeHandoffAliasSource(m),{flag:'wx',mode:0o444});
  return true;
 }
 export function observedHandoffScope(tokens,value,{helper,action}){

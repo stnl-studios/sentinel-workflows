@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {confined,sha256} from './core.mjs';
+import {nativeHandoffAliasSource} from './native-observed-bind.mjs';
 const NAME='stnl_validation_runner.toml';
 const ROLES=new Set(['execute_check','formal_validate']);
 function canonicalFile(file){if(!path.isAbsolute(file))throw Error('absolute path required');const normalized=path.normalize(file);let current=path.parse(normalized).root;for(const part of normalized.slice(current.length).split(path.sep)){current=path.join(current,part);if(fs.lstatSync(current).isSymbolicLink())throw Error('symlink path');}return normalized;}
@@ -93,21 +94,36 @@ export function collectRunnerContractProof({manifest,usage,events}={}){
    const framed=framedCopyRead(item,manifest,source,bytes);
    if(framed){const proof={eventLine:index+1,itemId:item.id,threadId:p.threadId,turnId:p.turnId??null,path:source,exitCode:item.exitCode,outputSha256:sha256(item.aggregatedOutput),...framed};if(framed.commandProven){result.evidence.push(proof);if(result.status!=='MISMATCH')result.status='MATCH';continue;}result.gaps.push({code:'FRAMED_CONTENT_ONLY_ORIGIN_UNPROVEN',...proof});}
    const candidates=reads(item.command,source,report.source.sha256);
+   const combined=item.command==="/bin/zsh -lc \"cat '../runner-contract.toml'\nnode ../native-handoff.mjs contract-check\"";
    if(typeof manifest.workspace==='string'&&path.isAbsolute(manifest.workspace)&&
       manifest.runnerContract?.readAlias===path.join(path.dirname(manifest.workspace),'runner-contract.toml')&&
       item.cwd===manifest.workspace&&item.exitCode===0&&
-      ['cat ../runner-contract.toml',"cat '../runner-contract.toml'"].some(command=>[command,
-       "/bin/zsh -lc '"+command+"'","/bin/zsh -lc \""+command+"\""].includes(item.command))){
+      (combined||['cat ../runner-contract.toml',"cat '../runner-contract.toml'"].some(command=>[command,
+       "/bin/zsh -lc '"+command+"'","/bin/zsh -lc \""+command+"\""].includes(item.command)))){
     const alias=manifest.runnerContract.readAlias;
     try{
      if(manifest.runnerContract.path!==source||manifest.runnerContract.sha256!==report.source.sha256||
         canonicalFile(manifest.workspace)!==manifest.workspace||canonicalFile(alias)!==alias||
         !fs.statSync(alias).isFile()||(fs.statSync(alias).mode&0o222)!==0||
-        !fs.readFileSync(alias).equals(bytes)||typeof item.aggregatedOutput!=='string'||
-        !Buffer.from(item.aggregatedOutput).equals(bytes))throw Error('not exact');
+        !fs.readFileSync(alias).equals(bytes)||typeof item.aggregatedOutput!=='string')throw Error('not exact');
+     let expected=bytes;
+     if(combined){
+      // Admit only the observed two-line transport, using the exact, immutable
+      // generated helper for this workspace and the selected contract sha.
+      const helper=path.join(path.dirname(manifest.workspace),'native-handoff.mjs');
+      const engineHelper=path.join(manifest.engineRoot,'native-observed-bind.mjs');
+      const bound=nativeHandoffAliasSource(manifest),stat=fs.lstatSync(helper);
+      if(manifest.nativeHandoffAlias!==true||canonicalFile(helper)!==helper||
+         !stat.isFile()||stat.nlink!==1||(stat.mode&0o222)!==0||stat.size!==Buffer.byteLength(bound)||
+         canonicalFile(engineHelper)!==engineHelper||!fs.statSync(engineHelper).isFile()||
+         fs.readFileSync(helper,'utf8')!==bound)throw Error('helper unproven');
+      expected=Buffer.concat([bytes,Buffer.from('runner-contract.toml: OK\n')]);
+     }
+     if(!Buffer.from(item.aggregatedOutput).equals(expected))throw Error('not exact');
      result.evidence.push({eventLine:index+1,itemId:item.id,threadId:p.threadId,turnId:p.turnId??null,path:source,
-      readPath:alias,readKind:'short-exact-source-mirror',byteProof:'full-output-and-read-only-source-mirror',
-      exitCode:0,outputSha256:report.source.sha256,matchesSourceBytes:true,matchesSourcePath:true});
+      readPath:alias,readKind:combined?'short-exact-source-mirror-with-native-checksum':'short-exact-source-mirror',
+      byteProof:combined?'full-output-and-read-only-source-mirror-with-native-checksum':'full-output-and-read-only-source-mirror',
+      exitCode:0,outputSha256:sha256(expected),matchesSourceBytes:true,matchesSourcePath:true});
      if(result.status!=='MISMATCH')result.status='MATCH';
     }catch{result.gaps.push({code:'SOURCE_MIRROR_UNPROVEN',path:alias,eventLine:index+1,itemId:item.id});}
     continue;
