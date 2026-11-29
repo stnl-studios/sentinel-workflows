@@ -76,7 +76,21 @@ test('isolated helper calls only the official controller with observed child and
   assert.ok(page.nextCommand===null||page.nextCommand.startsWith('node ../native-handoff.mjs snapshot authority '));
   authorityArgs=page.nextCommand===null?null:page.nextCommand.split(' ').slice(-2);
  }while(authorityArgs);
- let artifactArgs=[],artifactText='';
+ const readApproved=(...args)=>execFileSync(process.execPath,['../native-handoff.mjs','snapshot','artifact','plans/slice-02.md',...args],{encoding:'utf8',stdio:'pipe'});
+ const splitPage=raw=>{const sep=raw.indexOf('\n');return [JSON.parse(raw.slice(0,sep)),raw.slice(sep+1,-1)];};
+ const [wholeArtifact,wholeText]=splitPage(readApproved());
+ assert.equal(wholeArtifact.offset,0);
+ assert.equal(wholeArtifact.nextCommand,null);
+ assert.equal(wholeArtifact.end,Buffer.byteLength(artifact));
+ assert.equal(wholeArtifact.sha256,sha256(artifact));
+ assert.equal(wholeText,artifact);
+ const [smallFirst]=splitPage(readApproved('paged'));
+ assert.ok(smallFirst.next>0&&smallFirst.next<=8192);
+ const corruptedCursor=smallFirst.sha256.slice(0,27)+smallFirst.sha256.slice(29);
+ assert.throws(()=>readApproved(String(smallFirst.next),corruptedCursor),/OBSERVED_READ_CURSOR/);
+ assert.throws(()=>readApproved(String(smallFirst.next),'0'.repeat(64)),/REVIEW_PAGE_CURSOR/);
+ assert.throws(()=>readApproved('paged','8192'),/OBSERVED_READ_CURSOR/);
+ let artifactArgs=['paged'],artifactText='';
  do{
   const out=execFileSync(process.execPath,['../native-handoff.mjs','snapshot','artifact','plans/slice-02.md',...artifactArgs],{encoding:'utf8'});
   const sep=out.indexOf('\n'),page=JSON.parse(out.slice(0,sep));
@@ -85,6 +99,16 @@ test('isolated helper calls only the official controller with observed child and
   artifactArgs=page.nextCommand===null?null:page.nextCommand.split(' ').slice(-2);
  }while(artifactArgs);
  assert.equal(artifactText,artifact);
+ const biggerArtifact='界'.repeat(17_000)+'\n';
+ const rowToExpand=expanded.reviewedArtifacts.find(row=>row.path==='plans/slice-02.md');
+ rowToExpand.utf8=biggerArtifact;rowToExpand.sha256='sha256:'+sha256(biggerArtifact);
+ fs.writeFileSync(approved,JSON.stringify(expanded)+'\n');
+ const [biggerFirst,biggerFirstText]=splitPage(readApproved());
+ assert.equal(biggerFirst.bytes,Buffer.byteLength(biggerArtifact));
+ assert.ok(biggerFirst.next>0&&biggerFirst.next<=8192);
+ assert.equal(biggerFirst.end,Buffer.byteLength(biggerFirstText));
+ assert.equal(biggerFirst.sha256,sha256(biggerArtifact));
+
  assert.throws(()=>execFileSync(process.execPath,['../native-handoff.mjs','snapshot','artifact','../plan.md'],{stdio:'pipe'}),/OBSERVED_SNAPSHOT_ARTIFACT_ARG/);
  assert.throws(()=>execFileSync(process.execPath,['../native-handoff.mjs','snapshot','artifact','plan.md'],{stdio:'pipe'}),/OBSERVED_SNAPSHOT_ARTIFACT_MISSING/);
  assert.throws(()=>execFileSync(process.execPath,['../native-handoff.mjs','snapshot','artifact','tasks.md'],{stdio:'pipe'}),/OBSERVED_SNAPSHOT_ARTIFACT_HASH/);
