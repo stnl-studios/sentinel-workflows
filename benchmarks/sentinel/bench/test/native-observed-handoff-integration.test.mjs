@@ -7,9 +7,22 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {sha256,writeOnce} from '../core.mjs';
 import {nativeReceiptScope} from '../native-operation-receipt.mjs';
-import {stageObservedBind,bindFromObservedScope,captureObservedScope,installNativeHandoffAlias} from '../native-observed-bind.mjs';
+import {stageObservedBind,bindFromObservedScope,captureObservedScope,installNativeHandoffAlias,observedHandoffScope} from '../native-observed-bind.mjs';
 import {collectCommunicationProof} from '../communication-proof.mjs';
 const u=n=>n.repeat(8)+'-'+n.repeat(4)+'-'+n.repeat(4)+'-'+n.repeat(4)+'-'+n.repeat(12);
+
+test('observed handoff recognizes the exact pinned Node executable and the short alias only',()=>{
+ const value={benchmarkScopeFile:'/exact/evidence/turn-1-native-bind-scope.json'},helper='/immutable/native-observed-bind.mjs';
+ for(const action of ['bind','capture']){
+  const scope=tokens=>observedHandoffScope(tokens,value,{helper,action});
+  assert.equal(scope(['node','../native-handoff.mjs',action]),value.benchmarkScopeFile);
+  assert.equal(scope([process.execPath,'../native-handoff.mjs',action]),value.benchmarkScopeFile);
+  assert.equal(scope(['/unrelated/node','../native-handoff.mjs',action]),null);
+  assert.equal(scope([process.execPath,'../other/native-handoff.mjs',action]),null);
+  assert.equal(scope([process.execPath,'../native-handoff.mjs',action,'--extra']),null);
+  assert.equal(scope([process.execPath,'../native-handoff.mjs',action==='bind'?'capture':'bind']),null);
+ }
+});
 
 test('isolated helper calls only the official controller with observed child and literal, with attributable proof',async t=>{
  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'sentinel-observed-')));
@@ -205,7 +218,8 @@ test('isolated helper calls only the official controller with observed child and
  fs.writeFileSync(scope.runtime,`if(JSON.stringify(process.argv.slice(2))!==${JSON.stringify(JSON.stringify(['bind-native','--handle',scope.handleFile,'--agent-id',agentId]))})process.exit(91); console.log(${JSON.stringify(JSON.stringify(bound))});`);
  const aliasBind=JSON.parse(execFileSync(process.execPath,['../native-handoff.mjs','bind'],{encoding:'utf8'}));
  assert.deepEqual(aliasBind,{...bind,benchmarkScopeFile:file});
- rows.push(command('bind',cmds.bind,aliasBind));flush();
+ const pinnedAliasFrame=action=>`/bin/zsh -lc "'${process.execPath}' '../native-handoff.mjs' '${action}'"`;
+ rows.push(command('bind',pinnedAliasFrame('bind'),aliasBind));flush();
  assert.throws(()=>captureObservedScope(file,helper,()=>assert.fail('pending called controller')),/OBSERVED_CAPTURE_PENDING/);
  const literal='{"format":"stnl-current-native-judgment-v1","result":{}}}';
  rows.push(
@@ -222,7 +236,7 @@ test('isolated helper calls only the official controller with observed child and
   return reply({phase:'captured',rawResponseSha256:'sha256:'+sha256(literal),captureClass:'initial-rejection',nextAction:'publish'});
  });
  assert.equal(calls.length,3);assert.equal(captured.captureClass,'initial-rejection');
- rows.push(command('capture',cmds.capture,{...captured,benchmarkScopeFile:file}));flush();
+ rows.push(command('capture',pinnedAliasFrame('capture'),{...captured,benchmarkScopeFile:file}));flush();
  const proof=await collectCommunicationProof({events:rows,workspace,tmpDir,home,eventsFile,observedBindHelper:helper});
  assert.equal(proof.pairs.length,1);assert.equal(proof.pairs[0].status,'MATCH');
  assert.equal(proof.pairs[0].officialCaptures[0].captureClass,'initial-rejection');

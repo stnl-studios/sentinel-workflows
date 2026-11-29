@@ -47,7 +47,8 @@ export function installNativeHandoffAlias(m){
 }
 export function observedHandoffScope(tokens,value,{helper,action}){
  if(!Array.isArray(tokens))return null;
- if(isDeepStrictEqual(tokens,action==='capture'?['node',ALIAS,'capture']:['node',ALIAS,'bind']))
+ if(['bind','capture'].includes(action)&&tokens.length===3&&['node',process.execPath].includes(tokens[0])&&
+    tokens[1]===ALIAS&&tokens[2]===action)
   return typeof value?.benchmarkScopeFile==='string'?value.benchmarkScopeFile:null;
  if(tokens[0]===process.execPath&&tokens[1]===helper&&tokens[2]==='--scope'&&
     (action==='capture'?tokens.length===5&&tokens[4]==='--capture':tokens.length===4))
