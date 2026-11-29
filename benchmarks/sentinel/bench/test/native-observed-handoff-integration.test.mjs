@@ -113,6 +113,8 @@ test('isolated helper calls only the official controller with observed child and
    const [page,body]=parsePage(readAlias(action,...readArgs));
    if(action==='request'&&current===0)
     assert.equal(page.inspectEvidenceCommand,[process.execPath,scope.runtime,'inspect-evidence','--origin-file',originFile,'--delivery-id',deliveryId].map(x=>"'"+x+"'").join(' '));
+   if(action==='request'&&page.next!==null)
+    assert.equal(page.nextCommand,'node ../native-handoff.mjs request round-1 '+page.next);
    else assert.equal(page.inspectEvidenceCommand,undefined);
    assert.equal(page.offset,current);
    assert.equal(page.end-page.offset,Buffer.byteLength(body));
@@ -127,7 +129,12 @@ test('isolated helper calls only the official controller with observed child and
   assert.throws(()=>readAlias(action,'other/path'),/OBSERVED_READ_CURSOR/);
   assert.throws(()=>readAlias(action,'8192','f'.repeat(64)),/REVIEW_PAGE_CURSOR/);
  }
+ assert.throws(()=>readAlias('request','round-2','8192'),/OBSERVED_REQUEST_PAGE_ROUND/);
+ assert.throws(()=>readAlias('request','round-1','-1'),/OBSERVED_READ_CURSOR/);
+ assert.throws(()=>readAlias('request','round-1','9999999999999999999'),/REVIEW_PAGE_CURSOR/);
+ assert.throws(()=>readAlias('origin','round-1','8192'),/OBSERVED_READ_CURSOR/);
  fs.writeFileSync(requestFile,request+' ');
+ assert.throws(()=>readAlias('request','round-1','8192'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
  assert.throws(()=>readAlias('request'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
  fs.writeFileSync(requestFile,request);
  const startEvent=rows.pop();flush();

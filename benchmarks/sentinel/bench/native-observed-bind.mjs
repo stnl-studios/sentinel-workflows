@@ -252,8 +252,9 @@ function cursorArgs([offset,hash,...extra]){
     (offset===undefined)!==(hash===undefined))throw Error('OBSERVED_READ_CURSOR');
  return [offset===undefined?0:Number(offset),hash??null];
 }
-function renderPage(action,{body,...cursor},extra={}){
- const nextCommand=cursor.next===null?null:commandFor(action)+' '+cursor.next+' '+cursor.sha256;
+function renderPage(action,{body,...cursor},extra={},round=null){
+ const nextCommand=cursor.next===null?null:commandFor(action)+(round?' '+round:'')+' '+cursor.next+
+  (round?'':' '+cursor.sha256);
  return JSON.stringify({...cursor,nextCommand,...extra})+'\n'+body+'\n';
 }
 export function readApprovedSnapshotPage(config,args){
@@ -294,7 +295,19 @@ function readBoundReservation(config){
  return {reservation:observed.reservation,bytes,agentId:observed.agentId,owner:identity.owner};
 }
 function readReservedFilePage(config,action,args){
- const cursor=cursorArgs(args),observed=readBoundReservation(config);
+ const request=action==='request';
+ const shortCursor=request&&args[0]?.startsWith('round-');
+ if(shortCursor&&(args.length!==2||!/^round-[1-9][0-9]*$/u.test(args[0])||!(/^[1-9][0-9]*$/u.test(args[1]??''))))
+  throw Error('OBSERVED_READ_CURSOR');
+ const cursor=shortCursor?[Number(args[1]),null]:cursorArgs(args);
+ const observed=readBoundReservation(config);
+ // The request SHA is already checked against the exact authenticated
+ // reservation on every read. The short round label never chooses a file.
+ const round=request?/^(round-[1-9][0-9]*)\.origin\.json$/u.exec(path.basename(observed.reservation.originFile))?.[1]:null;
+ if(shortCursor){
+  if(round!==args[0])throw Error('OBSERVED_REQUEST_PAGE_ROUND');
+  cursor[1]=observed.reservation.requestSha256.slice(7);
+ }
  const page=pageTextBytes(observed.bytes[action],...cursor,8192);
  // This is a copyable command, not a read or authorization to invoke it.
  const slice=config.scope.slice;
@@ -304,7 +317,7 @@ function readReservedFilePage(config,action,args){
    ...(/^slice-[0-9]{2,}$/u.test(slice)?{slicePlan:commandFor('snapshot artifact plans/'+slice+'.md'),
     sliceTasks:commandFor('snapshot artifact tasks/'+slice+'.md')}:{} )},
   observationCommand:commandFor('observation'),artifactRecoveryInstruction:NATIVE_ARTIFACT_READ}:{};
- return renderPage(action,page,extra);
+ return renderPage(action,page,extra,round);
 }
 function readRecipeObservationPage(config,args){
  const cursor=cursorArgs(args),first=readBoundReservation(config);
