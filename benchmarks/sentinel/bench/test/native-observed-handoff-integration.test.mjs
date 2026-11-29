@@ -111,8 +111,12 @@ test('isolated helper calls only the official controller with observed child and
   let readArgs=[],current=0;
   do {
    const [page,body]=parsePage(readAlias(action,...readArgs));
-   if(action==='request'&&current===0)
+   if(action==='request'&&current===0){
     assert.equal(page.inspectEvidenceCommand,[process.execPath,scope.runtime,'inspect-evidence','--origin-file',originFile,'--delivery-id',deliveryId].map(x=>"'"+x+"'").join(' '));
+    assert.deepEqual(page.canonicalArtifactCommands,{requirements:'node ../native-handoff.mjs artifact requirements',acceptance_criteria:'node ../native-handoff.mjs artifact acceptance_criteria'});
+    assert.equal(page.approvedArtifactCommands.sliceTasks,'node ../native-handoff.mjs snapshot artifact tasks/slice-02.md');
+    assert.match(page.artifactRecoveryInstruction,/snapshot artifact.*não para categorias/);
+   }else assert.equal(page.canonicalArtifactCommands,undefined);
    if(action==='request'&&page.next!==null)
     assert.equal(page.nextCommand,'node ../native-handoff.mjs request round-1 '+page.next);
    else assert.equal(page.inspectEvidenceCommand,undefined);
