@@ -235,3 +235,24 @@ test('native successor tells its own verifier to finish concrete review without 
   assert.doesNotMatch(stagePrompt({manifest:m,operation,authority:a,nativeScope}),/rejeição anterior não comprova nenhuma leitura/);
  }
 });
+
+test('native spawn supplies exactly the resolved profile arguments for the current operation',t=>{
+ const base=fileURLToPath(new URL('../../../../benchmark-temp/',import.meta.url));
+ const tmpDir=fs.mkdtempSync(path.join(base,'offline-model-prompt-'));
+ t.after(()=>fs.rmSync(tmpDir,{recursive:true}));
+ const roles={execute_check:{model:'gpt-6-luna',effort:'medium'},formal_validate:{model:'gpt-6.1-sol',effort:'high'},plan_review:{model:'gpt-plan-review',effort:'low'}};
+ const m={...manifest,tmpDir,deadline:Date.now()+12000,nativeHandoffAlias:true,profile:{roles}};
+ for(const [operation,expected] of [['EXECUTE_SLICE','execute_check'],['APPLY_FINDINGS','execute_check'],['VALIDATE_SLICE','formal_validate']]){
+  const a={...executionAuthority,current:{...executionAuthority.current,output:{...executionAuthority.current.output,normalHandoff:{operation,slice:'slice-01'}}}};
+  const scope={workspace:m.workspace,operation,runtime:'/isolated/runtime.mjs',handleFile:'/isolated/handle.json'};
+  for(const nativeScope of [scope,{...scope,successor:{operationAttemptId:'previous',episodeId:'native'}}]){
+   const p=stagePrompt({manifest:m,operation,authority:a,nativeScope});
+   const lines=p.split('\n').filter(v=>v.startsWith('Parâmetros obrigatórios de spawn_agent: '));
+   assert.equal(lines.length,1,operation);
+   const args=JSON.parse(lines[0].split(': ')[1]);
+   assert.deepEqual(args,{fork_turns:'none',model:roles[expected].model,reasoning_effort:roles[expected].effort});
+   assert.match(p,/Aplique esses valores nos campos da chamada, não apenas no nome ou no prompt/);
+   for(const [role,pair] of Object.entries(roles)) if(role!==expected)assert(!p.includes(pair.model),role+' leaked into '+operation);
+  }
+ }
+});
