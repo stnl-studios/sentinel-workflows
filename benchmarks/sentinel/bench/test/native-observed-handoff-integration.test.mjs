@@ -44,7 +44,7 @@ test('isolated helper calls only the official controller with observed child and
  writeOnce(scope.handleFile,handle);
  const originFile=path.join(workspace,'tmp/sentinel/04d903086b800445138978dd860828d149f127945e1ad859824ba8f7220683d5',operationId,'round-1.origin.json'),requestFile=originFile.replace('.origin.','.request.');
  fs.mkdirSync(path.dirname(originFile),{recursive:true});
- const request=JSON.stringify({real:'ação'.repeat(4300)})+'\n',requestSha256='sha256:'+sha256(request),dispatchId=u('f');
+ const request=JSON.stringify({format:'stnl-current-initial-dispatch-v1',round:2,previousCheck:null,owner,real:'ação'.repeat(4300)})+'\n',requestSha256='sha256:'+sha256(request),dispatchId=u('f');
  fs.writeFileSync(requestFile,request);writeOnce(originFile,{owner,requestSha256,dispatchId,context:'実際'.repeat(1900)});
  const file=path.join(evidence,'turn-2-native-bind-scope.json'),eventsFile=path.join(evidence,'events.jsonl');
  const before={cwd:process.cwd(),tmp:process.env.TMPDIR,home:process.env.CODEX_HOME};
@@ -161,10 +161,11 @@ test('isolated helper calls only the official controller with observed child and
    if(action==='request'&&current===0){
     assert.equal(page.inspectEvidenceCommand,[process.execPath,scope.runtime,'inspect-evidence','--origin-file',originFile,'--delivery-id',deliveryId].map(x=>"'"+x+"'").join(' '));
     assert.equal(page.verifyNativeCommand,'node ../native-handoff.mjs verify-native');
+    assert.match(page.correctiveEvidenceInstruction,/previousCheck=null.*verify-native.*correctionFeedback/);
     assert.deepEqual(page.canonicalArtifactCommands,{requirements:'node ../native-handoff.mjs artifact requirements',acceptance_criteria:'node ../native-handoff.mjs artifact acceptance_criteria'});
     assert.equal(page.approvedArtifactCommands.sliceTasks,'node ../native-handoff.mjs snapshot artifact tasks/slice-02.md');
     assert.match(page.artifactRecoveryInstruction,/snapshot artifact.*não para categorias/);
-   }else assert.equal(page.canonicalArtifactCommands,undefined);
+   }else {assert.equal(page.canonicalArtifactCommands,undefined);assert.equal(page.correctiveEvidenceInstruction,undefined);}
    if(action==='request'&&page.next!==null)
     assert.equal(page.nextCommand,'node ../native-handoff.mjs request round-1 '+page.next);
    else assert.equal(page.inspectEvidenceCommand,undefined);
@@ -192,6 +193,7 @@ test('isolated helper calls only the official controller with observed child and
  fs.writeFileSync(requestFile,large);fs.writeFileSync(originFile,JSON.stringify({...JSON.parse(smallOrigin),requestSha256:largeHash}));
  reservation.aggregatedOutput=JSON.stringify({...JSON.parse(originalReservation),requestSha256:largeHash});flush();
  const [largeFirst,largeText]=parsePage(readAlias('request','full'));
+ assert.equal(largeFirst.correctiveEvidenceInstruction,undefined);
  assert.equal(largeFirst.bytes,Buffer.byteLength(large));assert.equal(largeFirst.end,Buffer.byteLength(largeText));
  assert.match(largeFirst.nextCommand,/^node \.\.\/native-handoff\.mjs request round-1 [1-9][0-9]*$/);
  assert.ok(largeFirst.end<9000);assert.equal(largeFirst.sha256,largeHash.slice(7));

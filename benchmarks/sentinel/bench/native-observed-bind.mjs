@@ -326,9 +326,15 @@ function readReservedFilePage(config,action,args){
  const page=pageTextBytes(bytes,...cursor,full&&bytes.length<=singleReadMax?singleReadMax:8192);
  // This is a copyable command, not a read or authorization to invoke it.
  const slice=config.scope.slice;
+ // Initial ordinary retries can carry no published previousCheck. The
+ // stock verifier authenticates prior captures internally before running.
+ const requestData=request&&cursor[0]===0&&config.scope.operation==='EXECUTE_SLICE'?JSON.parse(bytes):null;
+ const ordinaryRetry=requestData?.format==='stnl-current-initial-dispatch-v1'&&requestData.previousCheck===null&&
+  Number.isSafeInteger(requestData.round)&&requestData.round>1;
  const extra=action==='request'&&cursor[0]===0?{inspectEvidenceCommand:
   [process.execPath,config.scope.runtime,'inspect-evidence','--origin-file',observed.reservation.originFile,'--delivery-id',config.scope.deliveryId].map(quote).join(' '),
   verifyNativeCommand:commandFor('verify-native'),
+  ...(ordinaryRetry?{correctiveEvidenceInstruction:'Nesta rodada corretiva de implementação, previousCheck=null é esperado: não há check publicado. Após conferir a correção no diff e as fontes exigidas, chame o verify-native oficial acima uma vez. Ele autentica a captura anterior antes da receita e devolve correctionFeedback no resultado, se aplicável. Não espere esse campo no request e não encerre por sua ausência ali. Leia a evidência para formular o novo parecer, sem herdar o anterior; preserve uma recusa real do controlador.'}:{}),
   canonicalArtifactCommands:{requirements:commandFor('artifact requirements'),acceptance_criteria:commandFor('artifact acceptance_criteria')},
   approvedArtifactCommands:{plan:commandFor('snapshot artifact plan.md'),tasks:commandFor('snapshot artifact tasks.md'),
    ...(/^slice-[0-9]{2,}$/u.test(slice)?{slicePlan:commandFor('snapshot artifact plans/'+slice+'.md'),
