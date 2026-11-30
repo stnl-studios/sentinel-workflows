@@ -71,3 +71,17 @@ test('a later child progress or completion cannot transform capacity into recove
   assert.equal(result.childAvailabilityObservations[0].status,undefined);
  }
 });
+
+test('typed native rejection kept distinct from wrapper and excludes arbitrary command data',async()=>{
+ const {nativeRejectionObservation}=await import('../failures.mjs');
+ const event={method:'item/completed',params:{...attempt,item:{id:'command-1',type:'commandExecution',exitCode:1,
+  command:"/bin/zsh -lc 'node /test/execution-current-operation.mjs verify-native --origin-file secret'",
+  aggregatedOutput:'{"code":"EVIDENCE_STALE","reason":"secret"}\n'}}};
+ assert.deepEqual(nativeRejectionObservation(event),{source:'provider-command-observation',threadId:'thread',turnId:'turn',itemId:'command-1',operation:'verify-native',code:'EVIDENCE_STALE'});
+ for(const change of [{exitCode:0},{aggregatedOutput:'noise {"code":"EVIDENCE_STALE"}'},{command:'echo secret'}, {aggregatedOutput:'{"code":"UNTRUSTED_TEXT"}'}])
+  assert.equal(nativeRejectionObservation({...event,params:{...event.params,item:{...event.params.item,...change}}}),null);
+ const result=classifyFailure({error:'SENTINEL_AUTHORITY_BLOCKED',errorCode:'OWNER_UNCERTAIN'});
+ assert.equal(result.domain,'sentinel-boundary');
+ assert.equal(result.code,'OWNER_UNCERTAIN');
+ assert.equal(result.defectAttribution,'not-established');
+});

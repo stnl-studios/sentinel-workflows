@@ -7,6 +7,7 @@ const CONTENT='sentinel-environment-heredoc-proof\n';
 const SCRIPT=`set -eu
 set -o noclobber
 printf 'TMPDIR=%s\\nTMPPREFIX=%s\\n' "$TMPDIR" "$TMPPREFIX"
+printf 'SENTINEL_BENCH_REQUIRE_AUTHORED_WORK=%s\\n' "\${SENTINEL_BENCH_REQUIRE_AUTHORED_WORK:-}"
 cat > "$TMPDIR/environment-preflight/heredoc.txt" <<'SENTINEL_ENV_PROOF'
 sentinel-environment-heredoc-proof
 SENTINEL_ENV_PROOF
@@ -33,14 +34,14 @@ export async function environmentPreflight({manifest:m,deadline,services}={}) {
   report.sandboxPolicy=sandboxPolicy;
   const result=await bounded(()=>server.request('command/exec',{command:['/bin/zsh','-lc',SCRIPT],cwd:workspace,sandboxPolicy,timeoutMs:remaining(),outputBytesCap:8192},{timeoutMs:remaining()}));
   // Deliberately do not persist arbitrary shell output or stderr (startup files can print secrets).
-  const expected='TMPDIR='+tmp+'\nTMPPREFIX='+tmp+'/zsh\n';
+  const expected='TMPDIR='+tmp+'\nTMPPREFIX='+tmp+'/zsh\nSENTINEL_BENCH_REQUIRE_AUTHORED_WORK=1\n';
   report.command={exitCode:result.exitCode??null,environmentMatches:result.stdout===expected,stderrEmpty:result.stderr==='',stdoutSha256:sha256(String(result.stdout??'')),stderrSha256:sha256(String(result.stderr??''))};
   if(result.exitCode!==0||!report.command.environmentMatches||!report.command.stderrEmpty)throw Error('ENVIRONMENT_PREFLIGHT_COMMAND_MISMATCH');
   confined(probe,'heredoc.txt');
   const stat=fs.lstatSync(proofFile);if(!stat.isFile()||stat.size!==Buffer.byteLength(CONTENT))throw Error('ENVIRONMENT_PREFLIGHT_HEREDOC_MISMATCH');
   const bytes=fs.readFileSync(proofFile);if(bytes.toString('utf8')!==CONTENT)throw Error('ENVIRONMENT_PREFLIGHT_HEREDOC_MISMATCH');
   report.proof={rootIdentifier:'TMPDIR',file:path.relative(tmp,proofFile),sha256:sha256(bytes),contentMatches:true};
-  report.environment={TMPDIR:tmp,TMPPREFIX:tmp+'/zsh'};
+  report.environment={TMPDIR:tmp,TMPPREFIX:tmp+'/zsh',SENTINEL_BENCH_REQUIRE_AUTHORED_WORK:'1'};
   report.status='PASS';
  }catch(error){report.error={message:String(error.message),code:error.code??null};}
  finally{

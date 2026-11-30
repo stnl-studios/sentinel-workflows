@@ -33,6 +33,21 @@ export function buildTrajectoryReport({caseId,trajectory={},snapshots=[]}={}){
   source.specPath=specPath;
   if(row.trajectoryRecovery?.status==='INCOMPLETE')check('recovery trajectory evidence','INCOMPLETE',{...source,reason:row.trajectoryRecovery.reason??'RECOVERY_EVIDENCE_MISSING'});
   if(typeof row.threadId!=='string'||!row.threadId||typeof row.turnId!=='string'||!row.turnId)check('snapshot provider identity','INCOMPLETE',source);
+  let beforeAuthority=row.beforeAuthority;
+  if(row.nativeSourceIndex!=null){
+   const prior=seen.get(row.nativeSourceIndex),handoff=current(prior?.beforeAuthority)?.normalHandoff;
+   if(!prior||prior.index>=row.index||prior.nativeSourceIndex!=null||!prior.turnId||prior.turnId===row.turnId||
+     prior.threadId!==row.threadId||prior.stage!==row.stage||prior.slice!==row.slice||
+     canonicalSpec(prior.beforeAuthority?.specPath)!==specPath||canonicalSpec(prior.afterAuthority?.specPath)!==specPath||
+     row.beforeAuthority?.current?.output?.code!=='OWNER_UNCERTAIN'||current(row.beforeAuthority)||
+     handoff?.operation!==row.stage||handoff?.slice!==row.slice||!handoff?.deliveryId||
+     (row.deliveryId!=null&&row.deliveryId!==handoff.deliveryId)){
+    check('native recovery source binding',prior?'MISMATCH':'INCOMPLETE',{...source,nativeSourceIndex:row.nativeSourceIndex});
+    continue;
+   }
+   beforeAuthority=prior.beforeAuthority;
+   source.nativeSourceIndex=prior.index;
+  }
   const after=current(row.afterAuthority);
   // Native reader exposes active deliveries and historical completed deliveries
   // with the same public {slice,deliveryId,formalStatus,evidenceSha256} fields.
@@ -43,8 +58,8 @@ export function buildTrajectoryReport({caseId,trajectory={},snapshots=[]}={}){
    const existing=histories.find(h=>h.deliveryId===delivery.deliveryId&&h.evidenceSha256===delivery.evidenceSha256);
    if(existing){if(!existing.collections.includes(collection))existing.collections.push(collection);}
    else histories.push({slice:delivery.slice,deliveryId:delivery.deliveryId,evidenceSha256:delivery.evidenceSha256,observedAfter:row.index,source,collections:[collection]});
-   const validationHandoff=current(row.beforeAuthority)?.normalHandoff;
-   if(row.stage==='VALIDATE_SLICE'&&!passEntries(row.beforeAuthority).some(d=>evidenceKey(d)===evidenceKey(delivery))){
+   const validationHandoff=current(beforeAuthority)?.normalHandoff;
+   if(row.stage==='VALIDATE_SLICE'&&!passEntries(beforeAuthority).some(d=>evidenceKey(d)===evidenceKey(delivery))){
     const expected={operation:'VALIDATE_SLICE',slice:delivery.slice,deliveryId:delivery.deliveryId};
     const conflicts=Object.entries(expected).filter(([key,value])=>validationHandoff?.[key]!=null&&validationHandoff[key]!==value).map(([key])=>key);
     if(row.slice!=null&&row.slice!==delivery.slice)conflicts.push('snapshot.slice');
@@ -58,12 +73,12 @@ export function buildTrajectoryReport({caseId,trajectory={},snapshots=[]}={}){
   }
   if(['EXECUTE_SLICE','APPLY_FINDINGS'].includes(row.stage)){
    if(typeof row.slice!=='string'||!row.slice){check('execution slice identity','INCOMPLETE',source);continue;}
-   const handoff=current(row.beforeAuthority)?.normalHandoff;
+   const handoff=current(beforeAuthority)?.normalHandoff;
    const deliveryId=row.deliveryId??(handoff?.slice===row.slice?handoff.deliveryId:null);
    if(typeof deliveryId!=='string'||!deliveryId){check('execution delivery identity','INCOMPLETE',{...source,slice:row.slice});continue;}
    if(handoff?.deliveryId&&handoff.deliveryId!==deliveryId){check('execution delivery binding','MISMATCH',{...source,slice:row.slice});continue;}
    if(executions.some(e=>e.deliveryId===deliveryId&&e.slice!==row.slice))check('execution delivery slice conflict','MISMATCH',{...source,deliveryId});
-   const preexistingEvidence=[...new Set([...passEntries(row.beforeAuthority),...histories.filter(h=>h.observedAfter<=row.index)].filter(d=>d.deliveryId===deliveryId).map(evidenceKey))];
+   const preexistingEvidence=[...new Set([...passEntries(beforeAuthority),...histories.filter(h=>h.observedAfter<=row.index)].filter(d=>d.deliveryId===deliveryId).map(evidenceKey))];
    executions.push({...source,slice:row.slice,deliveryId,preexistingEvidence});
    const paths=changed(row.productBefore,row.productAfter);
    if(paths===null)check('product change observation','INCOMPLETE',{...source,slice:row.slice});else mutations.push({...source,slice:row.slice,deliveryId,paths,productBefore:row.productBefore,productAfter:row.productAfter});

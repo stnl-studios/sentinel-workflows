@@ -124,6 +124,39 @@ test('native review role uses dedicated parent stage and unique direct child, no
  const r=await collectUsage({...f,roleAuthority:'native',rootThreads:[{threadId:'p',role:'coordinator',stage:'REVIEW_PLAN'}]});
  const c=r.threadTree.find(x=>x.threadId==='c');assert.equal(c.role,'plan_review');assert.equal(c.roleProvenance,'observed-parent-stage-and-unique-child');assert.match(c.roleEvidence[0].limitation,/separate gate/);
 });
+test('native review binds separately dispatched siblings by their exact public parent turn',async t=>{
+ for(const mode of ['different-turns','same-turn','missing-dispatch','wrong-path','missing-completion']){
+  const dispatch=turnId=>({context:{stage:'REVIEW_PLAN'},payload:{method:'benchmark/dispatch',params:{threadId:'p',turnId}}});
+  const activity=(child,turnId,agentPath,kind)=>({payload:{method:'item/completed',params:{threadId:'p',turnId,item:{type:'subAgentActivity',agentThreadId:child,agentPath,kind}}}});
+  const events=[dispatch('a'),...(mode==='missing-dispatch'?[]:[dispatch('b')])];
+  for(const kind of ['started','completed']){
+   events.push(activity('c','a','/root/arbitrary',kind));
+   if(mode!=='missing-completion'||kind==='started')events.push(activity('c2',mode==='same-turn'?'a':'b',mode==='wrong-path'?'/root/other':'/root/second',kind));
+  }
+  const f=await fixture(t,[meta('p'),meta('c','p','/root/arbitrary'),meta('c2','p','/root/second')],events);
+  const r=await collectUsage({...f,roleAuthority:'native',rootThreads:[{threadId:'p',role:'coordinator',stage:'REVIEW_PLAN'}]});
+  const c=r.threadTree.find(x=>x.threadId==='c'),second=r.threadTree.find(x=>x.threadId==='c2');
+  assert.equal(c.role,mode==='same-turn'?'unknown':'plan_review',mode);
+  assert.equal(second.role,mode==='different-turns'?'plan_review':'unknown',mode);
+  if(mode==='different-turns')assert.equal(second.roleEvidence[0].parentTurnId,'b');
+ }
+});
+test('review role follows an observed existing child across bounded review retries',async t=>{
+ for(const mode of ['resume','missing-interaction','missing-completion','unanchored','wrong-path','wrong-stage','sibling','duplicate-start','before-dispatch']){
+  const dispatch=(turnId,stage='REVIEW_PLAN')=>({payload:{method:'benchmark/dispatch',params:{threadId:'p',turnId,context:{stage}}}});
+  const activity=(turnId,kind,agentThreadId='c',agentPath='/root/arbitrary')=>({payload:{method:'item/completed',params:{threadId:'p',turnId,item:{type:'subAgentActivity',agentThreadId,agentPath,kind}}}});
+  const events=[dispatch('a'),...(mode==='unanchored'?[]:[activity('a','started'),activity('a','completed')])];
+  const retry=[...(mode==='missing-interaction'?[]:[activity('b',mode==='duplicate-start'?'started':'interacted','c',mode==='wrong-path'?'/root/other':'/root/arbitrary')]),...(mode==='missing-completion'?[]:[activity('b','completed')])];
+  const b=dispatch('b',mode==='wrong-stage'?'EXECUTE_SLICE':'REVIEW_PLAN');
+  events.push(...(mode==='before-dispatch'?[...retry,b]:[b,...retry]));
+  if(mode==='sibling')events.push(activity('b','started','other','/root/other'));
+  const f=await fixture(t,[meta('p'),meta('c','p','/root/arbitrary'),...(mode==='sibling'?[meta('other','p','/root/other')]:[])],events);
+  const r=await collectUsage({...f,roleAuthority:'native',rootThreads:[{threadId:'p',role:'coordinator',stage:'REVIEW_PLAN'}]});
+  const child=r.threadTree.find(x=>x.threadId==='c');
+  assert.equal(child.role,mode==='resume'?'plan_review':'unknown',mode);
+  if(mode==='resume')assert.deepEqual(child.roleEvidence.map(x=>x.parentTurnId),['a','b']);
+ }
+});
 test('native review refuses ambiguous siblings, wrong stage, wrong parent and conflicting declarations',async t=>{
  for(const kind of ['siblings','stage','parent','declarations','dispatch']){
  const records=[meta('p'),meta('c',kind==='parent'?'other':'p','/root/plan_review'),rec('r',u(),{thread_id:'c'})];
@@ -147,5 +180,30 @@ test('literal quoted native commands and explicitly authorized isolated temp han
  let handle=kind==='quoted-workspace'?'handle.json':kind==='crosscell'?temp+'-other/handle.json':kind==='traversal'?'../temp/handle.json':kind==='symlink'?'link/handle.json':temp+'/handle.json';
  for(const e of [reserve,bind]){let command=e.payload.params.item.command;const parts=command.split(' ');parts[1]="'"+parts[1]+"'";command=parts.join(' ').replace('handle.json',"'"+handle+"'");if(kind==='operator')command+=' ; echo bad';if(kind==='expansion')command+=' $HOME';if(kind==='unmatched')command+=" '";e.payload.params.item.command='/bin/zsh -lc "'+command+'"';}
  await f.write([reserve,bind]);const r=await collectUsage({...f,roleAuthority:'native',authorizedTempRoots:kind==='unauthorized-temp'?[]:[temp]});assert.equal(r.threadTree.find(x=>x.threadId==='c').role,['quoted-workspace','quoted-temp'].includes(kind)?'execute_check':'unknown',kind);
+ }
+});
+
+test('a literal scoped git diff prefix can never fabricate a native reservation or bind',async t=>{
+ for(const kind of ['exact','no-diff','wrong-output-path','fake-json-prefix','extra-command','traversal','extra-arg','failed','wrong-turn','compound-bind','wrong-model']){
+  const {f,reserve,bind}=await nativeFixture(t);
+  const i=reserve.payload.params.item;
+  const file='test/foo.test.mjs',body=i.command;
+  i.command=`/bin/zsh -lc "git diff -- ${file} && ${body}"`;
+  const diff=`diff --git a/${file} b/${file}\nindex abc123..f00baa 100644\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new\n`;
+  i.aggregatedOutput=(kind==='no-diff'?'':diff)+i.aggregatedOutput+'\n';
+  if(kind==='wrong-output-path')i.aggregatedOutput=i.aggregatedOutput.replaceAll(file,'other.mjs');
+  if(kind==='fake-json-prefix')i.aggregatedOutput='{"forged":true}\n'+i.aggregatedOutput;
+  if(kind==='extra-command')i.command=i.command.replace(' && ',' && echo fake && ');
+  if(kind==='traversal')i.command=i.command.replace(file,'../outside.mjs');
+  if(kind==='extra-arg')i.command=i.command.replace('diff --','diff --no-index --');
+  if(kind==='failed')i.exitCode=1;
+  if(kind==='wrong-turn')reserve.payload.params.turnId='other';
+  if(kind==='compound-bind')bind.payload.params.item.command='git diff -- '+file+' && '+bind.payload.params.item.command;
+  await f.write([reserve,bind]);
+  const approved=['exact','no-diff','wrong-model'].includes(kind),role=profile.roles.coordinator;
+  const r=await collectUsage({...f,expectedProfile:{roles:{execute_check:kind==='wrong-model'?{...role,model:'different'}:role}}});
+  const child=r.threadTree.find(x=>x.threadId==='c');assert.equal(child.role,approved?'execute_check':'unknown',kind);
+  if(approved)assert.equal(child.roleEvidence[0].reservationFraming,'literal-reserve-after-scoped-git-diff',kind);
+  if(kind==='wrong-model')assert.equal(r.configuration.find(x=>x.threadId==='c').status,'MISMATCH');
  }
 });

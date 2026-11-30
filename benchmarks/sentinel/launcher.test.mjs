@@ -35,9 +35,12 @@ test('signal before spawn is remembered and sent only after owned group exists',
 
 test('a different campaign ID never skips an existing runtime lease or uncertain campaign lock',t=>{
  const root=fixture(t),a=prepareLaunch({repo:root,argv:['run','--id','first']});
+ const focus=['diagnose','--id','focus-first','--profile','benchmarks/sentinel/bench/profiles/reference-v5-observe.json','--cases','rename,query'];
  assert.throws(()=>prepareLaunch({repo:root,argv:['run','--id','second']}),/CAMPAIGN_RUNTIME_BUSY_OR_UNCERTAIN/);
+ assert.throws(()=>prepareLaunch({repo:root,argv:focus}),/CAMPAIGN_RUNTIME_BUSY_OR_UNCERTAIN/);
  a.release();const dir=a.base+'/evidence/campaigns/first';fs.mkdirSync(dir,{recursive:true});
  const lock=dir+'/.lock';fs.writeFileSync(lock,'preserve uncertainty');
  assert.throws(()=>prepareLaunch({repo:root,argv:['run','--id','third']}),/CAMPAIGN_RUNTIME_BUSY_OR_UNCERTAIN/);
+ assert.throws(()=>prepareLaunch({repo:root,argv:focus}),/CAMPAIGN_RUNTIME_BUSY_OR_UNCERTAIN/);
  assert.equal(fs.readFileSync(lock,'utf8'),'preserve uncertainty');
 });

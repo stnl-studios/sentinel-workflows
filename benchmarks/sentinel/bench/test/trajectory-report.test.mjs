@@ -11,6 +11,23 @@ function fixture(shared=true){const before={'src/service.mjs':h(0),'src/cli.mjs'
  ].map(r=>({...r,threadId:'controller',turnId:'turn-'+r.index,beforeAuthority:{...r.beforeAuthority,current:{...r.beforeAuthority.current,output:{...r.beforeAuthority.current.output,normalHandoff:['EXECUTE_SLICE','VALIDATE_SLICE'].includes(r.stage)?{slice:r.slice,deliveryId:'delivery-'+r.slice,operation:r.stage}:null}}}}));}
 test('import metadata asks natural two-slice trajectory without changing oracle criteria',()=>{assert.equal(CASES.find(c=>c.id==='import').trajectory.minSlices,2);assert.equal(CASES.find(c=>c.id==='rename').trajectory.minSlices,1);assert.ok(Object.isFrozen(CASES[2].trajectory));});
 test('later shared-file change preserves historical PASS and real final CLOSE',()=>{const snapshots=fixture(),before=JSON.stringify(snapshots),r=buildTrajectoryReport({caseId:'import',trajectory:{minSlices:2},snapshots});assert.equal(r.status,'PASS',JSON.stringify(r.checks));assert.equal(r.sharedFileChange.status,'OBSERVED');assert.deepEqual(r.sharedFileChange.paths,['src/service.mjs']);assert.equal(r.formalPassHistory.find(p=>p.slice==='one').observedAfter,2);assert.equal(r.sharedFileChange.observations[0].priorPass.evidenceSha256,pass('one').evidenceSha256);assert.equal(r.productAcceptance,'SEPARATE');assert.equal(JSON.stringify(snapshots),before);});
+test('native recovery uses only the earlier same-thread handoff and still requires a fresh formal PASS',()=>{
+ for(const mode of ['exact','foreign-thread','foreign-delivery','missing-source','old-pass']){
+  const snapshots=fixture();for(const row of snapshots)row.index++;
+  const row=snapshots[0],before=structuredClone(row.beforeAuthority);
+  const blocked={specPath:before.specPath,current:{exitCode:1,output:{code:'OWNER_UNCERTAIN'}}};
+  snapshots.unshift({...row,index:1,turnId:'original',beforeAuthority:before,afterAuthority:blocked});
+  row.nativeSourceIndex=mode==='missing-source'?0:1;row.beforeAuthority=blocked;
+  if(mode==='foreign-thread')row.threadId='foreign';
+  if(mode==='foreign-delivery')row.deliveryId='foreign';
+  if(mode==='old-pass'){
+   before.current.output.completed=[pass('one')];snapshots[2].beforeAuthority.current.output.completed=[pass('one')];
+  }
+  const r=buildTrajectoryReport({caseId:'import',snapshots});
+  assert.equal(r.status,mode==='exact'?'PASS':mode==='missing-source'?'INCOMPLETE':'MISMATCH',JSON.stringify({mode,checks:r.checks}));
+  if(mode==='exact')assert.equal(r.checks.find(e=>e.name==='slice execution followed by formal PASS').executionIndex,2);
+ }
+});
 test('natural separate files can pass trajectory without claiming shared change',()=>{const r=buildTrajectoryReport({caseId:'import',snapshots:fixture(false)});assert.equal(r.status,'PASS');assert.equal(r.sharedFileChange.status,'NOT_OBSERVED');assert.deepEqual(r.sharedFileChange.paths,[]);});
 test('executing next slice before prior approval is mismatch',()=>{const rows=fixture();rows[1].index=3;rows[2].index=2;rows[2].afterAuthority=authority('ACTIVE');const r=buildTrajectoryReport({caseId:'import',snapshots:rows});assert.equal(r.status,'MISMATCH');assert.ok(r.checks.some(c=>c.name==='previous PASS before next execution'&&c.status==='MISMATCH'));});
 test('CLOSE before final PASS or without COMPLETE is mismatch',()=>{for(const variant of ['ordering','authority']){const rows=fixture();if(variant==='ordering'){rows[3].index=6;}else rows[4].beforeAuthority=authority('ACTIVE');assert.equal(buildTrajectoryReport({caseId:'import',snapshots:rows}).status,'MISMATCH');}});

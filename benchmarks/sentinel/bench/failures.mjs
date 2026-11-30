@@ -1,3 +1,18 @@
+// Tool transcripts are diagnostics, never authorization or proof of publication.
+const nativeRejectionCodes=new Set(['EVIDENCE_STALE','EVIDENCE_INCOMPLETE','OWNER_UNCERTAIN','OWNER_MISMATCH','STALE_BASE','UNSAFE_PATH','INVALID_ARGUMENTS','CURRENT_OPERATION_BLOCKED','PUBLICATION_UNCERTAIN','EVIDENCE_SELECTION_NOT_FOUND']);
+export function nativeRejectionObservation({method,params}={}){
+ const item=params?.item,text=item?.aggregatedOutput;
+ if(method!=='item/completed'||item?.type!=='commandExecution'||item.exitCode!==1||
+    typeof params.threadId!=='string'||typeof params.turnId!=='string'||typeof item.id!=='string'||typeof text!=='string'||text.length>4096)return null;
+ const operation=/execution-current-(?:operation|reader)\.mjs['"]?\s+(verify-native|validate-native-response|capture-native|publish|reserve-dispatch|bind-native|begin|resume|inspect-evidence|inspect)(?=\s|['"]?$)/u.exec(item.command??'')?.[1];
+ if(!operation)return null;
+ try{
+  const {code}=JSON.parse(text);
+  const missingNativeInput=code==='ENOENT'&&['bind-native','verify-native','capture-native','publish'].includes(operation);
+  return (missingNativeInput||nativeRejectionCodes.has(code))?{source:'provider-command-observation',threadId:params.threadId,turnId:params.turnId,itemId:item.id,operation,code}:null;
+ }catch{return null;}
+}
+
 /** Keep only public failure/progress metadata, never reasoning, auth or command output. */
 export function failureObservation(payload){
  const p=payload?.params??{},method=payload?.method,threadId=p.threadId,turnId=p.turnId??p.turn?.id;
@@ -69,11 +84,13 @@ function classifyPrimaryFailure({error,errorCode,stopReason,status,oracle,provid
 
  if(scoped.events.some(e=>e.params?.item?.sandboxDenied))return{domain:'infrastructure',code:'NESTED_SANDBOX_UNAVAILABLE'};
  if(/DEADLINE|TURN_LIMIT|NO_PROGRESS|OBSERVED_TOKEN_LIMIT/.test(String(stopReason??'')))return{domain:'budget',code:stopReason,...context};
+ if(text==='NATIVE_CONCLUSION_UNCERTAIN')return{domain:'transport',code:text,...context};
+ if(text==='NATIVE_CONCLUDED_WITHOUT_CAPTURE_SOURCE')return{domain:'sentinel-boundary',code:text,defectAttribution:'not-established'};
  if(/^UNCERTAIN_TRANSPORT_/.test(text))return{domain:'transport',code:'UNCERTAIN_DISPATCH',...context};
  if(/DEADLINE|TURN_LIMIT|NO_PROGRESS|OBSERVED_TOKEN_LIMIT/.test(text))return{domain:'budget',code:text,...context};
  if(/TELEMETRY|MODEL_UNAVAILABLE|capture digest|CAPTURE|APPROVAL_MESSAGE|engine changed|invalid JSON/.test(text))return{domain:'harness',code:text};
  if(/INVALID_CURRENT_IMAGE|PLAN_REJECTION_LIMIT/.test(text))return{domain:'model-output',code:text,rejectedBy:'Sentinel-or-independent-plan-review',defectAttribution:'not-established'};
- if(/SENTINEL_AUTHORITY|PLAN_NOT_ACTIVATED|official approval refused|PLAN .*blocked/.test(text))return{domain:'sentinel-boundary',code:text,defectAttribution:'not-established',note:'A guard rejection is not evidence that Sentinel itself is defective.'};
+ if(error==='SENTINEL_AUTHORITY_BLOCKED'||/SENTINEL_AUTHORITY|PLAN_NOT_ACTIVATED|official approval refused|PLAN .*blocked/.test(text))return{domain:'sentinel-boundary',code:text,defectAttribution:'not-established',note:'A guard rejection is not evidence that Sentinel itself is defective.'};
  return{domain:'unclassified',code:text||status||'UNKNOWN',...context};
 }
 

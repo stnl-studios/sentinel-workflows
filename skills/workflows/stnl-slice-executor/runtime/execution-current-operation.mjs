@@ -812,7 +812,8 @@ export async function reserveDispatch(handle,{responseVariant=null,terminal=fals
       ?await capturedImplementationPrefix(now):null;
     if(now.record.phase!=='working' || (!auxiliary && now.record.runner!==null)
       || auxiliary && previousRound && !staleRetry && (now.record.runner.status!=='captured'
-        || !['TESTS_FAIL',...(productDrift?['TESTS_PASS']:[]),...(coveragePrefix?.testCoverageCorrection||coveragePrefix?.testCoverageClarification?['BLOCKED']:[])].includes(now.record.runner.resultStatus)
+        || !(recordedTestsFail(now.record.runner) || productDrift && now.record.runner.resultStatus==='TESTS_PASS'
+          || (coveragePrefix?.testCoverageCorrection || coveragePrefix?.testCoverageClarification) && now.record.runner.resultStatus==='BLOCKED')
         || now.record.runner.resultStatus==='TESTS_PASS'
           && productDrift.sourceRound!==previousRound
         || previousRound+(now.binding.normalization?.consumedInvocations??0)>=invocationLimit(now)))
@@ -862,7 +863,19 @@ export async function reserveDispatch(handle,{responseVariant=null,terminal=fals
     }
     const dispatchId=previousRound?now.record.runner.dispatchId:randomUUID();
     const inputPrevious=stalePrefix?{scopePaths:[],stale:stalePrefix.divergence}:previous;
-    const {request,info,observed}=await requestInputs(image,now,dispatchId,round,inputPrevious,terminal);
+    const {request,info,observed,current}=await requestInputs(image,now,dispatchId,round,inputPrevious,terminal);
+    const firstImplementation=request.format==='stnl-current-initial-dispatch-v1'&&now.owner.operation==='EXECUTE_SLICE';
+    const firstFindingsCorrection=request.format==='stnl-current-findings-request-v1'&&now.owner.operation==='APPLY_FINDINGS';
+    if(process.env.SENTINEL_BENCH_REQUIRE_AUTHORED_WORK==='1'&&request.round===1&&
+       (firstImplementation||firstFindingsCorrection)&&!now.binding.normalization) {
+      // Ignore inputs, mode-only changes, directories and out-of-scope scratch.
+      const files=manifest=>removalCandidates(manifest,info).map(({path,sha256})=>({path,sha256}));
+      const baseline=firstImplementation?current.baseline:await readJson(path.join(now.root,'base.work.json'));
+      if(same(files(baseline),files(observed.manifest)))
+        fail('AUTHORING_REQUIRED',firstImplementation
+          ?'complete the authorized implementation before the first reservation; the same handle is still working'
+          :'apply the authorized finding corrections before the first reservation; the same handle is still working');
+    }
     if(staleRetry) {
       preflightCorrection(stalePrefix.baseline.manifest,observed.manifest,info);
     }
@@ -1098,9 +1111,12 @@ async function opFromOrigin(originFile) {
     fail('OWNER_MISMATCH','native origin does not belong to reserved dispatch');
   return {op,origin,round};
 }
-async function boundAgent(op,originFile,round) {
-  const deadline=Date.now()+30000;
+async function boundAgent(op,originFile,round,bindWaitUntil=null) {
+  const start=Date.now(),deadline=bindWaitUntil===null?start+30000:Math.min(bindWaitUntil,start+12*60000);
+  const admit=()=>{if(Date.now()>=deadline)fail('OWNER_UNCERTAIN',bindWaitUntil===null
+    ?'native bind did not complete within 30 seconds':'native bind did not complete by the authorized wait deadline');};
   while(true) {
+    admit();
     const current=await load(op.handle);
     const agentFile=path.join(current.root,`round-${round}.agent.json`);
     if(current.record.runner?.agentId && await maybe(agentFile)) {
@@ -1108,10 +1124,11 @@ async function boundAgent(op,originFile,round) {
       if(agent.agentId!==current.record.runner.agentId || agent.originFile!==originFile
         || current.record.runner.status!=='running')
         fail('OWNER_MISMATCH','native agent binding differs');
+      admit();
       return current.record.runner.agentId;
     }
-    if(Date.now()>=deadline) fail('OWNER_UNCERTAIN','native bind did not complete within 30 seconds');
-    await new Promise(resolve=>setTimeout(resolve,100));
+    const now=Date.now(),interval=bindWaitUntil===null||now-start<2000?100:1000;
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,Math.min(interval,deadline-now))));
   }
 }
 function preflightCorrection(baseline,current,info) {
@@ -1334,20 +1351,22 @@ async function nativeCorrectionFeedback(op,image,round) {
   return {operation:op.owner.operation,diagnostic,previousResponse:bytes.toString('utf8'),previousResponseSha256:sha(bytes)};
 }
 
-export async function verifyNative(originFile) {
+export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
+  if(bindWaitUntil!==null&&(!Number.isSafeInteger(bindWaitUntil)||bindWaitUntil<1))fail('INVALID_ARGUMENTS','invalid absolute native bind wait deadline');
   // CLI and API callers may use cwd-relative paths; ownership still uses the
   // absolute lexical path, never realpath (symlink aliases remain rejected).
   if(typeof originFile==='string') originFile=path.resolve(originFile);
   const {op,origin,round}=await opFromOrigin(originFile);
   const continuation=op.record.preVerificationContinuation?.round===round?op.record.preVerificationContinuation:null;
   const generation=op.record.preVerificationContinuation?.id??null;
-  const agentId=await boundAgent(op,originFile,round);
+  const agentId=await boundAgent(op,originFile,round,bindWaitUntil);
   const image=await requireA1(op);
   if(op.owner.operation==='VALIDATE_SLICE'&&image.inspection.deliveries.find(item=>item.deliveryId===op.owner.deliveryId)?.formalStatus==='BLOCKED')
     blockedRevalidation(image,op.owner.slice,op.owner.operation,{activeOwner:op.owner});
   if(!same(image.activation,origin.admission.reservedActivation))
     fail('STALE_BASE','native reservation changed before recipe');
-  const requestBefore=(await readOwnedFile(path.join(op.root,`round-${round}.request.json`))).bytes;
+  const requestFile=path.join(op.root,`round-${round}.request.json`);
+  const requestBefore=(await readOwnedFile(requestFile)).bytes;
   if(origin.responseVariant===NATIVE_JUDGMENT_VARIANT && origin.requestSha256!==sha(requestBefore))
     fail('EVIDENCE_STALE','native request changed before recipe');
   const request=parseCurrentJson(requestBefore.toString('utf8'));
@@ -1399,6 +1418,8 @@ export async function verifyNative(originFile) {
     captureChangedState:async()=>workState((await requireA1(op)).observedByDelivery.get(op.owner.deliveryId)),
     startGuard:action=>withExecutionPublicationLock(op.workspace,async()=>{
       const current=await load(op.handle);
+      if(bindWaitUntil!==null&&Date.now()>=bindWaitUntil)
+        fail('OWNER_UNCERTAIN','native verification cannot start after the authorized wait deadline');
       if(current.record.phase!=='working'||current.record.terminalTransition?.outcome==='aborted')
         fail('OWNER_UNCERTAIN','verification producer is closed or aborting');
       if((current.record.preVerificationContinuation?.id??null)!==generation)
@@ -1431,7 +1452,7 @@ export async function verifyNative(originFile) {
       result.checks,origin.verification.recipeSha256);
     fail('EVIDENCE_STALE',`product changed during native recipe; divergence preserved at ${divergenceFile}`);
   }
-  const requestBytes=(await readOwnedFile(path.join(op.root,`round-${round}.request.json`))).bytes;
+  const requestBytes=(await readOwnedFile(requestFile)).bytes;
   if(!requestBytes.equals(requestBefore)) fail('EVIDENCE_STALE','native request changed during recipe');
   if(origin.responseVariant===NATIVE_JUDGMENT_VARIANT && origin.requestSha256!==sha(requestBytes))
     fail('EVIDENCE_STALE','native request changed before observation');
@@ -1450,8 +1471,22 @@ export async function verifyNative(originFile) {
   if(await maybe(observationFile)) {
     if(!same(await readJson(observationFile),observation)) fail('OWNER_UNCERTAIN','native recipe observation differs on replay');
   } else await put(observationFile,observation);
+  // Offer the independent verifier a compact reference to the existing
+  // observed hashes; this is not an attestation that coverage is missing.
+  const coverageProofFiles=op.owner.operation==='EXECUTE_SLICE'&&request.format==='stnl-current-initial-dispatch-v1'
+    ? removalCandidates(observation.after,recipe).filter(file=>recipe.recipe.checks.some((check,index)=>
+      check.args.some((arg,argIndex)=>arg.file?.kind==='product'&&path.resolve(recipe.resolved.checks[index].cwd,
+        recipe.resolved.checks[index].args[argIndex])===path.resolve(op.context.productRoot,file.path))))
+      .map(({path,sha256})=>({testPath:path,testedFileSha256:sha256}))
+    : null;
+  // Tool output only: put the remaining action beside the recipe result.
+  // This authenticates no reading and does not alter persisted proof or authority.
+  const independentReview=origin.responseVariant===NATIVE_JUDGMENT_VARIANT?{
+    requestFile,
+    instruction:'Recipe completion is not a verdict. Before responding, finish authorized reads that remain: the bound request, approved Plan/Tasks and SPEC criteria, scoped product diff, code and tests. Do not repeat the recipe. Report BLOCKED only for a concrete impediment, not a read you have not attempted.',
+  }:null;
   return {status:'completed',agentId,commands:result.checks.map(item=>({command:verificationCommand(item.request),exit:item.exit})),
-    observationFile,...(result.format==='stnl-runner-verification-v1'?{replayContext:'legacy-unbound',diagnostic:'Legacy completed verification has no environment/executable fingerprint. Continue only the original same-operation capture with its original observed result, or preserve and diagnose; do not delete output or rerun checks.'}:{}),...(correctionFeedback?{correctionFeedback}:{})};
+    observationFile,...(independentReview?{independentReview}:{}),...(coverageProofFiles?{coverageProofFiles}:{}),...(result.format==='stnl-runner-verification-v1'?{replayContext:'legacy-unbound',diagnostic:'Legacy completed verification has no environment/executable fingerprint. Continue only the original same-operation capture with its original observed result, or preserve and diagnose; do not delete output or rerun checks.'}:{}),...(correctionFeedback?{correctionFeedback}:{})};
 }
 
 // Local draft-envelope check BEFORE the agent's first concluded response.
@@ -1488,6 +1523,15 @@ export async function validateNativeResponse(originFile,rawText) {
   }
   if(!same(payload.commands,measured.commands))fail('RUNNER_SEMANTIC_RESULT_INVALID','draft commands/exits differ from the completed observation');
   assertRunnerVerdictConsistency(op.owner.operation,payload.status,payload.commands);
+  if(op.owner.operation==='EXECUTE_SLICE'&&payload.testCoverageOmissions){
+    // This is a drafting diagnostic, never permission to edit the product or a finalized result.
+    const files=new Map(observation.after.entries.map(file=>[file.path,file]));
+    for(const omission of payload.testCoverageOmissions){
+      const file=files.get(omission.testPath);
+      if(file?.kind!=='file'||file.sha256!==omission.testedFileSha256)
+        fail('COVERAGE_DRAFT_OBSERVATION_MISMATCH',`Draft coverage proof for ${omission.testPath} must use the SHA-256 of that same file in the completed observation`);
+    }
+  }
   for(const [key,value] of Object.entries(payload))if(typeof value==='string'&&hasTemplatePlaceholder(value))
     fail('RUNNER_SEMANTIC_RESULT_INVALID',`draft ${key} contains an unresolved template marker`);
   return {status:'valid-envelope',operation:op.owner.operation,responseSha256:sha(Buffer.from(rawText)),captured:false};
@@ -1777,7 +1821,7 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
         :initialExecute && parseFailure?'publish':auxiliary && (status==='TESTS_FAIL' || coverageCorrection || coverageClarification)
         && round+(now.binding.normalization?.consumedInvocations??0)<invocationLimit(now)?'reserve-dispatch'
         :initialExecute && now.owner.preparationRevision===1 && status==='BLOCKED'?'blocked':'publish',
-      ...(coverageCorrection?{testCoverageCorrection:coverageCorrection}:{}),
+      ...(coverageCorrection?{testCoverageCorrection:coverageCorrection,capturedResponseFile:responseFile}:{}),
       ...(coverageClarification?{testCoverageClarification:coverageClarification}:{}),captureClass:now.record.runner.captureClass,replayed:false};
   });
 }
@@ -1990,6 +2034,11 @@ export async function cleanup(handle) {
     readQuiet:()=>quiet(handle.specPath),registryCompletion:()=>completeRegistry(op)});
 }
 
+// A rejected conclusion may claim TESTS_FAIL while its observed recipe passed.
+// Only a recorded failure can spend another round of this same owner.
+const recordedTestsFail=runner=>runner?.resultStatus==='TESTS_FAIL'
+  && !['initial-rejection','findings-rejection'].includes(runner.captureClass);
+
 async function capturedComposition(op,{historicalEvidenceBytes=null}={}) {
   if(op.record.runner?.captureClass==='coverage-clarification-rejected')
     fail('FORMAL_RECOVERY_NOT_ELIGIBLE','coverage clarification did not supply admissible proof; publication and normalization are blocked');
@@ -2000,7 +2049,7 @@ async function capturedComposition(op,{historicalEvidenceBytes=null}={}) {
   const round=op.record.runner?.round;
   const resumed=resumptionOf(await requireA1(op))!==null;
   if(op.record.runner?.status!=='captured'
-    || auxiliary && op.record.runner.resultStatus==='TESTS_FAIL'
+    || auxiliary && recordedTestsFail(op.record.runner)
       && !resumed && round+(op.binding.normalization?.consumedInvocations??0)<invocationLimit(op))
     fail('OWNER_UNCERTAIN','native terminal result has not been captured');
   const image=await requireA1(op);
@@ -2145,7 +2194,7 @@ export async function publish(handle,{checkpoint=null,historicalEvidenceFile=nul
   const auxiliary=op.owner.operation!=='VALIDATE_SLICE';
   const round=op.record.runner?.round;
   if(op.record.runner?.status!=='captured'
-    || auxiliary && op.record.runner.resultStatus==='TESTS_FAIL'
+    || auxiliary && recordedTestsFail(op.record.runner)
       && !resumed && round+(op.binding.normalization?.consumedInvocations??0)<invocationLimit(op))
     fail('OWNER_UNCERTAIN','native terminal result has not been captured');
   if(historicalEvidenceFile!==null&&op.owner.operation!=='APPLY_FINDINGS')
@@ -2266,7 +2315,7 @@ export async function resume(handle) {
     && runner.captureClass!=='initial-rejection') {
     const prefix=await capturedImplementationPrefix(op),correction=prefix.testCoverageCorrection,clarification=prefix.testCoverageClarification;
     return {phase:'captured',status:'BLOCKED',nextAction:correction||clarification?invocationLimit(op)>runner.round?'reserve-dispatch':'stop-and-diagnose':op.owner.preparationRevision===1?'blocked':'publish',
-      owner:op.owner,...clarificationSource,...(correction?{testCoverageCorrection:correction}:{}),...(clarification?{testCoverageClarification:clarification}:{}),
+      owner:op.owner,...clarificationSource,...(correction?{testCoverageCorrection:correction,capturedResponseFile:runner.responseFile}:{}),...(clarification?{testCoverageClarification:clarification}:{}),
       responseSha256:sha((await readOwnedFile(runner.responseFile)).bytes)};
   }
   if(runner?.status==='captured'&&runner.captureClass==='verification-divergence') {
@@ -2283,13 +2332,18 @@ export async function resume(handle) {
       ?'blocked':op.record.preparation?.candidateComposition
         && op.record.normalization?.status!=='settled'?'normalize':'publish',owner:op.owner,
     responseSha256:sha((await readOwnedFile(runner.responseFile)).bytes),
-    ...(['EXECUTE_SLICE','APPLY_FINDINGS'].includes(op.owner.operation) && runner.resultStatus==='TESTS_FAIL'
+    ...(['EXECUTE_SLICE','APPLY_FINDINGS'].includes(op.owner.operation) && recordedTestsFail(runner)
       && runner.round+(op.binding.normalization?.consumedInvocations??0)<invocationLimit(op)
       ?{nextAction:'reserve-dispatch'}:{}),
     ...(['EXECUTE_SLICE','APPLY_FINDINGS'].includes(op.owner.operation) && runner.productDrift
       && runner.resultStatus==='TESTS_PASS' && runner.round===runner.productDrift.sourceRound
       ?{nextAction:'reserve-dispatch'}:{})};
-  if(runner?.status==='running') return {phase:'running',nextAction:'await-same-agent',agentId:runner.agentId,...clarificationSource};
+  if(runner?.status==='running') {
+    // Presence is a routing hint, not verification. Capture authenticates the full source.
+    const has=name=>maybe(path.join(op.root,`round-${runner.round}.${name}.json`));
+    const captureSource=await has('divergence')?'divergence':await has('observation')?'observation':null;
+    return {phase:'running',nextAction:'await-same-agent',agentId:runner.agentId,captureSource,...clarificationSource};
+  }
   if(runner?.status==='reserved') return {phase:'dispatch-reserved',nextAction:'bind-same-agent-or-block'};
   if(runner?.status==='uncertain') return {phase:'uncertain',nextAction:'stop-and-diagnose'};
   return {phase,nextAction:'reserve-dispatch'};
@@ -2340,7 +2394,15 @@ export async function inspectEvidence({specPath=null,originFile=null,deliveryId,
     if(!item)fail('EVIDENCE_SELECTION_NOT_FOUND','object ID absent from selected evidence');
     return {...header,selection:'object',objectId:item.id,size:Buffer.from(item.bytesBase64,'base64').length,bytesBase64:item.bytesBase64};
   }
-  return {...header,selection:'index',records:records.map(item=>({id:item.id??null,kind:item.kind,
+  const handoff=image.inspection.normalHandoff,normalization=delivery.normalization,attempt=image.activation.lastAttempt;
+  // Report only the settled refusal selected by the current quiet handoff.
+  // Admission still belongs to normalizeSuccessor, including native budgets and ownership.
+  const successor=!originFile && handoff?.deliveryId===deliveryId && handoff.operation===normalization?.operation
+    && normalization.status==='settled' && attempt?.outcome==='rejected'
+    && attempt.operationAttemptId===delivery.lastDiagnostic?.operationAttemptId
+    ?{operationAttemptId:attempt.operationAttemptId,episodeId:normalization.episodeId,operation:handoff.operation}
+    :null;
+  return {...header,selection:'index',...(successor?{successor}:{}),records:records.map(item=>({id:item.id??null,kind:item.kind,
     origin:item.origin,...(item.kind==='rejection'?{operationAttemptId:item.operationAttemptId,round:item.round,recordTextAvailable:false}
       :{recordTextAvailable:true,recordSha256:sha(Buffer.from(item.recordUtf8,'utf8')),size:Buffer.byteLength(item.recordUtf8,'utf8')}),
     sources:item.sources})),objects:bundle.objects.map(item=>({id:item.id,size:Buffer.from(item.bytesBase64,'base64').length}))};
@@ -2618,7 +2680,7 @@ function commandArguments(argv) {
     'install-documentary-resumption':[['--handle','--review-file'],[]],
     'recover-documentary-resumption':[['--handle','--allocation'],[]],inspect:[['--spec-path'],[]],begin:[['--spec-path','--slice','--expected-activation-id','--operation'],['--documentary-request-file','--retry-blocked']],
     'reserve-dispatch':[['--handle'],['--response-variant','--terminal']],
-    'bind-native':[['--handle','--agent-id'],[]],'verify-native':[['--origin-file'],[]],
+    'bind-native':[['--handle','--agent-id'],[]],'verify-native':[['--origin-file'],['--bind-wait-until']],
     'validate-native-response':[['--origin-file','--response-json'],[]],
     'capture-native':[['--handle','--tool-result-file'],['--review-triage-file']],abort:[['--handle'],['--tool-result-file']],
     publish:[['--handle'],['--historical-evidence-file']],cleanup:[['--handle'],[]],resume:[['--handle'],[]],
@@ -2659,10 +2721,19 @@ export async function main(argv=process.argv.slice(2)) {
     else if(command==='inspect') result=await inspect(flag('--spec-path'));
     else if(command==='begin') result=await begin({specPath:flag('--spec-path'),
       slice:flag('--slice'),expectedActivationId:flag('--expected-activation-id'),operation:flag('--operation'),documentaryRequest:flag('--documentary-request-file')?await readJson(flag('--documentary-request-file')):null,retryBlocked:options['--retry-blocked']??false});
-    else if(command==='reserve-dispatch') result=await reserveDispatch(handle,
-      {responseVariant:flag('--response-variant'),terminal:options['--terminal']??false});
+    else if(command==='reserve-dispatch') {
+      result=await reserveDispatch(handle,{responseVariant:flag('--response-variant'),terminal:options['--terminal']??false});
+      if(result.phase==='dispatch-reserved'&&result.originFile&&result.verificationHelper){
+        const quote=value=>"'"+String(value).replaceAll("'", "'\\''")+"'";
+        result.verifyNativeCommand=[process.execPath,result.verificationHelper,'verify-native','--origin-file',result.originFile].map(quote).join(' ');
+      }
+    }
     else if(command==='bind-native') result=await bindNative(handle,flag('--agent-id'));
-    else if(command==='verify-native') result=await verifyNative(flag('--origin-file'));
+    else if(command==='verify-native') {
+      const until=flag('--bind-wait-until');
+      if(until!==null&&!/^\d{13}$/u.test(until))fail('INVALID_ARGUMENTS','invalid absolute native bind wait deadline');
+      result=await verifyNative(flag('--origin-file'),{bindWaitUntil:until===null?null:Number(until)});
+    }
     else if(command==='validate-native-response') result=await validateNativeResponse(flag('--origin-file'),flag('--response-json'));
     else if(command==='capture-native') result=await captureNative(handle,flag('--tool-result-file'),{reviewTriageFile:flag('--review-triage-file')});
     else if(command==='normalize' && handle) result=await normalize(handle);

@@ -70,6 +70,23 @@ export function renderReport(campaign){
  const missing=Object.values(report.cases).reduce((sum,c)=>sum+c.classificationMissingRuns,0),conflicts=Object.values(report.cases).reduce((sum,c)=>sum+c.classificationConflicts,0);
  lines.push('',`Retomadas: ${report.recoveries}; paradas originais preservadas: ${report.originalStops}. Usa-se o último resultado cumulativo de cada célula, sem somar snapshots.`,missing?`${missing} observação(ões) sem classificação explícita ficam diagnósticas.`:'',conflicts?`${conflicts} declaração(ões) official com harness inválido foram separadas como diagnósticas.`:'','Não há seleção da melhor repetição nem média misturando official e diagnostic. Falhas oficiais válidas continuam observações oficiais; sucessos diagnósticos não viram oficiais. Latência cobre sucessos; tokens incluem também tentativas malsucedidas.',`Sentinel: ${label(campaign.profile?.sentinelRevision??'desconhecido')}; CLI: ${label(campaign.profile?.cliVersion??'desconhecido')}.`,'','Cache é subconjunto de input, reasoning é subconjunto de output: não somar novamente. Input novo é input reportado menos cache, não estimativa de cobrança. “+ lacunas” indica observação parcial ou completude não comprovada; uso em voo pode faltar. Tarefas de dificuldades diferentes não são agrupadas. Amostra pequena não sustenta ranking estatístico.','');
  if(campaign.profile?.limits?.tokenPolicy==='observe-only')lines.push('','Tokens: somente telemetria, sem teto de tokens por tarefa ou campanha. Prazos e guardas de progresso continuam ativos.');
+ const recoveryRows=(campaign.results??[]).filter(row=>row.recovery&&Array.isArray(row.recovery.attempts));
+ if(recoveryRows.length){
+  lines.push('','### Resultado e custo das retomadas auditadas','',
+   '| Tarefa / repetição | Resultado | Ação | Origem observada | Tempo (ms) | Tokens reportados vinculados |',
+   '|---|---|---|---|---:|---:|');
+  for(const row of recoveryRows){
+   const cell=label(row.caseId)+' / '+label(row.repetition),outcome=label(row.recovery.outcome);
+   if(!row.recovery.attempts.length)lines.push(`| ${cell} | ${outcome} | — | — | — | — |`);
+   for(const a of row.recovery.attempts)lines.push(`| ${cell} | ${outcome} | ${label(a.action)} | ${label(a.origin??'inconclusiva')} | ${known(a.durationMs)?a.durationMs:'sem dado'} | ${known(a.observedTokens?.value)?a.observedTokens.value+' + lacunas':'sem dado'} |`);
+  }
+  lines.push('','Contagem de respostas vinculadas ao turno, não cobrança. Uma espera registrada não é tentativa de correção. Custos sem vínculo verificável ficam sem dado.');
+ }
+ const automatic=(campaign.results??[]).flatMap(row=>Array.isArray(row.automaticRecovery)?row.automaticRecovery:[]);
+ if(automatic.length){
+  const count=event=>automatic.filter(row=>row.event===event).length;
+  lines.push('',`Recuperação automática: ${count('observed')} consultas concluídas, ${count('wait-dispatched')} esperas por resultado pendente, ${count('conclusion-observed')} resultados literais recuperados do transporte, ${count('settlement-dispatched')} encaminhamentos de resultados já concluídos, ${count('dispatched')} retomadas despachadas, ${count('successor-reserved')} reservas de sucessor confirmadas e ${count('settled')} retomadas com conclusão observada. Consulta, encaminhamento e despacho não equivalem a correção nem PASS.`);
+ }
  const config=requestedConfigurationRows(campaign);if(config.length){lines.push('','### Configuração solicitada por tarefa, etapa e ator','','Esta tabela não afirma execução. ACKs e uso por ciclo comprovam a configuração efetivamente observada.','', '| Tarefa | Etapa | Ator | Papel | Modelo | Esforço |','|---|---|---|---|---|---|');for(const row of config)lines.push(`| ${[row.caseId,row.stage,row.actor,row.role,row.model,row.effort].map(label).join(' | ')} |`);}
  const affected=(campaign.results??[]).filter(row=>Array.isArray(row.failure?.childAvailabilityObservations)&&row.failure.childAvailabilityObservations.length);
  if(affected.length){

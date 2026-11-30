@@ -201,7 +201,8 @@ function sourceClaim(value, context, artifact, label) {
   const found = /^`([^`]+)`$/u.exec(value);
   if (!found) invalid(`${label}: one backtick path required`);
   const resolved = resolveLogicalProductClaim(context, artifact, found[1]);
-  if (resolved !== context.logicalAuthorityPath) unsafe(`${label}: authority source differs`);
+  if (resolved !== context.logicalAuthorityPath) throw Object.assign(new Error(`${label}: authority source differs`),
+    {code:'UNSAFE_PATH',reasonCode:'REQUIREMENTS_SOURCE_CARRIER_MISMATCH'});
 }
 // Requirements source deliberately resolves to authority. Operational claims do
 // not: use this field-level gate without changing the shared path resolver.
