@@ -196,6 +196,23 @@ test('case-bound read-only mirror removes source path transcription from the lit
  assert.ok(prompt.includes(manifest.runnerContract.path));
 });
 
+test('native contract reads pin the workspace root even when the reservation supplies a different cwd',()=>{
+ const workspace='/isolated/case/workspace',reservation=path.join(workspace,'tmp/sentinel/spec-hash/attempt');
+ const m={...manifest,workspace,nativeHandoffAlias:true,
+  runnerContract:{...manifest.runnerContract,readAlias:path.join(path.dirname(workspace),'runner-contract.toml')}};
+ assert.notEqual(path.resolve(reservation,'../runner-contract.toml'),m.runnerContract.readAlias);
+ assert.equal(path.resolve(workspace,'../runner-contract.toml'),m.runnerContract.readAlias);
+ for(const operation of ['EXECUTE_SLICE','APPLY_FINDINGS','VALIDATE_SLICE']){
+  const a={...executionAuthority,current:{exitCode:0,output:{state:'ACTIVE',normalHandoff:{operation,slice:'slice-01'}}}};
+  const prompt=stagePrompt({manifest:m,operation,authority:a});
+  assert.ok(prompt.includes('workdir='+JSON.stringify(workspace)),operation);
+  assert.ok(prompt.includes('Não herde o cwd da reserva'),operation);
+  assert.match(prompt,/No such file or directory.*a linha tentada divergir.*workdir incorreto/);
+  assert.match(prompt,/repita apenas a leitura no mesmo turno.*uma única vez/);
+  assert.match(prompt,/cat literal também falhar, o acesso for negado, a saída estiver incompleta ou os bytes divergirem, pare/);
+ }
+});
+
 test('same-verifier artifact recovery is included in the exact native spawn instruction only',t=>{
  const base=fileURLToPath(new URL('../../../../benchmark-temp/',import.meta.url));
  fs.mkdirSync(base,{recursive:true});
