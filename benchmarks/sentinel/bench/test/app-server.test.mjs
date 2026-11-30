@@ -130,3 +130,35 @@ test('SIMULATED: a signalled PID without code or signal is not a confirmed direc
  await assert.rejects(f.server.stop(),error=>error.code==='APP_SERVER_EXIT_UNCONFIRMED');
  assert.deepEqual(f.kills,['SIGTERM','SIGKILL']);
 });
+
+test('SIMULATED: a deadline settles the exact accepted turn only with no outstanding work',async()=>{
+ for(const mode of ['done-race','quiet-interrupt','pending-command','spawned-child','background-terminal','foreign-terminal','no-ack']){
+  const ac=new AbortController(),timing={};
+  const f=fake((m,send)=>{
+   const emit=(method,params)=>send({method,params:{threadId:'t',turnId:'exact',...params}});
+   if(m.method==='turn/start'){
+    send({id:m.id,result:{turn:{id:'exact'}}});
+    if(mode==='pending-command')emit('item/started',{item:{type:'commandExecution',id:'cmd',status:'inProgress'}});
+    if(mode==='spawned-child')emit('item/completed',{item:{type:'subAgentActivity',id:'child',kind:'started'}});
+   }
+   if(m.method==='turn/interrupt'){
+    emit('turn/completed',{turn:{id:mode==='foreign-terminal'?'foreign':'exact',status:mode==='done-race'?'completed':'interrupted',items:[]}});
+    if(mode==='done-race')send({id:m.id,error:{code:-1,message:'already finished'}});
+    else if(mode!=='no-ack')send({id:m.id,result:{}});
+   }
+   if(m.method==='thread/backgroundTerminals/list')send({id:m.id,result:{data:mode==='background-terminal'?[{processId:'active'}]:[],nextCursor:null}});
+  });
+  await f.server.start();
+  const r=await f.server.runTurn({threadId:'t',input:[],signal:ac.signal,timing,onAccepted:()=>ac.abort(),maySettleDeadline:()=>true});
+  if(mode==='done-race'||mode==='quiet-interrupt'){
+   assert.equal(f.server.closed,false,mode);assert.equal(f.kills.length,0,mode);
+   assert.equal(r.turn.id,'exact',mode);
+   assert.equal(r.status,mode==='done-race'?'completed':'interrupted',mode);
+   assert.equal(timing.deadlineSettlement,mode==='done-race'?'provider-completed':'provider-interrupted-quiet',mode);
+  }else{
+   assert.equal(f.server.closed,true,mode);assert.equal(r.status,'interrupted',mode);assert.equal(timing.deadlineSettlement,undefined,mode);
+  }
+  assert.equal(f.writes.filter(v=>v.method==='turn/start').length,1,mode);
+  await f.server.stop();
+ }
+});

@@ -54,6 +54,14 @@ export class AppServer {
         return;
       }
       this.emit(message);
+      const active=this.active,{threadId:source,turnId:sourceTurn,item}=message.params??{};
+      if(active?.deadlineItems&&source===active.threadId&&['item/started','item/completed'].includes(message.method)){
+        if(item?.type==='commandExecution'&&item.id&&sourceTurn){
+          const id=key(sourceTurn,item.id);
+          if(message.method==='item/started')active.deadlineItems.set(id,false);
+          else active.deadlineItems.set(id,active.deadlineItems.has(id)&&item.status==='completed'&&Number.isInteger(item.exitCode));
+        }else if(!['userMessage','agentMessage','reasoning','plan'].includes(item?.type))active.deadlineUnknownWork=true;
+      }
       if (message.method === 'turn/completed') {
         const { threadId, turn } = message.params ?? {};
         if (threadId && turn?.id) {
@@ -114,7 +122,7 @@ export class AppServer {
   resumeThread(params) { return this.request('thread/resume', { cwd: this.cwd, approvalPolicy: 'never', sandbox: 'workspace-write', ...params }); }
   async readThread(threadId) { return clean(await this.request('thread/read', { threadId, includeTurns: true })); }
   modelList() { return this.request('model/list', {}); }
-  async runTurn({ threadId, input, model, effort, deadline = Date.now() + 900000, onAccepted = () => {}, signal, timing = {} }) {
+  async runTurn({ threadId, input, model, effort, deadline = Date.now() + 900000, onAccepted = () => {}, signal, timing = {}, maySettleDeadline = null }) {
     if (this.active) throw Error('Only one active turn per adapter');
     const remaining = Number(new Date(deadline)) - Date.now();
     if (!Number.isFinite(remaining)) throw Error('Invalid turn deadline');
@@ -122,7 +130,7 @@ export class AppServer {
       timing.interruptRpcOutcome = 'not-dispatched';
       return { threadId, turnId: null, status: 'interrupted', turn: null };
     }
-    const active = { threadId, turnId: null, terminal: deferred(), interrupted: false, timing };
+    const active = { threadId, turnId: null, terminal: deferred(), interrupted: false, timing, deadlineItems:maySettleDeadline?new Map():null };
     this.active = active;
     const interruption = deferred();
     const abort = source => {
@@ -132,6 +140,7 @@ export class AppServer {
     const onSignal = () => abort('signal');
     const timer = setTimeout(() => abort('adapter-deadline'), remaining);
     signal?.addEventListener('abort', onSignal, { once: true });
+    let result;
     try {
       const ack = await Promise.race([
         this.request('turn/start', { threadId, input, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }, { timeoutMs: Math.max(1, Math.min(30000, remaining)) }),
@@ -144,7 +153,7 @@ export class AppServer {
       const buffered = this.completed.get(key(threadId, active.turnId));
       if (buffered) active.terminal.resolve(buffered);
       const turn = await Promise.race([active.terminal.promise, interruption.promise]);
-      return { threadId, turnId: active.turnId, status: active.interrupted ? 'interrupted' : turn.status, turn: clean(turn) };
+      return result = { threadId, turnId: active.turnId, status: active.interrupted ? 'interrupted' : turn.status, turn: clean(turn) };
     } catch (error) {
       // A lost acknowledgement is an uncertain dispatch, not permission to retry.
       active.interrupted = true;
@@ -162,8 +171,29 @@ export class AppServer {
           }
           timing.interruptRpcSettledAt = Date.now();
         } else timing.interruptRpcOutcome = active.turnId ? 'transport-closed' : 'turn-identity-unknown';
-        await this.stop();
-        timing.adapterStoppedAt = Date.now();
+        let settled=null;
+        if(result&&active.turnId&&!this.closed&&maySettleDeadline?.()){
+          const terminal=this.completed.get(key(threadId,active.turnId))??
+            await Promise.race([active.terminal.promise,delay(500).then(()=>null)]);
+          const eligible=terminal?.id===active.turnId&&
+            (terminal.status==='completed'||terminal.status==='interrupted'&&timing.interruptRpcOutcome==='acknowledged')&&
+            !active.deadlineUnknownWork&&[...active.deadlineItems.values()].every(Boolean);
+          if(eligible&&!this.closed&&maySettleDeadline()){
+            try{
+              const inventory=await this.request('thread/backgroundTerminals/list',{threadId},{timeoutMs:500});
+              if(inventory?.nextCursor==null&&Array.isArray(inventory?.data)&&inventory.data.length===0&&
+                 !this.closed&&!active.deadlineUnknownWork&&[...active.deadlineItems.values()].every(Boolean)&&maySettleDeadline())
+                settled=terminal;
+            }catch{} // Unsupported or uncertain inventory never grants retry.
+          }
+        }
+        if(settled){
+          timing.deadlineSettlement=settled.status==='completed'?'provider-completed':'provider-interrupted-quiet';
+          Object.assign(result,{status:settled.status,turn:clean(settled)});
+        }else{
+          await this.stop();
+          timing.adapterStoppedAt = Date.now();
+        }
       }
       this.active = null;
     }

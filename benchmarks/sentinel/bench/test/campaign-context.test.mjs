@@ -484,3 +484,35 @@ for(const captureSource of ['observation',null])test('SIMULATED corrective child
  const actions=r.automaticRecovery.filter(row=>row.event.endsWith('dispatched')).map(row=>row.action);
  assert.deepEqual(actions,captureSource?['CORRECT_NATIVE_COVERAGE','SETTLE_NATIVE_RESULT']:['CORRECT_NATIVE_COVERAGE']);
 });
+
+test('SIMULATED exact quiet deadline retries once on the same untouched checkpoint',async()=>{
+ for(const mode of ['unchanged','changed','foreign','uncertain','completed-race']){
+  const f=setup(),run=f.srv.runTurn.bind(f.srv);f.setOp('INIT');
+  f.m.tmpDir=fs.mkdtempSync(path.join(path.dirname(f.m.workspace),'deadline-scratch-'));f.m.profile.limits.turnMs=20;
+  let offered=0;
+  f.srv.runTurn=async o=>{
+   if(f.authority().lifecycle!==null||offered++)return run(o);
+   const id='exact-init';o.onAccepted({threadId:o.threadId,turnId:id});
+   await new Promise(resolve=>{if(o.signal.aborted)return resolve();o.signal.addEventListener('abort',resolve,{once:true});});
+   if(o.maySettleDeadline?.()&&mode!=='uncertain')o.timing.deadlineSettlement=mode==='completed-race'?'provider-completed':'provider-interrupted-quiet';
+   if(mode==='changed')fs.writeFileSync(path.join(f.m.tmpDir,'partial'), 'effect');
+   const status=mode==='completed-race'&&o.timing.deadlineSettlement?'completed':'interrupted';
+   if(status==='completed')f.setOp('READINESS');
+   return {threadId:o.threadId,turnId:mode==='foreign'?'other':id,status,turn:{id,status}};
+  };
+  const before=Date.now(),r=await f.run();
+  const initial=requests(f).filter(x=>x.stage==='INIT');
+  if(mode==='unchanged'){
+   assert.equal(r.status,'PASS',r.error);assert.equal(initial.length,2);
+   assert.equal(initial[0].threadId,initial[1].threadId);
+   assert.ok(r.automaticRecovery.some(x=>x.code==='EXACT_QUIET_TURN_DEADLINE'));
+   assert.equal(r.automaticRecovery.filter(x=>x.action==='RETRY_CHECKPOINT'&&x.event==='dispatched').length,1);
+  }else if(mode==='completed-race'){
+   assert.equal(r.status,'PASS',r.error);assert.equal(initial.length,1);
+   assert.ok(!r.automaticRecovery.some(x=>x.action==='RETRY_CHECKPOINT'));
+  }else{
+   assert.equal(r.errorCode,'TURN_DEADLINE');assert.equal(initial.length,1);assert.ok(r.pending);
+  }
+  assert.ok(f.checkpoint().deadline<=before+60100,mode);
+ }
+});

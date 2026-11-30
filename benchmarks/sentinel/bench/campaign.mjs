@@ -149,6 +149,9 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
  const effect=(name,args,action)=>durableEffect({state,ledger,save,evidence:m.evidence,deadline:activeDeadline},name,args,action);
  async function measure(){const threadConfigurations=fs.readdirSync(m.evidence).filter(name=>/^(coordinator|plan-approver)-thread-effective.*\.json$/.test(name)).map(name=>{const file=confined(m.evidence,name),bytes=fs.readFileSync(file);return{...JSON.parse(bytes),source:{file,sha256:sha256(bytes),kind:'observed-app-server-thread-configuration'}};});usage=await api.collectUsage({roleAuthority:'native',authorizedTempRoots:[m.tmpDir],observedBindHelper:m.engineRoot?path.join(m.engineRoot,'native-observed-bind.mjs'):null,threadConfigurations,sessionRoot:path.join(m.codexHome,'sessions'),eventFiles:[eventsFile],rootThreads:roots,roleRules,expectedProfile:{roles:Object.fromEntries(Object.entries(m.profile.roles).map(([role,config])=>[role,{...config,sandbox:role==='plan_approver'?'read-only':'workspace-write',approval:'never',network:false}]))}});usage.observedAt=new Date().toISOString();usage.freshness={collectedAt:usage.observedAt,refreshPolicy:'between-turns-and-finalization',inFlightUsageMayBeMissing:true,hardTokenCap:false};atomicJson(path.join(m.evidence,'usage.json'),usage);if(campaignBudget)atomicJson(path.join(m.evidence,'campaign-budget-observed.json'),campaignBudget.observe(budgetCell,usage));}
  const authorityNow=()=>{admitDeadline(activeDeadline);const a=api.inspectAuthority(m);admitDeadline(activeDeadline);return a;};
+ const unchangedLocalBytes=()=>{
+  try{return digest({workspace:treeHashes(m.workspace),scratch:treeHashes(m.tmpDir)});}catch{return null;}
+ };
  async function oracleAt(name){admitDeadline(activeDeadline);const r=await api.verifyCase({caseId:m.caseId,workspace:m.workspace,evidenceDir:path.join(m.evidence,name+suffix),deadline:activeDeadline,engineRoot:m.engineRoot});admitDeadline(activeDeadline);return r;}
  const loadedStageThreads=new Set();
  async function ensureStageThread(stage,authority){
@@ -182,6 +185,7 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
      budgetDecision({...o,unchanged:0},limits)==='ALLOW'))throw Error(decision);
   const authorityBefore=authorityNow();
   if(retry&&(semanticFingerprint(m.workspace,authorityBefore)!==retry.checkpoint||(!nativeRetry&&nextOperation(authorityBefore)!==retry.authorityOperation)))throw Error('RECOVERY_CHECKPOINT_CHANGED');
+  if(retry?.feedback?.localBytes&&unchangedLocalBytes()!==retry.feedback.localBytes)throw Error('RECOVERY_CHECKPOINT_CHANGED');
   if(nativeRetry){
    if(authorityBefore.current?.output?.code!=='OWNER_UNCERTAIN'||!roots.some(root=>root.threadId===threadId&&root.role===role&&(contextPolicy==='persistent'||root.stage===stage&&root.slice===retry.slice)))throw Error('RECOVERY_OWNER_BINDING_CHANGED');
   }else if(coordinated){const selected=await ensureStageThread(stage,authorityBefore);threadId=selected.threadId;role=selected.role;}
@@ -195,6 +199,10 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
   }
   if(revalidate){revalidate();admitDeadline(activeDeadline);}
   const productBefore=coordinated?trajectoryProductHashes(m.workspace):null;const before=semanticFingerprint(m.workspace,authorityBefore),context={caseId:m.caseId,stage,role,slice:nativeRetry?retry.slice:authorityBefore.current?.output?.normalHandoff?.slice??null,contextPolicy};const index=++state.turns;
+  // The only scope with complete local byte evidence so far is a
+  // coordinator with no lifecycle, draft, owner, or durable side effect.
+  const localBytes=allowFailedCheckpoint&&coordinated&&!nativeRetry&&!state.pending&&!state.pendingEffect&&!state.plan&&
+   !captureSha256&&authorityBefore.lifecycle===null&&authorityBefore.current===null?unchangedLocalBytes():null;
   const scheduledAt=Date.now(),turnDeadline=Math.min(turnDeadlineFor(scheduledAt,activeDeadline,m.profile.limits.turnMs),retry?.waitUntil??Infinity);
   if(coordinated&&['EXECUTE_SLICE','APPLY_FINDINGS'].includes(stage))prompt+='\n'+NATIVE_AUXILIARY_FINAL+'\n';
   if(coordinated&&m.engineRoot&&['EXECUTE_SLICE','APPLY_FINDINGS','VALIDATE_SLICE'].includes(stage))
@@ -215,7 +223,8 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
   let result,turnStopReason=null,acceptedApproval=null,providerAcceptance=null;activeAbort=new AbortController();activeStopReason=null;if(monitor.triggered)throw Object.assign(Error('OBSERVED_TOKEN_LIMIT'),{code:'OBSERVED_TOKEN_LIMIT',operation:stage});
   const timing={scheduledAt,deadlineAt:turnDeadline};
   const deadlineTimer=setTimeout(()=>{activeStopReason??=turnDeadline===activeDeadline?'CASE_DEADLINE':turnDeadline===retry?.waitUntil?'NATIVE_RESULT_WAIT_DEADLINE':'TURN_DEADLINE';timing.policyDeadlineFiredAt=Date.now();activeAbort?.abort();},Math.max(0,turnDeadline-Date.now()));
-  try{result=await server.runTurn({threadId,input:[{type:'text',text:prompt}],...m.profile.roles[role],deadline:turnDeadline,signal:activeAbort.signal,timing,onAccepted:accepted=>{if(accepted.threadId===threadId&&accepted.turnId)providerAcceptance??={startedAt:Date.now(),threadId,turnId:accepted.turnId};if(captureSha256){if(acceptedApproval||accepted.threadId!==threadId||!accepted.turnId)throw Error('APPROVAL_DISPATCH_IDENTITY_MISMATCH');acceptedApproval={...accepted};}state.pending={...state.pending,...accepted};ledger.append('dispatch-accepted',state.pending);save();contexts.accept(accepted);if(retry&&providerAcceptance&&!retry.accepted){retry.accepted=true;noteRecovery(retry.action==='WAIT_NATIVE_RESULT'?'wait-dispatched':retry.action==='SETTLE_NATIVE_RESULT'?'settlement-dispatched':'dispatched',{...retry,threadId,turnId:accepted.turnId});}}});}finally{clearTimeout(deadlineTimer);turnStopReason=activeStopReason;contexts.finish();activeAbort=null;activeStopReason=null;atomicJson(path.join(m.evidence,'operational-budget-monitor.json'),monitor.snapshot());}
+  try{result=await server.runTurn({threadId,input:[{type:'text',text:prompt}],...m.profile.roles[role],deadline:turnDeadline,signal:activeAbort.signal,timing,
+   ...(localBytes?{maySettleDeadline:()=>activeStopReason==='TURN_DEADLINE'&&Date.now()+1000<activeDeadline}:{}),onAccepted:accepted=>{if(accepted.threadId===threadId&&accepted.turnId)providerAcceptance??={startedAt:Date.now(),threadId,turnId:accepted.turnId};if(captureSha256){if(acceptedApproval||accepted.threadId!==threadId||!accepted.turnId)throw Error('APPROVAL_DISPATCH_IDENTITY_MISMATCH');acceptedApproval={...accepted};}state.pending={...state.pending,...accepted};ledger.append('dispatch-accepted',state.pending);save();contexts.accept(accepted);if(retry&&providerAcceptance&&!retry.accepted){retry.accepted=true;noteRecovery(retry.action==='WAIT_NATIVE_RESULT'?'wait-dispatched':retry.action==='SETTLE_NATIVE_RESULT'?'settlement-dispatched':'dispatched',{...retry,threadId,turnId:accepted.turnId});}}});}finally{clearTimeout(deadlineTimer);turnStopReason=activeStopReason;contexts.finish();activeAbort=null;activeStopReason=null;atomicJson(path.join(m.evidence,'operational-budget-monitor.json'),monitor.snapshot());}
   const providerWindow=result.status==='completed'&&providerAcceptance&&providerAcceptance.threadId===result.threadId&&providerAcceptance?.turnId===result.turnId?{...providerAcceptance,index,finishedAt:Date.now()}:null;
   if(providerWindow&&providerWindow.finishedAt>providerWindow.startedAt)providerWindows?.push(providerWindow);
   if(retry&&result.status==='completed'&&(!providerAcceptance||result.threadId!==threadId||result.turnId!==providerAcceptance.turnId))throw Error('RECOVERY_COMPLETION_IDENTITY_MISMATCH');
@@ -227,6 +236,19 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
    const cost={event:'cost-observed',action:retry.action,checkpoint:retry.checkpoint,turnId:result.turnId,
     durationMs:providerWindow.finishedAt-providerWindow.startedAt};
    state.recoveryCosts??=[];state.recoveryCosts.push(cost);ledger.append('recovery-cost-observed',cost);
+  }
+  if(result.status==='interrupted'&&turnStopReason==='TURN_DEADLINE'&&timing.deadlineSettlement==='provider-interrupted-quiet'&&localBytes&&
+     providerAcceptance&&result.threadId===threadId&&result.turnId===providerAcceptance.turnId&&
+     result.turn?.id===result.turnId&&result.turn.status==='interrupted'&&server.active==null&&!server.closed&&!state.pendingEffect&&
+     Date.now()<activeDeadline){
+   const checked=authorityNow();
+   if(semanticFingerprint(m.workspace,checked)===before&&nextOperation(checked)===nextOperation(authorityBefore)&&
+      unchangedLocalBytes()===localBytes){
+    const fact={checkpoint:before,operation:stage,threadId,turnId:result.turnId,code:'EXACT_QUIET_TURN_DEADLINE',localBytes};
+    state.recoveryFeedback={...fact,index};state.pending=null;state.unchanged++;
+    noteRecovery('observed',{action:'CHECK_INTERRUPTED_TURN',...fact});
+    return result;
+   }
   }
   if(result.status==='failed'&&allowFailedCheckpoint&&(!retry||retry.action==='RETRY_CHECKPOINT')&&providerAcceptance&&
      result.threadId===threadId&&result.turnId===providerAcceptance.turnId&&result.turn?.id===result.turnId&&
