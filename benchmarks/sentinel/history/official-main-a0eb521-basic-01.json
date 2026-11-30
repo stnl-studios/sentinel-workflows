@@ -1,0 +1,166 @@
+{
+  "schemaVersion": 1,
+  "id": "official-main-a0eb521-basic-01",
+  "classification": "official",
+  "sentinelRevision": "a0eb521b1b14f1f74a402cba7daedf2844d9c9b0",
+  "benchmarkEngineDigest": "b11b8f91a56d5e042b1bb8412cff64f9c10474d82a8dd38736bfefa68d3a5c94",
+  "profileDigest": "ea27a0beb092ae80a573921ec4aa172577527c0a6c49aa6644fb67c0274d54f0",
+  "fixtureDigest": "0214744b5442a4df52f71b3392b2ab6531cd34fa25b93b5a4b58cb1504c731fe",
+  "scenarioOracleDigest": "b48cc865c84f048c497ec1ee88d35d4b3f69c4f8aa2da3d1e01d1465c9d0f929",
+  "cliVersion": "0.171.0",
+  "startedAt": "2026-11-30T18:07:06.527Z",
+  "finishedAt": "2026-11-30T19:13:34.913Z",
+  "elapsedMs": 3988386,
+  "casesPassed": 6,
+  "casesPlanned": 6,
+  "concurrency": {
+    "configuredSlots": 3,
+    "peakOverlappingCompletedTurns": 3,
+    "completedTurnWindows": 62,
+    "threeTurnOverlapMs": 3261928
+  },
+  "tokens": {
+    "scope": "observed-provider-reports-only",
+    "unreportedUsagePossible": true,
+    "inputTokens": 73247719,
+    "cachedInputTokens": 68766976,
+    "cacheWriteInputTokens": 0,
+    "outputTokens": 423620,
+    "reasoningOutputTokens": 38787,
+    "totalTokens": 73671339,
+    "freshInputTokens": 4480743,
+    "missingObservedFieldCellReports": 0,
+    "partialObservedFieldCellReports": 0,
+    "observedResponses": 1486,
+    "unmappedObservedResponses": 0,
+    "excludedResponses": 0
+  },
+  "cases": [
+    {
+      "scenario": "rename",
+      "repetition": 1,
+      "status": "PASS",
+      "closed": true,
+      "oracle": "PASS",
+      "runnerContract": "MATCH",
+      "measurement": "official",
+      "elapsedMs": 2266119,
+      "tokens": {
+        "inputTokens": 15054577,
+        "cachedInputTokens": 14144512,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 92740,
+        "reasoningOutputTokens": 14590,
+        "totalTokens": 15147317,
+        "freshInputTokens": 910065
+      },
+      "completedHarnessTurns": 11,
+      "observedResponses": 284
+    },
+    {
+      "scenario": "query",
+      "repetition": 1,
+      "status": "PASS",
+      "closed": true,
+      "oracle": "PASS",
+      "runnerContract": "MATCH",
+      "measurement": "official",
+      "elapsedMs": 1812137,
+      "tokens": {
+        "inputTokens": 12440913,
+        "cachedInputTokens": 11687680,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 70210,
+        "reasoningOutputTokens": 5044,
+        "totalTokens": 12511123,
+        "freshInputTokens": 753233
+      },
+      "completedHarnessTurns": 11,
+      "observedResponses": 257
+    },
+    {
+      "scenario": "import",
+      "repetition": 1,
+      "status": "PASS",
+      "closed": true,
+      "oracle": "PASS",
+      "runnerContract": "MATCH",
+      "measurement": "official",
+      "elapsedMs": 1598070,
+      "tokens": {
+        "inputTokens": 10940836,
+        "cachedInputTokens": 10204800,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 61684,
+        "reasoningOutputTokens": 2979,
+        "totalTokens": 11002520,
+        "freshInputTokens": 736036
+      },
+      "completedHarnessTurns": 10,
+      "observedResponses": 215
+    },
+    {
+      "scenario": "rename",
+      "repetition": 2,
+      "status": "PASS",
+      "closed": true,
+      "oracle": "PASS",
+      "runnerContract": "MATCH",
+      "measurement": "official",
+      "elapsedMs": 1766300,
+      "tokens": {
+        "inputTokens": 12760196,
+        "cachedInputTokens": 12020224,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 70110,
+        "reasoningOutputTokens": 8141,
+        "totalTokens": 12830306,
+        "freshInputTokens": 739972
+      },
+      "completedHarnessTurns": 10,
+      "observedResponses": 257
+    },
+    {
+      "scenario": "query",
+      "repetition": 2,
+      "status": "PASS",
+      "closed": true,
+      "oracle": "PASS",
+      "runnerContract": "MATCH",
+      "measurement": "official",
+      "elapsedMs": 1907627,
+      "tokens": {
+        "inputTokens": 11700809,
+        "cachedInputTokens": 11010816,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 59734,
+        "reasoningOutputTokens": 3476,
+        "totalTokens": 11760543,
+        "freshInputTokens": 689993
+      },
+      "completedHarnessTurns": 10,
+      "observedResponses": 245
+    },
+    {
+      "scenario": "import",
+      "repetition": 2,
+      "status": "PASS",
+      "closed": true,
+      "oracle": "PASS",
+      "runnerContract": "MATCH",
+      "measurement": "official",
+      "elapsedMs": 1720009,
+      "tokens": {
+        "inputTokens": 10350388,
+        "cachedInputTokens": 9698944,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 69142,
+        "reasoningOutputTokens": 4557,
+        "totalTokens": 10419530,
+        "freshInputTokens": 651444
+      },
+      "completedHarnessTurns": 10,
+      "observedResponses": 228
+    }
+  ]
+}
