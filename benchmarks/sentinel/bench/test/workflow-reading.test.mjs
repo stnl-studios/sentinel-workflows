@@ -273,3 +273,24 @@ test('native spawn supplies exactly the resolved profile arguments for the curre
   }
  }
 });
+
+test('initial coordinator and recovery read approved authority before reserving the independent verifier',t=>{
+ const operation='EXECUTE_SLICE',slice='slice-07';
+ const base=fileURLToPath(new URL('../../../../benchmark-temp/',import.meta.url));
+ const tmpDir=fs.mkdtempSync(path.join(base,'offline-coordinator-prompt-'));
+ t.after(()=>fs.rmSync(tmpDir,{recursive:true}));
+ const scope={operation,slice,workspace:manifest.workspace,runtime:'/isolated/runtime.mjs',handleFile:'/isolated/handle.json'};
+ const a={...executionAuthority,current:{exitCode:0,output:{state:'ACTIVE',normalHandoff:{operation,slice}}}};
+ const m={...manifest,tmpDir,deadline:Date.now()+12000,nativeHandoffAlias:true};
+ const owner={phase:'working',nextAction:'reserve-dispatch'};
+ for(const p of [stagePrompt({manifest:m,operation,authority:a,nativeScope:scope}),nativeInitialWorkPrompt(scope,owner)]){
+  assert.match(p,/Como coordenador, antes de reserve-dispatch/);
+  for(const cmd of ['snapshot authority','snapshot artifact plans/slice-07.md','snapshot artifact tasks/slice-07.md'])
+   assert(p.includes('node ../native-handoff.mjs '+cmd),cmd);
+  assert.match(p,/artifact requirements e artifact acceptance_criteria são exclusivos do verificador independente já vinculado/);
+  assert.match(p,/OBSERVED_READ_PENDING.*corrija só a leitura com snapshot authority.*não espere nem abra outra reserva/);
+  assert.match(p,/sem contornar negativa real de autoridade/);
+ }
+ assert.equal(nativeInitialWorkPrompt(scope,{...owner,phase:'captured'}),'');
+ assert.equal(nativeInitialWorkPrompt({...scope,operation:'VALIDATE_SLICE'},owner),'');
+});
