@@ -238,6 +238,11 @@ test('isolated helper calls only the official controller with observed child and
  assert.throws(()=>execFileSync(process.execPath,[scope.runtime,'verify-native','--origin-file',wrongOrigin,'--bind-wait-until',String(deadline)],{stdio:'pipe'}),/ENOENT/);
  assert.equal(fs.existsSync(verified),false);
  assert.throws(()=>readAlias('verify-native',wrongOrigin),/OBSERVED_HANDOFF_ALIAS_ARGS/);
+ // v62 Basic2 Rename2: the hybrid command also failed with the correct
+ // origin. Argument parsing must refuse before stock execution; the exact
+ // short route below can still run just once on the same reservation.
+ assert.throws(()=>readAlias('verify-native','--origin-file',originFile),/OBSERVED_HANDOFF_ALIAS_ARGS/);
+ assert.equal(fs.existsSync(verified),false);
  fs.writeFileSync(requestFile,request+' ');
  assert.throws(()=>readAlias('verify-native'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
  assert.equal(fs.existsSync(verified),false);

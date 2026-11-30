@@ -294,3 +294,23 @@ test('initial coordinator and recovery read approved authority before reserving 
  assert.equal(nativeInitialWorkPrompt(scope,{...owner,phase:'captured'}),'');
  assert.equal(nativeInitialWorkPrompt({...scope,operation:'VALIDATE_SLICE'},owner),'');
 });
+
+test('an observed native verifier has one short invocation route, never a hybrid command',t=>{
+ const base=fileURLToPath(new URL('../../../../benchmark-temp/',import.meta.url));
+ const tmpDir=fs.mkdtempSync(path.join(base,'offline-verify-route-'));
+ t.after(()=>fs.rmSync(tmpDir,{recursive:true}));
+ const m={...manifest,tmpDir,deadline:Date.now()+12000,nativeHandoffAlias:true};
+ for(const operation of ['EXECUTE_SLICE','APPLY_FINDINGS','VALIDATE_SLICE']){
+  const slice='slice-01';
+  const a={...executionAuthority,current:{exitCode:0,output:{state:'ACTIVE',normalHandoff:{operation,slice}}}};
+  const scope={operation,slice,workspace:m.workspace,runtime:'/isolated/runtime.mjs',handleFile:'/isolated/handle.json'};
+  for(const nativeScope of [scope,{...scope,successor:{operationAttemptId:'previous',episodeId:'native'}}]){
+   const p=stagePrompt({manifest:m,operation,authority:a,nativeScope});
+   assert.doesNotMatch(p,/verificationHelper verify-native --origin-file/iu);
+   assert.match(p,/spawn-and-bind, passe somente a chamada curta literal.*sem acrescentar argumentos/);
+   assert.match(p,/bind-same-agent, preserve o comando oficial da clarificação e não use o alias/);
+  }
+  const ordinary=stagePrompt({manifest:{...m,nativeHandoffAlias:false},operation,authority:a,nativeScope:scope});
+  assert.match(ordinary,/verificationHelper verify-native --origin-file/iu);
+ }
+});
