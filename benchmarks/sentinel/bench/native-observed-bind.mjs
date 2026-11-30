@@ -393,7 +393,10 @@ export async function runNativeHandoffAlias(workspace,helper,expectedContractHas
  try{
   const action=process.argv[2];
   const reads=['snapshot','request','origin','artifact','observation'];
-  if(!['bind','capture','contract-check','verify-native',...reads].includes(action)||(!reads.includes(action)&&process.argv.length!==3)||
+  // A lone "." is redundant only for this alias in its already pinned cwd.
+  // It supplies no path, flag, identity or input to the stock verifier.
+  const defaultOperands=process.argv.length===3||action==='verify-native'&&process.argv.length===4&&process.argv[3]==='.';
+  if(!['bind','capture','contract-check','verify-native',...reads].includes(action)||(!reads.includes(action)&&!defaultOperands)||
      fs.realpathSync(process.cwd())!==workspace||path.resolve(process.argv[1])!==aliasPath(workspace))
    throw Error('OBSERVED_HANDOFF_ALIAS_ARGS');
   if(action==='contract-check'){

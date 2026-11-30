@@ -242,12 +242,18 @@ test('isolated helper calls only the official controller with observed child and
  // origin. Argument parsing must refuse before stock execution; the exact
  // short route below can still run just once on the same reservation.
  assert.throws(()=>readAlias('verify-native','--origin-file',originFile),/OBSERVED_HANDOFF_ALIAS_ARGS/);
+ for(const args of [['./'],['..'],['.','.'],['.','--origin-file',originFile],['--origin-file',originFile,'.']]){
+  assert.throws(()=>readAlias('verify-native',...args),/OBSERVED_HANDOFF_ALIAS_ARGS/);
+ }
  assert.equal(fs.existsSync(verified),false);
  fs.writeFileSync(requestFile,request+' ');
  assert.throws(()=>readAlias('verify-native'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
+ assert.throws(()=>readAlias('verify-native','.'),/OBSERVED_BIND_ORIGIN_MISMATCH/);
  assert.equal(fs.existsSync(verified),false);
  fs.writeFileSync(requestFile,request);
- assert.deepEqual(JSON.parse(readAlias('verify-native')),{status:'completed'});
+ // v64 Basic Import1 added a redundant current-directory operand in the
+ // correct workspace. It must use the exact same stock invocation, once.
+ assert.deepEqual(JSON.parse(readAlias('verify-native','.')),{status:'completed'});
  assert.deepEqual(JSON.parse(fs.readFileSync(verified)),stockArgs);
  assert.throws(()=>captureObservedScope(file,helper,()=>assert.fail('pending called controller')),/OBSERVED_CAPTURE_PENDING/);
  const literal='{"format":"stnl-current-native-judgment-v1","result":{}}}';
@@ -257,6 +263,7 @@ test('isolated helper calls only the official controller with observed child and
  );
  flush();
  assert.throws(()=>readAlias('verify-native'),/OBSERVED_READ_ENDED/);
+ assert.throws(()=>readAlias('verify-native','.'),/OBSERVED_READ_ENDED/);
  const captured=captureObservedScope(file,helper,(exe,args)=>{
   calls.push(args);assert.equal(exe,process.execPath);
   assert.deepEqual(args.slice(0,4),[scope.runtime,args[1],'--handle',scope.handleFile]);
