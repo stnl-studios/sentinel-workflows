@@ -3673,6 +3673,33 @@ test('fresh SPEC CLOSE refuses NEEDS_FIX until the approved APPLY and fresh vali
   await closeFreshProofAndCheckArchive(f);
 });
 
+test('formal BLOCKED on the first approved slice leaves the successor unstarted',async t=>{
+  const f=await fixture({kind:'lifecycle',independentAreas:true});
+  t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  const initial=await inspectCurrentExecution(f.specPath);
+  const [first,second]=initial.deliveries;
+  assert.deepEqual(initial.deliveries.map(d=>d.slice),['slice-01','slice-02']);
+  assert.deepEqual(second.counters,{implementationChecks:0,findingsChecks:0,validationAttempts:0,findings:0});
+  assert.equal(second.evidenceSha256,null);
+
+  await bConclude(f,'EXECUTE_SLICE',{slice:first.slice,
+    edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  const {image}=await bConclude(f,'VALIDATE_SLICE',{slice:first.slice,status:'BLOCKED'});
+  const result=image.inspection;
+  assert.equal(result.state,'VALIDATION_BLOCKED');
+  assert.equal(result.normalHandoff,null);
+  assert.equal(result.deliveries[0].formalStatus,'BLOCKED');
+  assert.equal(result.deliveries[0].auxiliaryStatus,'TESTS_PASS');
+  assert.equal(result.deliveries[0].counters.validationAttempts,1);
+  const successor=result.deliveries[1];
+  assert.equal(successor.deliveryId,second.deliveryId);
+  assert.deepEqual(successor.counters,second.counters);
+  assert.equal(successor.persistedValidation,'unvalidated');
+  assert.equal(successor.formalStatus,null);
+  assert.equal(successor.evidenceSha256,null);
+});
+
 test('fresh SPEC CLOSE preserves formal BLOCKED and offers no unrequested execution handoff',async t=>{
   const f=await fixture({kind:'lifecycle',single:true,productRefs:true,closeReady:true});
   t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
