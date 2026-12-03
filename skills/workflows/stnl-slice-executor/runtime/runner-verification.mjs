@@ -49,6 +49,30 @@ export function assertRunnerVerification(observation, verification) {
   return observation.checks.map(({command,exit}) => ({command,exit}));
 }
 
+// Report an immutable result produced earlier, not permission to execute or replay.
+// The recorded producer context describes the test that ran; the reader's
+// environment is not an input to that historical test.
+export function assertCompletedRunnerReceipt(observation, { verification, outputFile, invocationBinding, workState }) {
+  assertRunnerVerification(observation, verification);
+  const context = observation.executionContext;
+  const invocation = { outputFile: path.resolve(outputFile), binding: invocationBinding };
+  const isSha256 = value => typeof value === 'string' && /^sha256:[0-9a-f]{64}$/u.test(value);
+  if (observation.format !== 'stnl-runner-execution-v2'
+      || context?.format !== 'stnl-same-operation-context-v1'
+      || typeof context.platform !== 'string' || !context.platform
+      || typeof context.architecture !== 'string' || !context.architecture
+      || canonical(context.invocation) !== canonical(invocation)
+      || context.invocationSha256 !== hash(canonical(invocation))
+      || !isSha256(context.environmentSha256)
+      || !Array.isArray(context.executables) || context.executables.length !== verification.checks.length
+      || context.executables.some(executable => typeof executable?.path !== 'string' || !path.isAbsolute(executable.path)
+        || !isSha256(executable.sha256) || !Number.isInteger(executable.mode)
+        || executable.mode < 0 || executable.mode > 0o777)
+      || observation.workStateSha256 !== hash(JSON.stringify(workState))) {
+    fail('completed receipt context or tested work differs');
+  }
+}
+
 // A pending/uncertain saved observation is never rerun. Completed observations
 // are reusable only for the exact recipe, inside the same runner-origin directory.
 export async function executeRunnerVerification({ verification, outputFile, observeState = null, startGuard = action => action(), captureChangedState = null, invocationBinding = null }) {

@@ -3713,8 +3713,8 @@ test('final QA from a fresh CLI invocation requires COMPLETE and reuses the exac
   const f=await fixture({kind:'lifecycle',single:true,productRefs:true,closeReady:true,finalQa:true});
   t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   const helper=path.join(repo,'skills/workflows/stnl-slice-quality-manager/runtime/execution-current-operation.mjs');
-  const finalQa=async(report=false)=>JSON.parse((await run(process.execPath,[helper,'final-qa','--spec-path',f.specPath,...(report?['--report-only']:[])],
-    {env:{...process.env,...desktopSitesGit}})).stdout);
+  const finalQa=async(report=false,readerEnv={})=>JSON.parse((await run(process.execPath,[helper,'final-qa','--spec-path',f.specPath,...(report?['--report-only']:[])],
+    {env:{...process.env,...desktopSitesGit,...readerEnv}})).stdout);
   const counts=path.join(f.root,'tmp','final-qa-count');
   await fs.mkdir(path.dirname(counts),{recursive:true});
   const persisted=path.join(f.root,'tmp','persisted.json');
@@ -3760,7 +3760,9 @@ export async function importBatch(file,records){
   assert.equal(stored.status,'completed');
   assert.match(stored.checks[0].stdout,/invalid import is rejected without changing earlier data/u);
   assert.equal(await fs.readFile(persisted,'utf8'),existing);
-  const readback=await finalQa(true);
+  const readback=await finalQa(true,{STNL_TEST_FINAL_QA_READER_CONTEXT:'separate-cli-environment'});
+  assert.equal(readback.checks[0].status,'observed','the report reader does not replay the completed test');
+  assert.deepEqual(readback,await finalQa(true));
   assert.match(readback.checks[0].receiptSha256,/^sha256:[a-f0-9]{64}$/u);
   assert.deepEqual(readback.checks[1].testedWork,readback.checks[0].testedWork);
   const runbook=path.join(repo,'skills/workflows/stnl-spec-test-runbook/runtime');

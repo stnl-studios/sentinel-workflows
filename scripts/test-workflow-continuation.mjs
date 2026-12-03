@@ -144,6 +144,34 @@ test('final QA reuses one receipt per check and never guesses that a started che
   for (const i of [1, 2, 1, 2, 3]) assert.equal((await continueFinalQaCheck(check(i))).status, 'observed');
   assert.equal(await fs.readFile(counter, 'utf8'), 'TR-001\nTR-002\nTR-003\n');
   assert.equal((await continueFinalQaCheck({ ...first, readOnly: true })).status, 'observed');
+  // Reading a completed result is not replay. A later reader may run
+  // under a different host/sandbox environment without changing tested work.
+  const envKey = 'STNL_TEST_FINAL_QA_READER_CONTEXT';
+  const originalEnv = process.env[envKey];
+  try {
+    process.env[envKey] = 'changed-reader-context';
+    assert.equal((await continueFinalQaCheck(first)).reason, 'FINAL_QA_RECEIPT_UNRESOLVED');
+    assert.equal((await continueFinalQaCheck({ ...first, readOnly: true })).status, 'observed');
+    const bytes = await fs.readFile(first.outputFile, 'utf8');
+    for (const alter of [
+      receipt => { receipt.checks[0].stdout += 'altered'; },
+      receipt => { receipt.executionContext.invocationSha256 = receipt.executionContext.environmentSha256; },
+      receipt => { receipt.workStateSha256 = receipt.executionContext.environmentSha256; },
+    ]) {
+      const modified = JSON.parse(bytes);
+      alter(modified);
+      await fs.writeFile(first.outputFile, JSON.stringify(modified));
+      assert.equal((await continueFinalQaCheck({ ...first, readOnly: true })).reason, 'FINAL_QA_RECEIPT_UNRESOLVED');
+    }
+    await fs.writeFile(first.outputFile, bytes);
+    admissions.get(1).testedWork[0].revision = 'different-head';
+    assert.equal((await continueFinalQaCheck({ ...first, readOnly: true })).reason, 'FINAL_QA_RECEIPT_UNRESOLVED');
+    admissions.get(1).testedWork[0].revision = 'current';
+  } finally {
+    if (originalEnv === undefined) delete process.env[envKey];
+    else process.env[envKey] = originalEnv;
+  }
+
   const uncertain = check(4);
   await fs.writeFile(uncertain.outputFile, '{"format":"stnl-runner-execution-v2","status":"started"}\n');
   assert.equal((await continueFinalQaCheck(uncertain)).reason, 'FINAL_QA_RECEIPT_UNRESOLVED');
