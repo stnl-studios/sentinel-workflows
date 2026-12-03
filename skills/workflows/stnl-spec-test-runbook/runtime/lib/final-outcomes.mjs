@@ -7,6 +7,7 @@ import { currentEvidenceValueSha256 } from '../current-evidence-state.mjs';
 import { executionWorkspaceFromContext } from '../execution-workspace.mjs';
 import { readOwnedFile, resolveExecutionFilesystemRoots } from '../execution-publication.mjs';
 import path from 'node:path';
+import { readTestedRevision } from './tested-revision.mjs';
 
 export async function readCurrentFinalQaReport(specPath, report) {
   // This is a projection of evidence at the reported revision, not a CLOSE
@@ -21,6 +22,8 @@ export async function readCurrentFinalQaReport(specPath, report) {
     .map(line => parseCurrentJson(line.slice('- Final QA: '.length)));
   const observed = [...image.observedByDelivery].map(([id, value]) => [id, currentEvidenceValueSha256(value.manifest)]);
   const roots = await resolveExecutionFilesystemRoots(executionWorkspaceFromContext(image.context));
+  const revision = await readTestedRevision(roots.productRoot);
+  if (revision === null) return { checks: [] };
   const checks = [];
   for (const item of approved) {
     const { scenario, criterion } = item;
@@ -29,7 +32,7 @@ export async function readCurrentFinalQaReport(specPath, report) {
     const row = rows[0];
     const work = row?.testedWork?.[0];
     const current = rows.length === 1 && Array.isArray(row.testedWork) && row.testedWork.length === 1
-      && work?.repository === image.context.productRoot && /^[0-9a-f]{40,64}$/u.test(work?.revision)
+      && work?.repository === image.context.productRoot && work.revision === revision
       && work.approvedWork === activation.normativeSha256 && observed.length
       && canonicalJson(work.inputs) === canonicalJson(observed);
     if (!current) return { checks: [] };
@@ -55,7 +58,7 @@ export async function readCurrentFinalQaReport(specPath, report) {
         reason: item.manual === true ? 'MANUAL_QA_REQUIRED' : row.reason === 'FINAL_QA_NOT_RUN' ? row.reason : 'FINAL_QA_RECEIPT_UNRESOLVED' });
     }
   }
-  return { checks };
+  return await readTestedRevision(roots.productRoot) === revision ? { checks } : { checks: [] };
 }
 
 const outcomes = new Set(['passed', 'failed', 'skipped', 'blocked', 'not_run']);

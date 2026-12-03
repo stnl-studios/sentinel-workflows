@@ -3808,6 +3808,13 @@ export async function importBatch(file,records){
   assert.equal(await fs.readFile(counts,'utf8'),'check\ncheck\ncheck\n');
   await fs.writeFile(receipt,JSON.stringify({...stored,status:'started'})+'\n');
   assert.equal((await render()).final_qa,'unresolved','an old green report cannot override the interrupted receipt');
+  await fs.writeFile(receipt,JSON.stringify(stored)+'\n');
+  const testedHead=(await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim();
+  await run('git',['-C',f.root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+    'commit','--allow-empty','-m','Advance HEAD without changing approved inputs']);
+  assert.notEqual((await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim(),testedHead);
+  assert.equal((await render()).final_qa,'unresolved','same approved file bytes cannot make an old Git revision current');
+  await fs.writeFile(receipt,JSON.stringify({...stored,status:'started'})+'\n');
   const interrupted=await finalQa();
   assert.equal(interrupted.checks[0].reason,'FINAL_QA_RECEIPT_UNRESOLVED');
   assert.equal(interrupted.state,'QA_UNRESOLVED');

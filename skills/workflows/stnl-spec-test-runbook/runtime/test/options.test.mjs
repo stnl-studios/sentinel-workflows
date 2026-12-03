@@ -202,3 +202,27 @@ test("CLI arity permits omitted options and rejects excess arguments", async (t)
     assert.match(result.stderr, usage);
   }
 });
+
+test("Runbook reads loose, packed, detached and linked-worktree HEAD without a process capability", async (t) => {
+  const { readTestedRevision } = await import("../lib/tested-revision.mjs");
+  const home = path.dirname(await copyFixture(t));
+  const clone = path.join(home, "fresh-repo");
+  const linked = path.join(home, "linked-repo");
+  await fs.mkdir(clone);
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", clone, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git("init", "-q");
+  assert.equal(await readTestedRevision(clone), null);
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "First");
+  const head = git("rev-parse", "HEAD");
+  assert.equal(await readTestedRevision(clone), head);
+  git("pack-refs", "--all", "--prune");
+  assert.equal(await readTestedRevision(clone), head);
+  git("worktree", "add", "--detach", linked, head);
+  assert.equal(await readTestedRevision(linked), head);
+  git("switch", "--detach", head);
+  assert.equal(await readTestedRevision(clone), head);
+});
