@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import {desktopSitesGit} from './fixtures/desktop-sites-git.mjs';
 import {publishCandidate, recoverIncompletePublication, TEST_ONLY_ACK} from '../skills/workflows/stnl-spec-lifecycle-manager/runtime/lib/publisher.mjs';
 import {checkDistributableSkill, LIFECYCLE_DISTRIBUTION_POLICY, EXECUTION_DISTRIBUTION_POLICY,
   ROADMAP_DISTRIBUTION_POLICY, RUNBOOK_DISTRIBUTION_POLICY} from './lib/check-distributable-skill.mjs';
@@ -156,6 +157,31 @@ test('fixed argv query keeps spaces, shell text and option-like names literal', 
   assert.equal(result.status, 0, result.stderr);
   assert.equal(await fs.stat(path.join(f.root, 'SHOULD_NOT_EXIST')).catch(() => null), null);
   assert.deepEqual(JSON.parse(await fs.readFile(log, 'utf8')), ['-C', f.product, 'check-ignore', '-q', '--', path.join(f.product, 'tmp/sentinel') + path.sep]);
+});
+
+test('complete Desktop Sites Git tuple permits fixed publication proof only for ignored roots',async t=>{
+  const accepted=await fixture(t),refused=await fixture(t,{ignored:false});
+  const configured={...env(),...desktopSitesGit};
+  const result=cli(accepted,[],{env:configured});
+  assert.equal(result.status,0,result.stderr);
+  assert.equal((await fs.stat(accepted.target)).isDirectory(),true);
+  await unchanged(refused,()=>{
+    const blocked=cli(refused,[],{env:configured});
+    assert.equal(blocked.status,1,blocked.stderr);
+    assert.match(blocked.stderr,/TEMP_ROOT_UNPROVEN/u);
+  });
+  const unsafe=[
+    Object.fromEntries(Object.entries(configured).filter(([name])=>name!=='GIT_CONFIG_KEY_0')),
+    {...configured,GIT_CONFIG_KEY_0:configured.GIT_CONFIG_KEY_0+'\n'},
+    {...configured,GIT_CONFIG_KEY_0:'include.path'},
+    {...configured,GIT_INDEX_FILE:'not-the-index'},
+    {...configured,GIT_CONFIG_GLOBAL:'/unused'},
+  ];
+  for(const candidate of unsafe)await unchanged(refused,()=>{
+    const blocked=cli(refused,[],{env:candidate});
+    assert.equal(blocked.status,1,blocked.stderr);
+    assert.match(blocked.stderr,/TEMP_ROOT_UNPROVEN.*overrides/u);
+  });
 });
 
 test('inherited Git authority overrides block before query or any publication write', async t => {

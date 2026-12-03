@@ -7,6 +7,7 @@ import {beginWithReceipt,readNativeReceipt,readNativeSuccessor} from '../benchma
 import {preparationDraftPaths} from '../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs';
 import {installCurrentInitial,publishPreparationCandidate,approveSyntheticPreparation} from './fixtures/synthetic-preparation-approval.mjs';
 import test from 'node:test';
+import {desktopSitesGit} from './fixtures/desktop-sites-git.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -38,7 +39,7 @@ const run=promisify(execFile);
 const repo=path.resolve('.');
 const operationCli=path.join(repo,'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
 const digest=bytes=>`sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,scratchRoot=path.join(repo,'tmp')}={}) {
+async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,scratchRoot=path.join(repo,'tmp')}={}) {
   const root=await fs.mkdtemp(path.join(scratchRoot,'stnl Initial test '));
   await run('git',['-C',root,'init','-q']);
   await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
@@ -53,6 +54,40 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
   if(!closeReady)await fs.writeFile(authorityPath,kind==='lifecycle'?lifecycleHeader+lifecycleBody:'# Initial delivery\n\nAC-001: export pay.\n');
   if(coverageOmission)await fs.writeFile(authorityPath,'# Initial delivery\n\nAC-001: pay returns paid for a positive amount and declined for zero.\n');
   if(closeReady)await copyTree(READY_FIXTURE,path.dirname(authorityPath));
+  if(closeReady && finalQa){
+    const specDir=path.dirname(authorityPath);
+    for(const [name,original,replacement] of [
+      ['feature_spec.md','Provide deterministic invitation expiration behavior.','Reject a batch with an invalid record without changing existing data.'],
+      ['feature_spec.md','Invitations already contain an UTC expiration timestamp.','The import has a set of existing records.'],
+      ['feature_spec.md','Reject acceptance after the stored expiration timestamp.','Reject a batch containing a non-string ID before writing.'],
+      ['feature_spec.md','Changing invitation delivery channels.','Changing unrelated modules.'],
+      ['feature_spec.md','The service clock is the time authority.','Validate the entire batch before writing any data.'],
+      ['feature_spec.md', '`docs/core/CONTRACTS.md §5` defines the HTTP error envelope.','The import rejects invalid records and preserves the existing file.'],
+      ['shared/decisions.md','Service clock is authoritative','Check the complete batch before writing'],
+      ['shared/decisions.md','Client clocks can diverge and cannot produce a consistent expiration result.','A valid record can precede an invalid record in the batch.'],
+      ['shared/decisions.md','The service compares `expires_at` with its own UTC clock.','Validate every record before appending any of them.'],
+      ['shared/decisions.md','All clients observe one deterministic expiration decision.','Rejection leaves pre-existing bytes intact.'],
+      ['shared/constraints.md','Public error envelope remains stable','Existing persisted data stays stable'],
+      ['shared/constraints.md','Expired invitations use the existing public HTTP error envelope.','Reject invalid records without changing the persisted file.'],
+      ['shared/constraints.md','Clients already depend on that response contract.','Previously imported records must be retained.'],
+      ['shared/risks.md','Clock drift near expiration boundary','Partial import on rejection'],
+      ['shared/risks.md','Clock drift between service nodes can change the result near the expiration boundary.','Writing records incrementally can leave partial data after rejection.'],
+      ['shared/risks.md','Synchronize nodes, monitor drift, and retain the risk as active while it remains material.','Check that the original data remains byte-for-byte unchanged on rejection.'],
+      ['shared/questions.md','Which clock determines expiration','When may the importer write data'],
+      ['shared/questions.md','Which clock determines whether an invitation is expired?','Can valid records from an invalid batch be written?'],
+      ['shared/questions.md','D-001 explicitly establishes the service UTC clock as authority.','D-001 requires validating the complete batch before writing.'],
+      ['shared/requirements.md','Expired invitation is rejected','Invalid import is rejected'],
+      ['shared/requirements.md','An invitation past `expires_at` according to the service UTC clock is rejected without creating participation.','Reject any batch containing a non-string ID without changing existing records.'],
+      ['shared/acceptance-criteria.md','Expired invitation is rejected','Invalid import is rejected without changing earlier data'],
+      ['shared/acceptance-criteria.md','Ao receber um convite cujo `expires_at` já passou segundo o relógio UTC do serviço, a API rejeita a aceitação com o envelope público de convite expirado e não cria participação.','Given existing data, a batch containing a non-string ID is rejected and the existing file stays byte-for-byte unchanged.'],
+    ]){
+      const file=path.join(specDir,name);
+      const before=await fs.readFile(file,'utf8');
+      assert.ok(before.includes(original),`fixture must contain: ${original}`);
+      await fs.writeFile(file,before.replace(original,replacement));
+    }
+  }
+
   await fs.writeFile(path.join(root,'src/pay.test.mjs'),staleMode==='none'
     ?'import test from "node:test";import assert from "node:assert/strict";import {pay} from "./pay.mjs";test("AC-001",()=>assert.equal(pay(),"paid"));\n'
     :`import test from "node:test";import fs from "node:fs";test("AC-001",()=>{const file=new URL("./pay.mjs",import.meta.url);${staleMode==='once'?'if(!fs.existsSync(file))':''}fs.appendFileSync(file,"// verifier mutation\\n");});\n`);
@@ -100,6 +135,11 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
     }
     if(otherInput && ['plans/slice-02.md','tasks/slice-02.md'].includes(name)) content=content
       .replace('## Existing Inputs\n\n- none\n\n','## Existing Inputs\n\n- `../../../../src/other.txt`\n\n');
+    if(finalQa)content=content.replaceAll('Pay export prepared.','Reject invalid batches without changing stored data.')
+      .replaceAll('Ship pay.','Reject invalid batch imports without changing stored data.');
+    if(finalQa && name==='plan.md')content=content.trimEnd()+'\n'
+      +'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01"}\n'
+      +'- Final QA: {"scenario":"TR-002","criterion":"AC-001","manual":true}\n';
     return [name,Buffer.from(content)];
   }));
   const projected=projectInitialPreparation({context,requirementsAuthority:before.requirementsAuthority,artifacts});
@@ -3653,8 +3693,78 @@ test('fresh SPEC approved EXECUTE and VALIDATE handoff chain permits CLOSE witho
   await assertFreshCloseRefused(f);
   const validated=await bConclude(f,implemented.inspection.normalHandoff.operation,{slice:implemented.inspection.normalHandoff.slice});
   assert.equal(validated.image.inspection.state,'COMPLETE');
+  assert.equal(validated.image.inspection.normalHandoff,null);
+  await assert.rejects(() => begin({
+    specPath:f.specPath,
+    slice:implemented.inspection.normalHandoff.slice,
+    expectedActivationId:validated.image.inspection.activationId,
+    operation:'VALIDATE_SLICE',
+  }), error => error.code==='UNSUPPORTED_FORMAT' && /exact official handoff/u.test(error.message),
+  'a separate post-PASS QA must not reopen an already finalized slice to obtain a runner');
+  const afterRefusal=await captureCurrentExecution(f.specPath);
+  assert.deepEqual(afterRefusal.activationBytes,validated.image.activationBytes);
+  assert.deepEqual(afterRefusal.files,validated.image.files);
   assert.equal((await fs.readFile(counter,'utf8')),'check\ncheck\n');
   await closeFreshProofAndCheckArchive(f);
+});
+
+
+test('final QA from a fresh CLI invocation requires COMPLETE and reuses the exact reviewed receipt',async t=>{
+  const f=await fixture({kind:'lifecycle',single:true,productRefs:true,closeReady:true,finalQa:true});
+  t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  const helper=path.join(repo,'skills/workflows/stnl-slice-quality-manager/runtime/execution-current-operation.mjs');
+  const finalQa=async()=>JSON.parse((await run(process.execPath,[helper,'final-qa','--spec-path',f.specPath],
+    {env:{...process.env,...desktopSitesGit}})).stdout);
+  const counts=path.join(f.root,'tmp','final-qa-count');
+  await fs.mkdir(path.dirname(counts),{recursive:true});
+  const persisted=path.join(f.root,'tmp','persisted.json');
+  const existing='[{"id":"existing"}]\n';
+  await fs.writeFile(persisted,existing);
+  await fs.appendFile(path.join(f.root,'src/pay.test.mjs'),`
+import fs from 'node:fs/promises';
+import {importBatch} from './pay.mjs';
+test('invalid import is rejected without changing earlier data',async()=>{
+  await fs.appendFile(${JSON.stringify(counts)},'check\\n');
+  const dataPath=${JSON.stringify(persisted)};
+  const before=await fs.readFile(dataPath,'utf8');
+  await assert.rejects(importBatch(dataPath,[{id:'new'},{id:3}]),/invalid batch/);
+  assert.equal(await fs.readFile(dataPath,'utf8'),before);
+});
+`);
+  await installCurrentInitial(f);
+  assert.equal((await finalQa()).reason,'FINAL_PASS_REQUIRED');
+  await assert.rejects(fs.stat(counts),{code:'ENOENT'});
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),`
+import fs from 'node:fs/promises';
+export const pay=()=>"paid";
+export async function importBatch(file,records){
+  if(records.some(record=>typeof record.id!=='string'))throw new TypeError('invalid batch');
+  const previous=JSON.parse(await fs.readFile(file,'utf8'));
+  await fs.writeFile(file,JSON.stringify([...previous,...records]));
+}
+`)});
+  assert.equal((await finalQa()).reason,'FINAL_PASS_REQUIRED');
+  const completed=await bConclude(f,'VALIDATE_SLICE');
+  assert.equal(completed.image.inspection.state,'COMPLETE');
+  const first=await finalQa();
+  assert.equal(first.state,'QA_UNRESOLVED');
+  assert.deepEqual(first.checks.map(row=>row.status),['observed','pending']);
+  assert.equal(first.checks[1].reason,'MANUAL_QA_REQUIRED');
+  assert.match(first.checks[0].testedWork[0].revision,/^[0-9a-f]{40}$/u);
+  assert.deepEqual(await finalQa(),first);
+  const receipt=first.checks[0].receipt;
+  const stored=JSON.parse(await fs.readFile(receipt,'utf8'));
+  assert.equal(stored.status,'completed');
+  assert.match(stored.checks[0].stdout,/invalid import is rejected without changing earlier data/u);
+  assert.equal(await fs.readFile(persisted,'utf8'),existing);
+  await fs.writeFile(receipt,JSON.stringify({...stored,status:'started'})+'\n');
+  const interrupted=await finalQa();
+  assert.equal(interrupted.checks[0].reason,'FINAL_QA_RECEIPT_UNRESOLVED');
+  assert.equal(interrupted.state,'QA_UNRESOLVED');
+  assert.equal(await fs.readFile(counts,'utf8'),'check\ncheck\ncheck\n');
+  const after=await captureCurrentExecution(f.specPath);
+  assert.deepEqual(after.activationBytes,completed.image.activationBytes);
+  assert.deepEqual(after.files,completed.image.files);
 });
 
 test('fresh SPEC CLOSE refuses NEEDS_FIX until the approved APPLY and fresh validation chain passes',async t=>{

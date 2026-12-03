@@ -227,6 +227,24 @@ async function physicalFilesystemPath(value, label) {
     identity: tail.length === 0 ? identity(rechecked) : null};
 }
 
+// The only admitted runtime Git config is the Desktop Sites HTTPS transport
+// tuple. It cannot select a repository/index or change local Git ignore rules.
+const desktopSitesGitKey=/^(?:credential\.https:\/\/chatgpt(?:-staging)?\.com\/backend-api\/codex\/sites\/git\/\.(?:helper|usehttppath)|http\.https:\/\/chatgpt(?:-staging)?\.com\/backend-api\/codex\/sites\/git\/\.(?:proactiveauth|followredirects))(?![\s\S])/iu;
+export function hasUntrustedGitAuthorityOverride(env) {
+  if (['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE','GIT_CONFIG_PARAMETERS'].some(name=>Object.hasOwn(env,name))) return true;
+  const indexed=Object.keys(env).filter(name=>/^GIT_CONFIG_(?:KEY|VALUE)_/u.test(name));
+  if(!Object.hasOwn(env,'GIT_CONFIG_COUNT'))return indexed.length>0;
+  if(['GIT_CONFIG','GIT_CONFIG_GLOBAL','GIT_CONFIG_SYSTEM','GIT_CONFIG_NOSYSTEM',
+    'GIT_NAMESPACE','GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES'].some(name=>Object.hasOwn(env,name)))return true;
+  const count=env.GIT_CONFIG_COUNT;
+  if(!/^(?:[1-9]|1[0-6])$/u.test(count)||indexed.length!==Number(count)*2)return true;
+  for(let i=0;i<Number(count);i++){
+    const key=env[`GIT_CONFIG_KEY_${i}`];
+    if(typeof key!=='string'||!desktopSitesGitKey.test(key)||!Object.hasOwn(env,`GIT_CONFIG_VALUE_${i}`))return true;
+  }
+  return false;
+}
+
 async function filesystemGitAncestor(start) {
   let current = start;
   for (;;) {

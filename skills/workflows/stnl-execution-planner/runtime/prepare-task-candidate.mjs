@@ -11,7 +11,7 @@ import {captureCurrentSetReplacementSource} from './execution-state.mjs';
 import {capturePreparationSource,setPreparationMembers} from './prepare-plan-candidate.mjs';
 import {allocatePreparationCandidate,withExecutionPublicationLock,assertNoPendingExecutionPublication,assertOwnedPreparationCandidate,
  preparationRegistryPath,readOwnedFile,parseStrictJson,validatePreparationRegistry} from './execution-publication.mjs';
-import {resolveExecutionFilesystemContext,ensureExecutionMaterialRoot} from './execution-publication.mjs';
+import {resolveExecutionFilesystemContext,ensureExecutionMaterialRoot,hasUntrustedGitAuthorityOverride} from './execution-publication.mjs';
 import {resolveExecutionWorkspace} from './execution-workspace.mjs';
 function fail(code,message){throw Object.assign(new Error(message),{code});}
 export async function preparePreparationCandidate({specPath,operation,candidateExecutionRoot=null,revisionMode=null,completedDeliveryIds=null,terminalValidation=false,revalidateCompletedIds=null,filesystemContext=null}) {
@@ -38,7 +38,7 @@ export async function preparePreparationCandidate({specPath,operation,candidateE
  if(!replacement&&completedDeliveryIds!==null)fail('UNSUPPORTED_FORMAT','Initial has no completed selection');
  const roots=await resolveExecutionFilesystemContext(workspace);
  if(roots.exclusion.kind==='git-ignore-unverified') {
-  if(['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE','GIT_CONFIG_COUNT','GIT_CONFIG_PARAMETERS'].some(name=>Object.hasOwn(process.env,name)))
+  if(hasUntrustedGitAuthorityOverride(process.env))
    fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted');
   try{await promisify(execFile)('git',['-C',roots.productRoot,'check-ignore','-q','--',roots.temporaryRoot+path.sep],
    {shell:false,timeout:10000,maxBuffer:16384,encoding:'utf8',windowsHide:true});}

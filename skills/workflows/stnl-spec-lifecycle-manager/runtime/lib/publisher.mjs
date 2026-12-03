@@ -7,7 +7,7 @@ import {
 import {projectCurrentRequirements} from './execution-workspace.mjs';
 import {inspectLifecycleTerminalRetirement,acquireLifecycleTerminalRetirementLock,assertLifecycleTerminalRetirementState,
   removeLifecycleTerminalRetirementRole,removeLifecycleTerminalRetirementNamespace,retireLifecycleTerminalRetirementLease,
-  finishLifecycleTerminalRetirementSettlement} from './execution-publication.mjs';
+  finishLifecycleTerminalRetirementSettlement,hasUntrustedGitAuthorityOverride} from './execution-publication.mjs';
 import {captureCurrentExecution} from './execution-current-reader.mjs';
 import {validateCurrentAbortDisposition} from './execution-current.mjs';
 import {restoreCaptureSources,verifyWorkObservation} from './execution-evidence-proof.mjs';
@@ -4835,10 +4835,8 @@ async function lifecycleCommonRecoveryProof(target) {
 async function proveLifecycleTemporaryExclusion(workspace, filesystemContext) {
   const roots = await resolveExecutionFilesystemRoots(workspace, filesystemContext);
   if (roots.exclusion.kind === 'git-ignore-unverified') {
-    // -C cannot neutralize inherited repository/index or runtime-config selectors.
-    // Refuse them without inspecting/logging values or changing the environment.
-    if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
-      'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS'].some(name => Object.hasOwn(process.env, name)))
+    // -C cannot neutralize inherited repository/index selectors or unsafe config.
+    if (hasUntrustedGitAuthorityOverride(process.env))
       fail('TEMP_ROOT_UNPROVEN: Git repository/index/configuration overrides are not accepted');
     try {
       // A directory query also proves a not-yet-created ignored namespace.
@@ -4939,7 +4937,7 @@ async function lifecycleRoots(target,filesystemContext,{allocate=false}={}) {
   // Use the same existing named producer capability before even mkdir.
   // The method is read-only until the primitive allocates its proved roles.
   if(roots.exclusion.kind==='git-ignore-unverified') {
-    if(['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE','GIT_CONFIG_COUNT','GIT_CONFIG_PARAMETERS'].some(name=>Object.hasOwn(process.env,name)))
+    if(hasUntrustedGitAuthorityOverride(process.env))
       fail('TEMP_ROOT_UNPROVEN: Git repository/index/configuration overrides are not accepted');
     try{await queryLifecycleGitIgnore(roots.productRoot,roots.temporaryRoot+path.sep);}
     catch{fail('TEMP_ROOT_UNPROVEN: Git exclusion query failed; publication blocked before writing');}
