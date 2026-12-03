@@ -136,12 +136,30 @@ function step(value, label) {
   };
 }
 
+function finalResult(value, label) {
+  const item = object(value, label);
+  exact(item, new Set(["outcome", "reason", "receipt_sha256", "source", "optional"]), label);
+  const outcome = enumValue(item.outcome, STATUS_VALUES, `${label}.outcome`);
+  const reason = text(item.reason, `${label}.reason`, { max: 1000 });
+  if (item.receipt_sha256 !== undefined && !/^sha256:[a-f0-9]{64}$/u.test(item.receipt_sha256)) {
+    throw new Error(`${label}.receipt_sha256 must be a SHA-256 digest`);
+  }
+  if (item.optional !== undefined && typeof item.optional !== "boolean") {
+    throw new Error(`${label}.optional must be a boolean`);
+  }
+  return { outcome, reason,
+    ...(item.optional === undefined ? {} : { optional: item.optional }),
+    ...(item.receipt_sha256 === undefined ? {} : { receipt_sha256: item.receipt_sha256 }),
+    ...(item.source === undefined ? {} : { source: safePath(item.source, `${label}.source`) }),
+  };
+}
+
 function scenario(value, label) {
   const item = object(value, label);
   exact(item, new Set([
     "id", "title", "objective", "domain", "types", "criticality", "initial_status", "origins",
     "preconditions", "environment", "inputs", "preparation", "steps", "evidence", "cleanup",
-    "regressions", "risks", "notes", "known_issues", "approval_criteria",
+    "regressions", "risks", "notes", "known_issues", "approval_criteria", "final_result",
   ]), label);
   const id = text(item.id, `${label}.id`, { max: 30 });
   if (!/^TR-[0-9]{3,}$/u.test(id)) throw new Error(`${label}.id must use deterministic TR-NNN form`);
@@ -153,6 +171,7 @@ function scenario(value, label) {
     types: stringArray(item.types, `${label}.types`, { min: 1, max: 20 }),
     criticality: enumValue(item.criticality, CRITICALITY_VALUES, `${label}.criticality`),
     initial_status: enumValue(item.initial_status, STATUS_VALUES, `${label}.initial_status`),
+    ...(item.final_result === undefined ? {} : { final_result: finalResult(item.final_result, `${label}.final_result`) }),
     origins: array(item.origins, `${label}.origins`, { min: 1, max: 50 }).map((entry, index) => origin(entry, `${label}.origins[${index}]`)),
     preconditions: stringArray(item.preconditions, `${label}.preconditions`, { min: 1 }),
     ...(item.environment === undefined ? {} : { environment: text(item.environment, `${label}.environment`, { max: 300 }) }),
@@ -299,7 +318,7 @@ function relativeSourcePath(sourceRoot, absolutePath) {
   return relative.split(path.sep).join("/");
 }
 
-async function requireBoundedEvidenceFile(root, relative, label) {
+export async function requireBoundedEvidenceFile(root, relative, label) {
   const candidate = path.resolve(root, ...relative.split("/"));
   const boundary = path.relative(root, candidate);
   if (boundary === ".." || boundary.startsWith(`..${path.sep}`) || path.isAbsolute(boundary)) {

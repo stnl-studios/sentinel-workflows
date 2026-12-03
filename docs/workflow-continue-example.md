@@ -16,3 +16,5 @@ Leia Plan/Tasks aprovados e inspecione o estado atual. Recupere qualquer operaç
 ## Distinção de RESUME
 
 MODE=RESUME altera o contexto documental e exige NEW_INFORMATION. Para apenas retomar execução aprovada após interrupção, use o pedido acima e o handoff atual, sem inventar NEW_INFORMATION nem executar CLOSE.
+
+No QA final, o resumo **Aceite com evidência** é separado das marcações locais do HTML. Use o relatório somente leitura descrito na skill do Runbook para atualizar esse resumo sem repetir testes.

@@ -195,7 +195,7 @@ test("CLI arity permits omitted options and rejects excess arguments", async (t)
 
   for (const [entry, arguments_, usage] of [
     [inspectEntry, ["spec", "SPEC", "{}", "{}", "extra"], /RUNBOOK_OPTIONS_JSON/u],
-    [path.join(SKILL_ROOT, "runtime", "generate-runbook.mjs"), ["spec", "manifest", "{}", "extra"], /RUNBOOK_OPTIONS_JSON/u],
+    [path.join(SKILL_ROOT, "runtime", "generate-runbook.mjs"), ["spec", "manifest", "{}", "report", "extra"], /RUNBOOK_OPTIONS_JSON/u],
   ]) {
     const result = spawnSync(process.execPath, [entry, ...arguments_], { encoding: "utf8" });
     assert.equal(result.status, 2);

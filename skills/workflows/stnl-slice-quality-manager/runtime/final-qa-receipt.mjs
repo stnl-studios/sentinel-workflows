@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { readOwnedFile, parseStrictJson } from './execution-publication.mjs';
 import { executeRunnerVerification } from './runner-verification.mjs';
 
-export async function continueFinalQaCheck({ readAdmission, outputFile }) {
+export async function continueFinalQaCheck({ readAdmission, outputFile, readOnly = false }) {
   const admission = await readAdmission();
   if (admission?.state !== 'COMPLETE' || !admission.coveredByApprovedPlan) {
     return { status: 'pending', reason: 'FINAL_QA_NOT_ADMITTED' };
@@ -23,6 +23,7 @@ export async function continueFinalQaCheck({ readAdmission, outputFile }) {
   const matchesBinding = record => record?.format === 'stnl-runner-execution-v2'
     && record.status === 'completed'
     && JSON.stringify(record.executionContext?.invocation.binding) === JSON.stringify(binding);
+  if (readOnly && !exists) return { status: 'pending', reason: 'FINAL_QA_NOT_RUN' };
   try {
     if (exists && !matchesBinding(parseStrictJson((await readOwnedFile(outputFile)).bytes.toString('utf8')))) {
       return { status: 'pending', reason: 'FINAL_QA_RECEIPT_UNRESOLVED' };
@@ -31,6 +32,7 @@ export async function continueFinalQaCheck({ readAdmission, outputFile }) {
       verification,
       outputFile,
       invocationBinding: binding,
+      ...(readOnly ? { startGuard: () => { throw new Error('Final QA report cannot run checks'); } } : {}),
       // Re-derive approval, coverage and observable work independent of any receipt.
       async observeState() {
         const current = await readAdmission();

@@ -138,8 +138,12 @@ test('final QA reuses one receipt per check and never guesses that a started che
   assert.deepEqual(await continueFinalQaCheck(first), { status:'pending', reason:'FINAL_QA_NOT_ADMITTED' });
   await assert.rejects(fs.stat(counter), { code:'ENOENT' });
   admissions.get(1).state = 'COMPLETE';
+  assert.equal((await continueFinalQaCheck({ ...first, readOnly: true })).reason, 'FINAL_QA_NOT_RUN');
+  await assert.rejects(fs.stat(first.outputFile), { code:'ENOENT' });
+  await assert.rejects(fs.stat(counter), { code:'ENOENT' });
   for (const i of [1, 2, 1, 2, 3]) assert.equal((await continueFinalQaCheck(check(i))).status, 'observed');
   assert.equal(await fs.readFile(counter, 'utf8'), 'TR-001\nTR-002\nTR-003\n');
+  assert.equal((await continueFinalQaCheck({ ...first, readOnly: true })).status, 'observed');
   const uncertain = check(4);
   await fs.writeFile(uncertain.outputFile, '{"format":"stnl-runner-execution-v2","status":"started"}\n');
   assert.equal((await continueFinalQaCheck(uncertain)).reason, 'FINAL_QA_RECEIPT_UNRESOLVED');

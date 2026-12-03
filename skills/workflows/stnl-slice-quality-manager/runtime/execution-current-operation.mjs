@@ -2676,7 +2676,7 @@ export async function recoverDocumentaryResumption({handle,allocation,checkpoint
 
 // Final QA is a separate continuation of the completed approved plan. It
 // selects only existing reviewed checks, not commands from the caller/Runbook.
-export async function continueFinalQa(specPath) {
+export async function continueFinalQa(specPath,{readOnly=false}={}) {
   const image=await quiet(specPath);
   if(image.inspection.state!=='COMPLETE'||image.activation.activeAttempt!==null)
     return {state:'PENDING',reason:'FINAL_PASS_REQUIRED',checks:[]};
@@ -2720,17 +2720,19 @@ export async function continueFinalQa(specPath) {
     if(!observed.length)fail('EVIDENCE_STALE','final QA has no observable approved work');
     return [{repository,revision,approvedWork:current.activation.normativeSha256,inputs:observed}];
   };
-  const location=await namespaceFor(image.context,{create:true});
+  const location=await namespaceFor(image.context,{create:!readOnly});
   const directory=path.join(location.namespace,'final-qa-v1');
-  try {await fs.mkdir(directory,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
-  const directoryIdentity=identity(await realDirectory(directory));
+  if(!readOnly) {try {await fs.mkdir(directory,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}}
+  const directoryIdentity=await maybe(directory)?identity(await realDirectory(directory)):null;
+  const testedWork=readOnly?await getWork(image):null;
   const results=[];
   for(const item of cases){
     const {scenario,criterion,verification}=item;
-    if(item.manual){results.push({scenario,criterion,status:'pending',reason:'MANUAL_QA_REQUIRED'});continue;}
+    if(item.manual){results.push({scenario,criterion,status:'pending',reason:'MANUAL_QA_REQUIRED',...(readOnly?{testedWork}:{})});continue;}
+    if(readOnly&&!directoryIdentity){results.push({scenario,criterion,status:'pending',reason:'FINAL_QA_NOT_RUN',testedWork});continue;}
     const receipt=path.join(directory,scenario+'.json');
     const result=await continueFinalQaCheck({
-      outputFile:receipt,
+      outputFile:receipt,readOnly,
       async readAdmission(){
         const current=await quiet(specPath);
         const found=await namespaceFor(current.context,{filesystemContext:location.filesystemContext});
@@ -2741,16 +2743,25 @@ export async function continueFinalQa(specPath) {
         return {state:'COMPLETE',coveredByApprovedPlan:true,scenario,criterion,verification,testedWork:await getWork(current)};
       },
     });
-    if(result.status!=='observed'){results.push({scenario,criterion,status:'pending',reason:result.reason});continue;}
+    if(result.status!=='observed'){results.push({scenario,criterion,status:'pending',reason:result.reason,...(readOnly?{testedWork}:{})});continue;}
     const exit=result.observation.checks[0].exit;
     results.push({scenario,criterion,exit,status:exit===0?'observed':'failed',receipt,
-      testedWork:result.observation.executionContext.invocation.binding.testedWork});
+      testedWork:result.observation.executionContext.invocation.binding.testedWork,
+      ...(readOnly?{receiptSha256:currentEvidenceValueSha256(result.observation)}:{})});
   }
-  return {state:results.some(result=>result.status!=='observed')?'QA_UNRESOLVED':'QA_OBSERVED',checks:results};
+  if(readOnly){
+    const current=await quiet(specPath);
+    const found=await namespaceFor(current.context,{filesystemContext:location.filesystemContext});
+    if(current.inspection.state!=='COMPLETE'||!same(current.activationBytes,image.activationBytes)
+      ||!same(found.filesystemBinding,location.filesystemBinding)
+      ||!same(await getWork(current),testedWork))
+      return {state:'QA_UNRESOLVED',reason:'FINAL_QA_WORK_CHANGED',checks:[]};
+  }
+  return {...(readOnly?{format:'stnl-final-qa-report-v1'}:{}),state:results.some(result=>result.status!=='observed')?'QA_UNRESOLVED':'QA_OBSERVED',checks:results};
 }
 
 function commandArguments(argv) {
-  const rules={'final-qa':[['--spec-path'],[]],'inspect-evidence':[['--delivery-id'],['--spec-path','--origin-file','--record-id','--object-id']],
+  const rules={'final-qa':[['--spec-path'],['--report-only']],'inspect-evidence':[['--delivery-id'],['--spec-path','--origin-file','--record-id','--object-id']],
     'inspect-request':[['--spec-path','--slice','--operation'],['--request-id','--terminal']],
     'prepare-documentary-resumption':[['--spec-path','--slice','--operation','--expected-decision-sha256'],[]],
     'install-documentary-resumption':[['--handle','--review-file'],[]],
@@ -2767,7 +2778,7 @@ function commandArguments(argv) {
   for(let i=1;i<argv.length;i++) {
     const key=argv[i];
     if(!allowed.has(key)||Object.hasOwn(options,key))reject(`Unknown, duplicate or positional argument: ${key}`);
-    if(key==='--terminal'||key==='--retry-blocked'){options[key]=true;continue;}
+    if(key==='--terminal'||key==='--retry-blocked'||key==='--report-only'){options[key]=true;continue;}
     const value=argv[++i];
     if(typeof value!=='string'||!value||value.startsWith('--'))reject(`Missing value for ${key}`);
     options[key]=value;
@@ -2789,7 +2800,7 @@ export async function main(argv=process.argv.slice(2)) {
     const handleFile=flag('--handle');
     const handle=handleFile?await readJson(handleFile):null;
     let result;
-    if(command==='final-qa') result=await continueFinalQa(flag('--spec-path'));
+    if(command==='final-qa') result=await continueFinalQa(flag('--spec-path'),{readOnly:options['--report-only']??false});
     else if(command==='inspect-evidence') result=await inspectEvidence({specPath:flag('--spec-path'),originFile:flag('--origin-file'),deliveryId:flag('--delivery-id'),recordId:flag('--record-id'),objectId:flag('--object-id')});
     else if(command==='inspect-request') result=await inspectRequestedOperation({specPath:flag('--spec-path'),slice:flag('--slice'),operation:flag('--operation'),requestId:flag('--request-id'),terminal:options['--terminal']??false});
     else if(command==='prepare-documentary-resumption') result=await prepareDocumentaryResumption({specPath:flag('--spec-path'),slice:flag('--slice'),operation:flag('--operation'),expectedDecisionSha256:flag('--expected-decision-sha256')});
