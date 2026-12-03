@@ -5,9 +5,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { assertNoSymlinkComponents, inspectWorkspace, lstatOrNull, parseStrictJson } from "./lib/core.mjs";
-import { validateManifest, validateManifestEvidence } from "./lib/manifest.mjs";
+import { requireBoundedEvidenceFile, validateManifest, validateManifestEvidence } from "./lib/manifest.mjs";
 import { publishRunbook } from "./lib/publish.mjs";
 import { renderRunbook } from "./lib/render.mjs";
+import { projectFinalQa, readCurrentFinalQaReport } from "./lib/final-outcomes.mjs";
 
 async function readManifest(manifestPath) {
   const requested = path.resolve(String(manifestPath));
@@ -23,7 +24,7 @@ async function readManifest(manifestPath) {
   return parseStrictJson(await fs.readFile(requested, "utf8"), "manifest");
 }
 
-export async function generateRunbook(specPath, manifestPath, optionsValue = {}) {
+export async function generateRunbook(specPath, manifestPath, optionsValue = {}, finalReportPath = null) {
   const requestedManifest = path.resolve(String(manifestPath));
   const raw = await readManifest(manifestPath);
   if (raw === null || typeof raw !== "object" || Array.isArray(raw) || raw.scope === null || typeof raw.scope !== "object") {
@@ -31,16 +32,39 @@ export async function generateRunbook(specPath, manifestPath, optionsValue = {})
   }
   const inspection = await inspectWorkspace(specPath, raw.scope.kind, raw.scope.selection, optionsValue);
   const physicalManifest = await fs.realpath(requestedManifest);
-  for (const [label, root] of [["SPEC", inspection.spec_root], ["execution", inspection.execution_root], ["output", inspection.output_root]]) {
-    if (root === null) continue;
-    const boundary = path.relative(root, physicalManifest);
-    if (boundary === "" || (!boundary.startsWith(`..${path.sep}`) && boundary !== ".." && !path.isAbsolute(boundary))) {
-      throw new Error(`manifest must be ephemeral outside the ${label} root: ${requestedManifest}`);
+  async function requireEphemeral(file, name) {
+    const physical = await fs.realpath(file);
+    for (const [label, root] of [["SPEC", inspection.spec_root], ["execution", inspection.execution_root], ["output", inspection.output_root]]) {
+      if (root === null) continue;
+      const boundary = path.relative(root, physical);
+      if (boundary === "" || (!boundary.startsWith(`..${path.sep}`) && boundary !== ".." && !path.isAbsolute(boundary))) {
+        throw new Error(`${name} must be ephemeral outside the ${label} root: ${file}`);
+      }
     }
   }
+  await requireEphemeral(physicalManifest, "manifest");
   const manifest = validateManifest(raw, inspection);
   await validateManifestEvidence(manifest, inspection);
-  const rendered = renderRunbook(manifest);
+  // Standalone Runbooks stay usable without activating the workflow. Only the
+  // coordinator's explicit final-results projection reads existing QA receipts.
+  let finalQa = { verdict: "unresolved", rows: [] };
+  if (finalReportPath !== null) {
+    await requireEphemeral(finalReportPath, "final QA report");
+    const report = await readManifest(finalReportPath);
+    finalQa = await projectFinalQa(manifest,
+      () => readCurrentFinalQaReport(inspection.authority_path, report),
+      async source => {
+        if (!manifest.sources.some(item => item.path === source)) return null;
+        try {
+          const { candidate, metadata } = await requireBoundedEvidenceFile(inspection.source_root, source, "manual QA evidence");
+          if (metadata.size > 64 * 1024) return null;
+          return parseStrictJson(await fs.readFile(candidate, "utf8"), "manual QA evidence");
+        } catch {
+          return null;
+        }
+      });
+  }
+  const rendered = renderRunbook(manifest, finalQa);
   const output = await publishRunbook(inspection.output_root, rendered.html);
   return {
     status: "GENERATED",
@@ -49,14 +73,15 @@ export async function generateRunbook(specPath, manifestPath, optionsValue = {})
     scope: inspection.scope,
     configuration: inspection.configuration,
     scenarios: manifest.scenarios.length,
+    final_qa: finalQa.verdict,
     coverage_records: manifest.coverage.length,
     helpers: manifest.helper_artifacts.map((item) => path.join(inspection.output_root, ...item.path.split("/"))),
   };
 }
 
 export async function main(arguments_) {
-  if (arguments_.length < 2 || arguments_.length > 3) {
-    process.stderr.write("usage: generate-runbook.mjs SPEC_PATH MANIFEST_PATH [RUNBOOK_OPTIONS_JSON]\n");
+  if (arguments_.length < 2 || arguments_.length > 4) {
+    process.stderr.write("usage: generate-runbook.mjs SPEC_PATH MANIFEST_PATH [RUNBOOK_OPTIONS_JSON [FINAL_QA_REPORT_PATH]]\n");
     return 2;
   }
   try {
@@ -64,6 +89,7 @@ export async function main(arguments_) {
       arguments_[0],
       arguments_[1],
       arguments_[2] === undefined ? {} : parseStrictJson(arguments_[2], "RUNBOOK_OPTIONS"),
+      arguments_[3] ?? null,
     );
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;

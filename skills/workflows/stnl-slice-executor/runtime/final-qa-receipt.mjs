@@ -2,9 +2,9 @@
 // verified against the approved plan and the current execution, never raw Runbook HTML.
 import fs from 'node:fs/promises';
 import { readOwnedFile, parseStrictJson } from './execution-publication.mjs';
-import { executeRunnerVerification } from './runner-verification.mjs';
+import { assertCompletedRunnerReceipt, executeRunnerVerification } from './runner-verification.mjs';
 
-export async function continueFinalQaCheck({ readAdmission, outputFile }) {
+export async function continueFinalQaCheck({ readAdmission, outputFile, readOnly = false }) {
   const admission = await readAdmission();
   if (admission?.state !== 'COMPLETE' || !admission.coveredByApprovedPlan) {
     return { status: 'pending', reason: 'FINAL_QA_NOT_ADMITTED' };
@@ -23,25 +23,30 @@ export async function continueFinalQaCheck({ readAdmission, outputFile }) {
   const matchesBinding = record => record?.format === 'stnl-runner-execution-v2'
     && record.status === 'completed'
     && JSON.stringify(record.executionContext?.invocation.binding) === JSON.stringify(binding);
+  if (readOnly && !exists) return { status: 'pending', reason: 'FINAL_QA_NOT_RUN' };
   try {
-    if (exists && !matchesBinding(parseStrictJson((await readOwnedFile(outputFile)).bytes.toString('utf8')))) {
+    const recorded = exists ? parseStrictJson((await readOwnedFile(outputFile)).bytes.toString('utf8')) : null;
+    if (exists && !matchesBinding(recorded)) {
       return { status: 'pending', reason: 'FINAL_QA_RECEIPT_UNRESOLVED' };
     }
+    // Re-derive approval, coverage and observable work independent of any receipt.
+    const observeState = async () => {
+      const current = await readAdmission();
+      if (current?.state !== 'COMPLETE' || !current.coveredByApprovedPlan
+          || current.scenario !== scenario || current.criterion !== criterion
+          || JSON.stringify(current.verification) !== JSON.stringify(verification)
+          || JSON.stringify(current.testedWork) !== JSON.stringify(testedWork)) {
+        throw new Error('Final QA admission or tested work changed');
+      }
+      return current.testedWork;
+    };
+    if (readOnly) {
+      assertCompletedRunnerReceipt(recorded, { verification, outputFile, invocationBinding: binding,
+        workState: await observeState() });
+      return { status: 'observed', observation: recorded };
+    }
     const observation = await executeRunnerVerification({
-      verification,
-      outputFile,
-      invocationBinding: binding,
-      // Re-derive approval, coverage and observable work independent of any receipt.
-      async observeState() {
-        const current = await readAdmission();
-        if (current?.state !== 'COMPLETE' || !current.coveredByApprovedPlan
-            || current.scenario !== scenario || current.criterion !== criterion
-            || JSON.stringify(current.verification) !== JSON.stringify(verification)
-            || JSON.stringify(current.testedWork) !== JSON.stringify(testedWork)) {
-          throw new Error('Final QA admission or tested work changed');
-        }
-        return current.testedWork;
-      },
+      verification, outputFile, invocationBinding: binding, observeState,
     });
     // Exit is a check observation, not a formal acceptance verdict.
     if (!matchesBinding(observation)) return { status: 'pending', reason: 'FINAL_QA_RECEIPT_UNRESOLVED' };

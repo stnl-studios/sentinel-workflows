@@ -333,3 +333,51 @@ test("print resets the responsive status grid so progress cannot overlap its lab
   assert.match(print, /\.hero-outcome\{display:block;padding-left:5mm;border-top:0\}/u);
   assert.match(print, /\.hero-progress\{width:auto;margin-top:3mm;grid-column:auto;grid-row:auto\}/u);
 });
+
+test("final QA evidence is separate from editable browser statuses and checks the exact binding", async (t) => {
+  const { projectFinalQa } = await import("../lib/final-outcomes.mjs");
+  const prep = await copyFixture(t);
+  const raw = await readManifest(prep);
+  const manifest = validateManifest(raw, await inspectWorkspace(prep, raw.scope.kind, raw.scope.selection));
+  const revision = "a".repeat(40);
+  const testedWork = [{ revision, approvedWork: "plan-one", inputs: [["slice-01", "input-a"]] }];
+  const receiptSha256 = "sha256:" + "0".repeat(64);
+  const [automatic, manual, optional] = manifest.scenarios;
+  automatic.origins = [{ kind: "acceptance", ref: "AC-001" }];
+  manual.origins = [{ kind: "acceptance", ref: "AC-002" }];
+  automatic.final_result = { outcome: "passed", receipt_sha256: receiptSha256 };
+  optional.final_result = { outcome: "skipped", optional: true, reason: "Optional staging smoke deferred" };
+  const checks = [
+    { scenario: automatic.id, criterion: "AC-001", status: "observed", receiptSha256, testedWork },
+    { scenario: manual.id, criterion: "AC-002", status: "pending", reason: "MANUAL_QA_REQUIRED", testedWork },
+  ];
+  let attestation = null;
+  const report = () => projectFinalQa(manifest, async () => ({ checks }), async () => attestation);
+  for (const local of ["passed", "skipped"]) {
+    manual.initial_status = local;
+    const pending = await report();
+    assert.equal(pending.verdict, "unresolved");
+    assert.deepEqual(pending.rows.map(row => row.outcome), ["passed", "not_run", "skipped"]);
+    const html = renderRunbook(manifest, pending).html;
+    assert.match(html, /data-final-qa-verdict="unresolved"/u);
+    assert.equal(renderRunbook(manifest, pending).html, html);
+  }
+  manual.final_result = { outcome: "skipped", reason: "No access" };
+  assert.equal((await report()).verdict, "unresolved");
+  manual.final_result = { outcome: "blocked", reason: "Permission pending" };
+  assert.equal((await report()).rows[1].outcome, "blocked");
+  manual.final_result = { outcome: "passed", source: "qa/acceptance.json" };
+  attestation = { scenario: manual.id, criterion: "AC-002", outcome: "passed",
+    testedWork, tester: "Fixture QA", observed: "The accepted batch was visible." };
+  assert.equal((await report()).verdict, "passed");
+  assert.match(renderRunbook(manifest, await report()).html, /data-final-qa-verdict="passed"/u);
+  delete optional.final_result.optional;
+  assert.equal((await report()).verdict, "unresolved");
+  optional.final_result.optional = true;
+  attestation = { ...attestation, testedWork: [{ ...testedWork[0], inputs: [["slice-01", "input-b"]] }] };
+  assert.equal((await report()).verdict, "unresolved");
+  attestation = { ...attestation, testedWork, scenario: automatic.id };
+  assert.equal((await report()).rows[1].outcome, "blocked");
+  checks[0].status = "failed";
+  assert.equal((await report()).verdict, "failed");
+});

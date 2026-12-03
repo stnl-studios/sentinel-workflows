@@ -3713,8 +3713,8 @@ test('final QA from a fresh CLI invocation requires COMPLETE and reuses the exac
   const f=await fixture({kind:'lifecycle',single:true,productRefs:true,closeReady:true,finalQa:true});
   t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   const helper=path.join(repo,'skills/workflows/stnl-slice-quality-manager/runtime/execution-current-operation.mjs');
-  const finalQa=async()=>JSON.parse((await run(process.execPath,[helper,'final-qa','--spec-path',f.specPath],
-    {env:{...process.env,...desktopSitesGit}})).stdout);
+  const finalQa=async(report=false,readerEnv={})=>JSON.parse((await run(process.execPath,[helper,'final-qa','--spec-path',f.specPath,...(report?['--report-only']:[])],
+    {env:{...process.env,...desktopSitesGit,...readerEnv}})).stdout);
   const counts=path.join(f.root,'tmp','final-qa-count');
   await fs.mkdir(path.dirname(counts),{recursive:true});
   const persisted=path.join(f.root,'tmp','persisted.json');
@@ -3746,6 +3746,9 @@ export async function importBatch(file,records){
   assert.equal((await finalQa()).reason,'FINAL_PASS_REQUIRED');
   const completed=await bConclude(f,'VALIDATE_SLICE');
   assert.equal(completed.image.inspection.state,'COMPLETE');
+  const beforeReport=await fs.readFile(counts,'utf8');
+  assert.deepEqual((await finalQa(true)).checks.map(row=>row.reason),['FINAL_QA_NOT_RUN','MANUAL_QA_REQUIRED']);
+  assert.equal(await fs.readFile(counts,'utf8'),beforeReport);
   const first=await finalQa();
   assert.equal(first.state,'QA_UNRESOLVED');
   assert.deepEqual(first.checks.map(row=>row.status),['observed','pending']);
@@ -3757,6 +3760,62 @@ export async function importBatch(file,records){
   assert.equal(stored.status,'completed');
   assert.match(stored.checks[0].stdout,/invalid import is rejected without changing earlier data/u);
   assert.equal(await fs.readFile(persisted,'utf8'),existing);
+  const readback=await finalQa(true,{STNL_TEST_FINAL_QA_READER_CONTEXT:'separate-cli-environment'});
+  assert.equal(readback.checks[0].status,'observed','the report reader does not replay the completed test');
+  assert.deepEqual(readback,await finalQa(true));
+  assert.match(readback.checks[0].receiptSha256,/^sha256:[a-f0-9]{64}$/u);
+  assert.deepEqual(readback.checks[1].testedWork,readback.checks[0].testedWork);
+  const runbook=path.join(repo,'skills/workflows/stnl-spec-test-runbook/runtime');
+  const {inspectWorkspace}=await import(pathToFileURL(path.join(runbook,'lib/core.mjs')));
+  const inspection=await inspectWorkspace(f.specPath,'SPEC',{});
+  const manifestFile=path.join(f.root,'tmp','final-runbook-manifest.json');
+  const reportFile=path.join(f.root,'tmp','final-runbook-readback.json');
+  const evidenceRel='qa/acceptance.json';
+  const scenario=(id,initial_status,final_result)=>({
+    id,title:'Check '+id,objective:'Verify the import',domain:'Import',types:['acceptance'],
+    criticality:'high',initial_status,origins:[{kind:'acceptance',ref:'AC-001'}],
+    preconditions:['An existing saved batch'],steps:[{action:'Import a mixed batch',expected:'Existing records remain'}],
+    evidence:['Test result'],approval_criteria:['Existing records remain'],...(final_result?{final_result}:{}),
+  });
+  const manifest={contract_version:1,title:'Final import QA',summary:'Final QA of the approved import',
+    scope:inspection.scope,configuration:inspection.configuration,
+    sources:inspection.mandatory_sources.map(file=>({
+      path:path.relative(inspection.source_root,file).split(path.sep).join('/'),
+      role:'spec',ids:file.endsWith('/acceptance-criteria.md')?['AC-001']:[],
+    })),
+    scenarios:[scenario('TR-001','not_run',{outcome:'passed',reason:'Invalid data rejected and original bytes unchanged',
+      receipt_sha256:readback.checks[0].receiptSha256}),scenario('TR-002','skipped')],
+  };
+  const render=async()=>JSON.parse((await run(process.execPath,[path.join(runbook,'generate-runbook.mjs'),
+    f.specPath,manifestFile,'{}',reportFile],{env:{...process.env,...desktopSitesGit}})).stdout);
+  const generate=async()=>{
+    await fs.writeFile(reportFile,JSON.stringify(await finalQa(true)));
+    await fs.writeFile(manifestFile,JSON.stringify(manifest));
+    return render();
+  };
+  const unresolved=await generate();
+  assert.equal(unresolved.final_qa,'unresolved');
+  assert.match(await fs.readFile(unresolved.output,'utf8'),/data-final-qa-verdict="unresolved"/u);
+  await fs.mkdir(path.dirname(path.join(inspection.source_root,evidenceRel)),{recursive:true});
+  await fs.writeFile(path.join(inspection.source_root,evidenceRel),JSON.stringify({
+    scenario:'TR-002',criterion:'AC-001',outcome:'passed',tester:'Fixture operator',
+    observed:'Previously stored data unchanged after the invalid attempt.',
+    testedWork:readback.checks[1].testedWork,
+  }));
+  manifest.sources.push({ path:evidenceRel, role:'manual QA evidence', ids:[] });
+  manifest.scenarios[1].final_result={outcome:'passed',reason:'Reviewed fixture attestation',source:evidenceRel};
+  const passed=await generate();
+  assert.equal(passed.final_qa,'passed');
+  assert.match(await fs.readFile(passed.output,'utf8'),/data-final-qa-verdict="passed"/u);
+  assert.equal(await fs.readFile(counts,'utf8'),'check\ncheck\ncheck\n');
+  await fs.writeFile(receipt,JSON.stringify({...stored,status:'started'})+'\n');
+  assert.equal((await render()).final_qa,'unresolved','an old green report cannot override the interrupted receipt');
+  await fs.writeFile(receipt,JSON.stringify(stored)+'\n');
+  const testedHead=(await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim();
+  await run('git',['-C',f.root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+    'commit','--allow-empty','-m','Advance HEAD without changing approved inputs']);
+  assert.notEqual((await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim(),testedHead);
+  assert.equal((await render()).final_qa,'unresolved','same approved file bytes cannot make an old Git revision current');
   await fs.writeFile(receipt,JSON.stringify({...stored,status:'started'})+'\n');
   const interrupted=await finalQa();
   assert.equal(interrupted.checks[0].reason,'FINAL_QA_RECEIPT_UNRESOLVED');

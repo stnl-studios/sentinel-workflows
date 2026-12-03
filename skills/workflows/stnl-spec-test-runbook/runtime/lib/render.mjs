@@ -543,7 +543,25 @@ function clientMessages(messages, locale) {
   };
 }
 
-export function renderRunbook(manifest) {
+function finalQaSection(report, locale, messages) {
+  const pt = locale === "pt-BR";
+  const labels = pt
+    ? { title: "Aceite com evidência", unresolved: "Pendente", required: "Obrigatório", extra: "Complementar", noProof: "Não há resultados finais verificados. Marcações locais não aprovam a entrega." }
+    : { title: "Evidence-backed acceptance", unresolved: "Unresolved", required: "Required", extra: "Supplemental", noProof: "No verified final results. Browser marks do not approve the delivery." };
+  const reasons = {
+    NO_RESULT: pt ? "Sem resultado registrado" : "No recorded result",
+    FINAL_QA_NOT_RUN: pt ? "O teste ainda não rodou" : "Check has not run",
+    MANUAL_QA_REQUIRED: pt ? "Falta evidência de teste manual" : "Manual evidence is required",
+    STALE_OR_MISMATCHED_RESULT: pt ? "Evidência de outro cenário ou revisão" : "Evidence belongs to a different case or revision",
+    UNREVIEWED_OBSERVATION: pt ? "O resultado observado ainda precisa de revisão" : "Observed result still needs review",
+    MISSING_SCENARIO_BINDING: pt ? "Cenário não ligado ao critério aprovado" : "Scenario is not linked to its approved criterion",
+  };
+  const verdict = report.verdict === "unresolved" ? labels.unresolved : messages.statuses[report.verdict];
+  const rows = report.rows.map(row => `<li><strong>${escapeHtml(row.scenario)}</strong> · ${row.required ? labels.required : labels.extra} · ${messages.statuses[row.outcome]} · ${escapeHtml(row.evidence ?? reasons[row.reason] ?? row.reason ?? "")}${row.testedWork ? ` · <code>${escapeHtml(row.testedWork.map(work => work.revision).join(", "))}</code>` : ""}</li>`).join("");
+  return `<section id="final-qa" class="content-section" aria-labelledby="final-qa-title"><h2 id="final-qa-title">${labels.title}</h2><p><strong data-final-qa-verdict="${escapeHtml(report.verdict)}">${verdict}</strong></p>${rows ? `<ul>${rows}</ul>` : `<p>${labels.noProof}</p>`}</section>`;
+}
+
+export function renderRunbook(manifest, finalQa = { verdict: "unresolved", rows: [] }) {
   const locale = manifest.configuration.locale;
   const messages = MESSAGES[locale];
   if (messages === undefined) throw new Error(`unsupported runbook locale: ${String(locale)}`);
@@ -635,6 +653,7 @@ export function renderRunbook(manifest) {
         <span>${messages.mode}</span><button type="button" class="view-button active" data-view-button="operational" aria-pressed="true">${messages.operational}</button>${manifest.configuration.presentation ? `<button type="button" class="view-button" data-view-button="presentation" aria-pressed="false">${messages.presentation}</button>` : ""}
       </div>
       <section id="next-action" class="next-action" data-next-action data-next-action-id="${recommended?.id ?? ""}"><div class="next-symbol" aria-hidden="true">→</div><div class="next-copy"><span class="section-kicker">${messages.nextRecommended}</span><div class="next-title"><code data-next-id>${recommended?.id ?? "✓"}</code><h2 data-next-title>${recommended === null ? messages.allComplete : escapeHtml(recommended.title)}</h2></div><p data-next-objective>${recommended === null ? messages.allCompleteDetail : escapeHtml(recommended.objective)}</p><p class="next-reason" data-next-reason>${recommendedReason}</p></div><div class="next-meta"><span class="criticality criticality-${recommended?.criticality ?? "low"}" data-next-criticality>${recommended === null ? messages.statuses.passed : escapeHtml(uiLabel(recommended.criticality, messages))}</span><span data-next-type>${recommended === null ? "" : escapeHtml(uiLabel(recommended.types[0], messages))}</span><a class="primary-action" href="#${recommended?.id ?? "scenarios"}" data-next-link data-scenario-link>${messages.openScenario}<span aria-hidden="true">→</span></a></div></section>
+      ${finalQaSection(finalQa, locale, messages)}
       <section id="summary" class="content-section overview-section">
         <div class="section-heading"><div><span class="section-kicker">${messages.atAGlance}</span><h2>${messages.validationOverview}</h2></div><p class="overall-status">${messages.overallStatus}: <strong id="overall-status" class="status-text-${initialOverallKey}">${initialOverall}</strong></p></div>
         <div class="presentation-only presentation-callout"><strong>${messages.presentationSummary}</strong><span>${messages.presentationSummaryText}</span></div>
