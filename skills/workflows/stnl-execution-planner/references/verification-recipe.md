@@ -39,3 +39,15 @@ The official preparation producer creates its own destination under the common e
 Guard and resolver share that association check, safe regular/single-link reads, physical identity and rechecks. Source/CAS determines freshness separately. Genuine stale candidates remain operational allocations and cannot become official SPECs, including candidates created before the first PLAN. Missing/corrupt/unsafe registry blocks candidate use; unproven neighboring hints cannot exclude a legitimate SPEC. Copied markers with updated physical witnesses still lack the trusted creation association. Creation/registration failures retain their bytes and return no usable candidate. Cleanup does not erase the association.
 
 This is a local cooperative producer boundary. It protects marker fabrication/copying without tampering with the trusted registry. It does not defend against a host process rewriting both the registry and all associated filesystem state. There is no global registry, activation before review, event log, adoption API or scanner.
+
+
+## Final QA after slice completion
+
+When requested in scope, add explicit rows to **Global Risks and Integration** before approval. The entire reviewed Plan binds the rows. Do not generate these rows from the Runbook after approval.
+
+```text
+- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01"}
+- Final QA: {"scenario":"TR-002","criterion":"AC-002","manual":true}
+```
+
+Each executable row selects an exact check in an already reviewed recipe and an acceptance criterion owned by that slice. Scenario IDs link results, not authority. Keep stable scenario mapping when generating the Runbook. No shell command, arbitrary path, skipped-as-passed status, or new operation is inferred. Manual rows remain pending. This entry covers the authenticated product repository; any other repository lacking admitted evidence remains visibly pending. Bound receipt files in the existing excluded execution namespace are durable observations, not scratch for cleanup while acceptance is open. A missing completion for a started receipt does not authorize replay. A zero exit is an observation, not a substitute for checking expected outcomes.

@@ -22,10 +22,11 @@ import {composePostConversionValidation,composePostConversionFindings,
 import {composeInitialImplementationEvidence,assertTestCoverageCorrectionWork} from './execution-evidence-current.mjs';
 import {recoverableRunnerResultDiagnostic,MAX_NATIVE_PRODUCER_TURNS,MIN_CORRECTIONS_BEFORE_RECURRENCE,parseSemanticExecutionPayload,assertRunnerVerdictConsistency,hasTemplatePlaceholder} from './runner-result-contract.mjs';
 import {executeRunnerVerification,verificationCommand} from './runner-verification.mjs';
+import {continueFinalQaCheck} from './final-qa-receipt.mjs';
 import {withExecutionPublicationLock,assertNoPendingExecutionPublication,readOwnedFile,writeNew,persistAllocation,captureExecutionTree,
   reserveCurrentExecutionOperation,publishCurrentExecutionOperation,abortCurrentExecutionOperation,copyCurrentCandidateTree,
   recoverCurrentExecutionOperation,finishCurrentExecutionCleanup,syncLockParent,publishExecutionUpdate,recoverDocumentaryResumptionPublication} from './execution-publication.mjs';
-import {resolveExecutionFilesystemRoots,resolveExecutionFilesystemContext,ensureExecutionMaterialRoot,validateCurrentOperationAllocationBinding} from './execution-publication.mjs';
+import {resolveExecutionFilesystemRoots,resolveExecutionFilesystemContext,ensureExecutionMaterialRoot,hasUntrustedGitAuthorityOverride,validateCurrentOperationAllocationBinding} from './execution-publication.mjs';
 
 import {projectDocumentaryPreparation,restoreDocumentaryPreparationArtifacts,projectInitialPreparation,approveInitialPreparation,validateCurrentPreparation} from './execution-preparation-current.mjs';
 
@@ -61,7 +62,7 @@ async function namespaceFor(context,{create=false,filesystemContext=null}={}) {
   const roots=await (create?resolveExecutionFilesystemContext:resolveExecutionFilesystemRoots)(workspace);
   if(roots.productRoot!==context.productRoot)fail('TEMP_ROOT_UNPROVEN','operation product root differs from official context');
   if(create&&roots.exclusion.kind==='git-ignore-unverified') {
-    if(['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE','GIT_CONFIG_COUNT','GIT_CONFIG_PARAMETERS'].some(name=>Object.hasOwn(process.env,name)))
+    if(hasUntrustedGitAuthorityOverride(process.env))
       fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted');
     try {await run('git',['-C',roots.productRoot,'check-ignore','-q','--',roots.temporaryRoot+path.sep],
       {shell:false,timeout:10000,maxBuffer:16384,encoding:'utf8',windowsHide:true});}
@@ -2673,8 +2674,83 @@ export async function recoverDocumentaryResumption({handle,allocation,checkpoint
   return result;
 }
 
+// Final QA is a separate continuation of the completed approved plan. It
+// selects only existing reviewed checks, not commands from the caller/Runbook.
+export async function continueFinalQa(specPath) {
+  const image=await quiet(specPath);
+  if(image.inspection.state!=='COMPLETE'||image.activation.activeAttempt!==null)
+    return {state:'PENDING',reason:'FINAL_PASS_REQUIRED',checks:[]};
+  const preparation=parseCurrentJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
+  const projection=preparation.normativeProjection;
+  const rows=projection.global.risks.split(/\r?\n/u).filter(line=>line.startsWith('- Final QA: '));
+  if(!rows.length)return {state:'NOT_PLANNED',checks:[]};
+  if(rows.length>32)fail('INVALID_ARGUMENTS','too many final QA checks');
+  const members=[...preparation.deliveries,...preparation.completed];
+  const leaves=[...projection.deliveries,...projection.completed];
+  const scenarios=new Set(),selectedChecks=new Set();
+  const cases=rows.map(line=>{
+    const item=parseCurrentJson(line.slice('- Final QA: '.length));
+    if(!item||typeof item!=='object'||!/^TR-[0-9]{3,}$/u.test(item.scenario)
+      ||typeof item.criterion!=='string'||!item.criterion||scenarios.has(item.scenario))
+      fail('INVALID_ARGUMENTS','invalid or duplicate final QA scenario');
+    scenarios.add(item.scenario);
+    if(same(Object.keys(item).sort(),['criterion','manual','scenario'])&&item.manual===true)
+      return {scenario:item.scenario,criterion:item.criterion,manual:true};
+    if(!same(Object.keys(item).sort(),['check','criterion','scenario','slice']))
+      fail('INVALID_ARGUMENTS','invalid final QA approved selector');
+    const member=members.find(row=>row.slice===item.slice);
+    const delivery=leaves.find(row=>row.deliveryId===member?.deliveryId);
+    if(!delivery?.obligations.some(row=>row.requirement===item.criterion))
+      fail('INVALID_ARGUMENTS','final QA criterion is not owned by the selected approved slice');
+    const resolved=verifyWorkObservation('initial-implementation',{context:image.context,delivery,slice:member.slice}).resolved;
+    const check=resolved.checks.find(entry=>entry.id===item.check);
+    const key=member.deliveryId+':'+item.check;
+    if(!check||selectedChecks.has(key))fail('INVALID_ARGUMENTS','unknown or duplicate approved check');
+    selectedChecks.add(key);
+    return {scenario:item.scenario,criterion:item.criterion,verification:{...resolved,checks:[check]}};
+  });
+  if(hasUntrustedGitAuthorityOverride(process.env))
+    fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted');
+  const getWork=async current=>{
+    const {stdout}=await run('git',['-C',current.context.productRoot,'rev-parse','--show-toplevel','HEAD'],{timeout:10000,maxBuffer:16384});
+    const [repository,revision]=stdout.trimEnd().split('\n');
+    if(repository!==current.context.productRoot||!/^[0-9a-f]{40,64}$/u.test(revision))
+      fail('EVIDENCE_STALE','final QA repository or revision is unavailable');
+    const observed=[...current.observedByDelivery].map(([id,value])=>[id,currentEvidenceValueSha256(value.manifest)]);
+    if(!observed.length)fail('EVIDENCE_STALE','final QA has no observable approved work');
+    return [{repository,revision,approvedWork:current.activation.normativeSha256,inputs:observed}];
+  };
+  const location=await namespaceFor(image.context,{create:true});
+  const directory=path.join(location.namespace,'final-qa-v1');
+  try {await fs.mkdir(directory,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
+  const directoryIdentity=identity(await realDirectory(directory));
+  const results=[];
+  for(const item of cases){
+    const {scenario,criterion,verification}=item;
+    if(item.manual){results.push({scenario,criterion,status:'pending',reason:'MANUAL_QA_REQUIRED'});continue;}
+    const receipt=path.join(directory,scenario+'.json');
+    const result=await continueFinalQaCheck({
+      outputFile:receipt,
+      async readAdmission(){
+        const current=await quiet(specPath);
+        const found=await namespaceFor(current.context,{filesystemContext:location.filesystemContext});
+        if(!same(found.filesystemBinding,location.filesystemBinding)||!same(identity(await realDirectory(directory)),directoryIdentity))
+          fail('OWNER_UNCERTAIN','final QA receipt directory changed');
+        if(current.inspection.state!=='COMPLETE'||current.activation.activeAttempt!==null
+          ||!same(current.activationBytes,image.activationBytes))return {state:'PENDING'};
+        return {state:'COMPLETE',coveredByApprovedPlan:true,scenario,criterion,verification,testedWork:await getWork(current)};
+      },
+    });
+    if(result.status!=='observed'){results.push({scenario,criterion,status:'pending',reason:result.reason});continue;}
+    const exit=result.observation.checks[0].exit;
+    results.push({scenario,criterion,exit,status:exit===0?'observed':'failed',receipt,
+      testedWork:result.observation.executionContext.invocation.binding.testedWork});
+  }
+  return {state:results.some(result=>result.status!=='observed')?'QA_UNRESOLVED':'QA_OBSERVED',checks:results};
+}
+
 function commandArguments(argv) {
-  const rules={'inspect-evidence':[['--delivery-id'],['--spec-path','--origin-file','--record-id','--object-id']],
+  const rules={'final-qa':[['--spec-path'],[]],'inspect-evidence':[['--delivery-id'],['--spec-path','--origin-file','--record-id','--object-id']],
     'inspect-request':[['--spec-path','--slice','--operation'],['--request-id','--terminal']],
     'prepare-documentary-resumption':[['--spec-path','--slice','--operation','--expected-decision-sha256'],[]],
     'install-documentary-resumption':[['--handle','--review-file'],[]],
@@ -2713,7 +2789,8 @@ export async function main(argv=process.argv.slice(2)) {
     const handleFile=flag('--handle');
     const handle=handleFile?await readJson(handleFile):null;
     let result;
-    if(command==='inspect-evidence') result=await inspectEvidence({specPath:flag('--spec-path'),originFile:flag('--origin-file'),deliveryId:flag('--delivery-id'),recordId:flag('--record-id'),objectId:flag('--object-id')});
+    if(command==='final-qa') result=await continueFinalQa(flag('--spec-path'));
+    else if(command==='inspect-evidence') result=await inspectEvidence({specPath:flag('--spec-path'),originFile:flag('--origin-file'),deliveryId:flag('--delivery-id'),recordId:flag('--record-id'),objectId:flag('--object-id')});
     else if(command==='inspect-request') result=await inspectRequestedOperation({specPath:flag('--spec-path'),slice:flag('--slice'),operation:flag('--operation'),requestId:flag('--request-id'),terminal:options['--terminal']??false});
     else if(command==='prepare-documentary-resumption') result=await prepareDocumentaryResumption({specPath:flag('--spec-path'),slice:flag('--slice'),operation:flag('--operation'),expectedDecisionSha256:flag('--expected-decision-sha256')});
     else if(command==='recover-documentary-resumption') result=await recoverDocumentaryResumption({handle,allocation:flag('--allocation')});

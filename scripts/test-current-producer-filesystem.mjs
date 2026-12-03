@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {promisify} from 'node:util';
 import test from 'node:test';
+import {desktopSitesGit} from './fixtures/desktop-sites-git.mjs';
 import {resolveCurrentExecutionContext} from '../skills/workflows/stnl-execution-planner/runtime/execution-workspace.mjs';
 import {resolveExecutionFilesystemRoots,executionLockIdentity} from '../skills/workflows/stnl-execution-planner/runtime/execution-publication.mjs';
 import {preparePreparationCandidate} from '../skills/workflows/stnl-execution-planner/runtime/prepare-task-candidate.mjs';
@@ -61,6 +62,19 @@ for(const [name,allocate] of Object.entries(actors)) {
    assert.deepEqual(registry.allocations[0].filesystemBinding,owned.marker.filesystemBinding);
    assert.equal((await fs.lstat(roots.materialRoot)).ino.toString(),owned.marker.filesystemBinding.materialRootIdentity.ino);
   }
+ });
+ test(`${name}: complete Desktop Sites Git tuple still requires ignore proof`,async t=>{
+  const allowed=await fixture(t),unignored=await fixture(t,{ignored:false});
+  const old=new Map(Object.keys(desktopSitesGit).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,desktopSitesGit);
+  try{
+   const roots=await resolveExecutionFilesystemRoots(allowed.workspace),result=await allocate(allowed);
+   const candidate=typeof result==='string'?result:result.candidateExecutionRoot;
+   assert.equal(path.dirname(candidate),roots.materialRoot);
+   await unchanged(unignored,()=>assert.rejects(allocate(unignored),e=>e.code==='TEMP_ROOT_UNPROVEN'));
+   process.env.GIT_CONFIG_KEY_0='core.excludesFile';
+   await unchanged(unignored,()=>assert.rejects(allocate(unignored),e=>e.code==='TEMP_ROOT_UNPROVEN'&&/overrides/u.test(e.message)));
+  }finally{for(const [key,value] of old){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
  });
  test(`${name}: inherited Git authority selectors block with zero allocation`,async t=>{
   const f=await fixture(t);
