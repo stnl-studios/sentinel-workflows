@@ -51,3 +51,31 @@ When requested in scope, add explicit rows to **Global Risks and Integration** b
 ```
 
 Each executable row selects an exact check in an already reviewed recipe and an acceptance criterion owned by that slice. Scenario IDs link results, not authority. Keep stable scenario mapping when generating the Runbook. No shell command, arbitrary path, skipped-as-passed status, or new operation is inferred. Manual rows remain pending. This entry covers the authenticated product repository; any other repository lacking admitted evidence remains visibly pending. Bound receipt files in the existing excluded execution namespace are durable observations, not scratch for cleanup while acceptance is open. A missing completion for a started receipt does not authorize replay. A zero exit is an observation, not a substitute for checking expected outcomes.
+
+A reviewed automated row may include an optional, explicit list of files
+eligible for late repair, for example `"repairFiles":["src/pay.mjs"]`.
+Use up to eight exact existing product paths relative to the repository
+root, inside that slice’s approved area. Do not list retained inputs or
+verification commands and entry files. Without this declaration, the
+row behaves as before and grants no late-repair scope.
+
+Repair preflight compares the requested paths with that declaration and
+returns the current preimage only for a verified failed check. This is a
+read-only result, not a diagnosis, an instruction to edit, a new receipt or
+authority to publish. In particular, a timeout or interrupted receipt is not
+a final defect and does not enable another test launch.
+
+Staging a candidate freezes the proposed bytes, diagnosis, source receipt
+and file preimages under the existing execution publication lock.
+The review operation uses the exact candidate digest, not the editable
+proposal, and repeats the scope and current-work checks. Staging and
+review readback never edit product files or rerun Final QA. A staged
+packet is not a review decision and does not authorize publication.
+
+The repair publisher admits only a single atomically replaceable file.
+Only use the approved candidate digest and independent review of the exact
+failure, activation and proposed bytes. A staged proposal is not permission to
+change the product. Do not reuse the same failed observation to publish again.
+The next action is ordinary validation of the affected slice; applying the
+file does not generate PASS, a fresh Runbook result, or CLOSE. If publication
+is interrupted or scope must expand, stop and report the current condition.

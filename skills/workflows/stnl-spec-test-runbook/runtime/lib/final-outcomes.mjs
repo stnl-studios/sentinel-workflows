@@ -8,6 +8,7 @@ import { executionWorkspaceFromContext } from '../execution-workspace.mjs';
 import { readOwnedFile, resolveExecutionFilesystemRoots } from '../execution-publication.mjs';
 import path from 'node:path';
 import { readTestedRevision } from './tested-revision.mjs';
+import { deriveFinalQaSuccessor } from '../final-qa-successor.mjs';
 
 export async function readCurrentFinalQaReport(specPath, report) {
   // This is a projection of evidence at the reported revision, not a CLOSE
@@ -38,10 +39,13 @@ export async function readCurrentFinalQaReport(specPath, report) {
     if (!current) return { checks: [] };
     if (row.status === 'observed' || row.status === 'failed') {
       try {
-        const receiptPath = path.join(roots.materialRoot, 'final-qa-v1', scenario + '.json');
+        const directory = path.join(roots.materialRoot, 'final-qa-v1');
+        const successor = await deriveFinalQaSuccessor({directory,image,activation,scenario,criterion,work:row.testedWork});
+        const receiptPath = successor?.receipt ?? path.join(directory, scenario + '.json');
         const receipt = parseCurrentJson((await readOwnedFile(receiptPath)).bytes.toString('utf8'));
         const binding = receipt.executionContext?.invocation?.binding;
         if (item.manual === true || receipt.status !== 'completed' || receipt.format !== 'stnl-runner-execution-v2'
+            || receipt.executionContext?.invocation?.outputFile !== receiptPath
             || binding?.purpose !== 'approved-final-qa' || binding.scenario !== scenario || binding.criterion !== criterion
             || canonicalJson(binding.testedWork) !== canonicalJson(row.testedWork)
             || currentEvidenceValueSha256(receipt) !== row.receiptSha256
