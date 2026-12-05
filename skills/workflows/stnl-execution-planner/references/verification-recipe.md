@@ -79,3 +79,5 @@ change the product. Do not reuse the same failed observation to publish again.
 The next action is ordinary validation of the affected slice; applying the
 file does not generate PASS, a fresh Runbook result, or CLOSE. If publication
 is interrupted or scope must expand, stop and report the current condition.
+
+After an authenticated late repair and targeted formal revalidation, an already-settled passing final QA case bound to the exact pre-repair work may need a fresh observation if its independence cannot be proven. Run that already-approved check at most once for the repair lineage; keep the original receipt as history. Do not refresh a pending, nonmatching, or independently failed receipt, or treat the fresh check as a new formal slice verdict. Manual QA remains explicit.

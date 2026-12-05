@@ -21,6 +21,7 @@ export async function readCurrentFinalQaReport(specPath, report) {
   const approved = preparation.normativeProjection.global.risks.split(/\r?\n/u)
     .filter(line => line.startsWith('- Final QA: '))
     .map(line => parseCurrentJson(line.slice('- Final QA: '.length)));
+  const repairSources = approved.filter(item => Array.isArray(item.repairFiles) && item.repairFiles.length);
   const observed = [...image.observedByDelivery].map(([id, value]) => [id, currentEvidenceValueSha256(value.manifest)]);
   const roots = await resolveExecutionFilesystemRoots(executionWorkspaceFromContext(image.context));
   const revision = await readTestedRevision(roots.productRoot);
@@ -40,7 +41,7 @@ export async function readCurrentFinalQaReport(specPath, report) {
     if (row.status === 'observed' || row.status === 'failed') {
       try {
         const directory = path.join(roots.materialRoot, 'final-qa-v1');
-        const successor = await deriveFinalQaSuccessor({directory,image,activation,scenario,criterion,work:row.testedWork});
+        const successor = await deriveFinalQaSuccessor({directory,image,activation,scenario,criterion,work:row.testedWork},repairSources);
         const receiptPath = successor?.receipt ?? path.join(directory, scenario + '.json');
         const receipt = parseCurrentJson((await readOwnedFile(receiptPath)).bytes.toString('utf8'));
         const binding = receipt.executionContext?.invocation?.binding;

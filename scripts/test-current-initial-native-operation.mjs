@@ -4011,19 +4011,32 @@ test('independent proof only uses its own module and counter',async()=>{
     'skills/workflows/stnl-spec-test-runbook/runtime/final-qa-successor.mjs')));
   const inferred=await deriveFinalQaSuccessor({directory:path.dirname(receipt),image:renewed.image,
     activation:currentActivation,scenario:'TR-001',criterion:'AC-001',work:nextReadback.checks[0].testedWork});
+  assert.equal(nextReadback.checks[1].status,'pending','read-only must not create the refresh');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\n');
   assert.ok(inferred,JSON.stringify({activation:{sequence:currentActivation.sequence,lastAttempt:currentActivation.lastAttempt},
     appliedSequence:appliedRecord.sourceSequence,expectedWork:appliedRecord.changedWork,readwork:nextReadback.checks[0].testedWork,
     observedValidation:renewed.image.inspection.deliveries[0].observedValidation}));
+  // An incomplete baseline for B does not authorize a fresh dispatch;
+  // completing A does not change this. Restore the exact baseline afterwards.
+  await fs.writeFile(first.checks[1].receipt,JSON.stringify({...JSON.parse(originalB),status:'started'})+'\n');
+  const noSibling=await finalQa();
+  assert.equal(noSibling.checks[0].status,'observed');
+  assert.equal(noSibling.checks[1].reason,'FINAL_QA_RECEIPT_UNRESOLVED');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\n');
+  await fs.writeFile(first.checks[1].receipt,originalB);
   const successor=await finalQa();
   assert.equal(successor.checks[0].status,'observed',JSON.stringify(successor));
   assert.equal(successor.checks[0].exit,0);
   assert.notEqual(successor.checks[0].receipt,receipt);
-  assert.equal(successor.checks[1].status,'pending','an unproven cross-revision QA receipt cannot grant a green result');
+  assert.equal(successor.checks[1].status,'observed','unproven independence requires a fresh check, not PASS reuse');
+  assert.equal(successor.checks[1].exit,0);
+  assert.notEqual(successor.checks[1].receipt,first.checks[1].receipt);
+  assert.equal(successor.state,'QA_OBSERVED');
   assert.deepEqual(await fs.readFile(receipt),originalA);
   assert.deepEqual(await fs.readFile(first.checks[1].receipt),originalB);
   assert.deepEqual(await finalQa(),successor);
   assert.equal(await fs.readFile(counter,'utf8'),'check\ncheck\ncheck\ncheck\ncheck\n');
-  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\n');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\ncheck\n');
   const newReport=await finalQa(true);
   assert.notEqual(newReport.checks[0].receiptSha256,report.checks[0].receiptSha256);
   assert.equal(newReport.checks[0].status,'observed');
@@ -4031,7 +4044,13 @@ test('independent proof only uses its own module and counter',async()=>{
     'skills/workflows/stnl-spec-test-runbook/runtime/lib/final-outcomes.mjs')));
   const projected=await readCurrentFinalQaReport(f.specPath,newReport);
   assert.equal(projected.checks[0]?.receiptSha256,newReport.checks[0].receiptSha256);
-  assert.equal(projected.checks[1]?.reason,'FINAL_QA_RECEIPT_UNRESOLVED');
+  assert.equal(projected.checks[1]?.receiptSha256,newReport.checks[1].receiptSha256);
+  assert.notEqual(newReport.checks[1].receiptSha256,report.checks[1].receiptSha256);
+  const freshB=await fs.readFile(successor.checks[1].receipt);
+  await fs.writeFile(successor.checks[1].receipt,JSON.stringify({...JSON.parse(freshB),status:'started'})+'\n');
+  assert.equal((await finalQa()).checks[1].reason,'FINAL_QA_RECEIPT_UNRESOLVED');
+  assert.equal((await readCurrentFinalQaReport(f.specPath,newReport)).checks[1].reason,'STALE_OR_MISMATCHED_RESULT');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\ncheck\n');
   const freshBytes=await fs.readFile(successor.checks[0].receipt);
   await fs.writeFile(successor.checks[0].receipt,JSON.stringify({...JSON.parse(freshBytes),status:'started'})+'\n');
   assert.equal((await finalQa()).checks[0].reason,'FINAL_QA_RECEIPT_UNRESOLVED');

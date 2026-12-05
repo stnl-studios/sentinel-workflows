@@ -18,7 +18,7 @@ const read=async filename=>{
   return {bytes:owned.bytes,value:parseCurrentJson(owned.bytes.toString('utf8'))};
 };
 
-export async function deriveFinalQaSuccessor({directory,image,activation,scenario,criterion,work}) {
+async function deriveRepairSuccessor({directory,image,activation,scenario,criterion,work}) {
   if(!/^TR-[0-9]{3,}$/u.test(scenario)||image.inspection.state!=='COMPLETE'
     ||activation.activeAttempt!==null||!Array.isArray(work)||work.length!==1)return null;
   try {
@@ -69,6 +69,44 @@ export async function deriveFinalQaSuccessor({directory,image,activation,scenari
     return {priorSha,priorFile,prior,priorBinding:binding,receipt:path.join(directory,scenario+'.from-'+key+'.json')};
   } catch {
     // An absent, interrupted or uncertain lineage does not permit a replay.
+    return null;
+  }
+}
+
+// Do not carry forward a PASS just because a different slice was repaired.
+// A previously settled passing check whose whole-work identity changed may
+// run once at the exact authenticated repair boundary; its old receipt stays
+// immutable. An interrupted, unrelated stale, or failed receipt cannot use
+// this path.
+export async function deriveFinalQaSuccessor(args, approvedRepairSources = []) {
+  const direct=await deriveRepairSuccessor(args);
+  if(direct)return direct;
+  const {directory,scenario,criterion,work}=args;
+  if(!/^TR-[0-9]{3,}$/u.test(scenario)||!Array.isArray(work)||work.length!==1)return null;
+  try {
+    const priorFile=path.join(directory,scenario+'.json');
+    const {value:prior}=await read(priorFile);
+    const invocation=prior.executionContext?.invocation,priorBinding=invocation?.binding;
+    if(prior.format!=='stnl-runner-execution-v2'||prior.status!=='completed'
+      ||priorBinding?.purpose!=='approved-final-qa'||priorBinding.scenario!==scenario
+      ||priorBinding.criterion!==criterion||invocation.outputFile!==priorFile
+      ||prior.checks?.length!==1||prior.checks[0].exit!==0
+      ||equal(priorBinding.testedWork,work))return null;
+    let repair=null;
+    for(const source of approvedRepairSources) {
+      if(source.scenario===scenario)continue;
+      const candidate=await deriveRepairSuccessor({...args,scenario:source.scenario,criterion:source.criterion});
+      if(!candidate||!equal(candidate.priorBinding.testedWork,priorBinding.testedWork))continue;
+      if(repair)return null;
+      repair={...candidate,source};
+    }
+    if(!repair)return null;
+    // Key the new slot only on the authenticated repair, so a sibling
+    // receipt rewrite cannot allocate another attempt.
+    const priorSha=currentEvidenceValueSha256(prior);
+    return {priorSha,priorFile,prior,priorBinding,repair,
+      receipt:path.join(directory,scenario+'.after-'+repair.priorSha.slice(7)+'.json')};
+  } catch {
     return null;
   }
 }

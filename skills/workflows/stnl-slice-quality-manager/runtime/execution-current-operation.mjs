@@ -2748,6 +2748,7 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
     return {state:'PENDING',reason:'FINAL_PASS_REQUIRED',checks:[]};
   const cases=approvedFinalQaCases(image);
   if(!cases.length)return {state:'NOT_PLANNED',checks:[]};
+  const repairSources=cases.filter(item=>item.repairFiles?.length);
   if(hasUntrustedGitAuthorityOverride(process.env))
     fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted');
   const location=await namespaceFor(image.context,{create:!readOnly});
@@ -2761,10 +2762,16 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
     if(item.manual){results.push({scenario,criterion,status:'pending',reason:'MANUAL_QA_REQUIRED',...(readOnly?{testedWork}:{})});continue;}
     if(readOnly&&!directoryIdentity){results.push({scenario,criterion,status:'pending',reason:'FINAL_QA_NOT_RUN',testedWork});continue;}
     const work=testedWork??await finalQaTestedWork(image);
-    const successor=await deriveFinalQaSuccessor({directory,image,activation:image.activation,scenario,criterion,work});
+    const successor=await deriveFinalQaSuccessor({directory,image,activation:image.activation,scenario,criterion,work},repairSources);
     if(successor) {
       try {assertCompletedRunnerReceipt(successor.prior,{verification,outputFile:successor.priorFile,
-        invocationBinding:successor.priorBinding,workState:successor.priorBinding.testedWork});}
+        invocationBinding:successor.priorBinding,workState:successor.priorBinding.testedWork});
+        if(successor.repair) {
+          const repair=successor.repair;
+          assertCompletedRunnerReceipt(repair.prior,{verification:repair.source.verification,outputFile:repair.priorFile,
+            invocationBinding:repair.priorBinding,workState:repair.priorBinding.testedWork});
+        }
+      }
       catch {results.push({scenario,criterion,status:'pending',reason:'FINAL_QA_RECEIPT_UNRESOLVED',...(readOnly?{testedWork}:{})});continue;}
     }
     const receipt=successor?.receipt??path.join(directory,scenario+'.json');
@@ -2779,7 +2786,7 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
           ||!same(current.activationBytes,image.activationBytes))return {state:'PENDING'};
         const now=await finalQaTestedWork(current);
         if(successor) {
-          const currentSuccessor=await deriveFinalQaSuccessor({directory,image:current,activation:current.activation,scenario,criterion,work:now});
+          const currentSuccessor=await deriveFinalQaSuccessor({directory,image:current,activation:current.activation,scenario,criterion,work:now},repairSources);
           if(currentSuccessor?.receipt!==receipt||!same(now,work))return {state:'PENDING'};
         }
         return {state:'COMPLETE',coveredByApprovedPlan:true,scenario,criterion,verification,testedWork:now};
