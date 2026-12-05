@@ -21,11 +21,13 @@ import {composePostConversionValidation,composePostConversionFindings,
   composeInitialCurrentOperation} from './current-evidence-state.mjs';
 import {composeInitialImplementationEvidence,assertTestCoverageCorrectionWork} from './execution-evidence-current.mjs';
 import {recoverableRunnerResultDiagnostic,MAX_NATIVE_PRODUCER_TURNS,MIN_CORRECTIONS_BEFORE_RECURRENCE,parseSemanticExecutionPayload,assertRunnerVerdictConsistency,hasTemplatePlaceholder} from './runner-result-contract.mjs';
+import {assertCompletedRunnerReceipt} from './runner-verification.mjs';
 import {executeRunnerVerification,verificationCommand} from './runner-verification.mjs';
 import {continueFinalQaCheck} from './final-qa-receipt.mjs';
+import {deriveFinalQaSuccessor} from './final-qa-successor.mjs';
 import {withExecutionPublicationLock,assertNoPendingExecutionPublication,readOwnedFile,writeNew,persistAllocation,captureExecutionTree,
   reserveCurrentExecutionOperation,publishCurrentExecutionOperation,abortCurrentExecutionOperation,copyCurrentCandidateTree,
-  recoverCurrentExecutionOperation,finishCurrentExecutionCleanup,syncLockParent,publishExecutionUpdate,recoverDocumentaryResumptionPublication} from './execution-publication.mjs';
+  recoverCurrentExecutionOperation,finishCurrentExecutionCleanup,syncLockParent,publishExecutionUpdate,recoverDocumentaryResumptionPublication,lifecycleCommonLeaseBinding,withLifecycleRecoveryPublicationLock,assertExecutionPublicationLock} from './execution-publication.mjs';
 import {resolveExecutionFilesystemRoots,resolveExecutionFilesystemContext,ensureExecutionMaterialRoot,hasUntrustedGitAuthorityOverride,validateCurrentOperationAllocationBinding} from './execution-publication.mjs';
 
 import {projectDocumentaryPreparation,restoreDocumentaryPreparationArtifacts,projectInitialPreparation,approveInitialPreparation,validateCurrentPreparation} from './execution-preparation-current.mjs';
@@ -2674,21 +2676,31 @@ export async function recoverDocumentaryResumption({handle,allocation,checkpoint
   return result;
 }
 
-// Final QA is a separate continuation of the completed approved plan. It
-// selects only existing reviewed checks, not commands from the caller/Runbook.
-export async function continueFinalQa(specPath,{readOnly=false}={}) {
-  const image=await quiet(specPath);
-  if(image.inspection.state!=='COMPLETE'||image.activation.activeAttempt!==null)
-    return {state:'PENDING',reason:'FINAL_PASS_REQUIRED',checks:[]};
+async function finalQaTestedWork(current) {
+  const {stdout}=await run('git',['-C',current.context.productRoot,'rev-parse','--show-toplevel','HEAD'],{timeout:10000,maxBuffer:16384});
+  const [repository,revision]=stdout.trimEnd().split('\n');
+  if(repository!==current.context.productRoot||!/^[0-9a-f]{40,64}$/u.test(revision))
+    fail('EVIDENCE_STALE','final QA repository or revision is unavailable');
+  const observed=[...current.observedByDelivery].map(([id,value])=>[id,currentEvidenceValueSha256(value.manifest)]);
+  if(!observed.length)fail('EVIDENCE_STALE','final QA has no observable approved work');
+  return [{repository,revision,approvedWork:current.activation.normativeSha256,inputs:observed}];
+}
+
+function validFinalQaRepairPath(file) {
+  return typeof file==='string'&&file.length>0&&file.length<=512
+    &&!/[\\:\x00-\x1f\x7f]/u.test(file)
+    &&file.split('/').every(segment=>segment&&segment!=='.'&&segment!=='..'
+      &&!['.git','.agents','.codex','.claude'].includes(segment.toLowerCase()));
+}
+function approvedFinalQaCases(image) {
   const preparation=parseCurrentJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
   const projection=preparation.normativeProjection;
   const rows=projection.global.risks.split(/\r?\n/u).filter(line=>line.startsWith('- Final QA: '));
-  if(!rows.length)return {state:'NOT_PLANNED',checks:[]};
   if(rows.length>32)fail('INVALID_ARGUMENTS','too many final QA checks');
   const members=[...preparation.deliveries,...preparation.completed];
   const leaves=[...projection.deliveries,...projection.completed];
   const scenarios=new Set(),selectedChecks=new Set();
-  const cases=rows.map(line=>{
+  return rows.map(line=>{
     const item=parseCurrentJson(line.slice('- Final QA: '.length));
     if(!item||typeof item!=='object'||!/^TR-[0-9]{3,}$/u.test(item.scenario)
       ||typeof item.criterion!=='string'||!item.criterion||scenarios.has(item.scenario))
@@ -2696,51 +2708,91 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
     scenarios.add(item.scenario);
     if(same(Object.keys(item).sort(),['criterion','manual','scenario'])&&item.manual===true)
       return {scenario:item.scenario,criterion:item.criterion,manual:true};
-    if(!same(Object.keys(item).sort(),['check','criterion','scenario','slice']))
+    const repairDeclared=Object.hasOwn(item,'repairFiles');
+    const keys=repairDeclared?['check','criterion','repairFiles','scenario','slice']:['check','criterion','scenario','slice'];
+    if(!same(Object.keys(item).sort(),keys))
       fail('INVALID_ARGUMENTS','invalid final QA approved selector');
     const member=members.find(row=>row.slice===item.slice);
     const delivery=leaves.find(row=>row.deliveryId===member?.deliveryId);
     if(!delivery?.obligations.some(row=>row.requirement===item.criterion))
       fail('INVALID_ARGUMENTS','final QA criterion is not owned by the selected approved slice');
-    const resolved=verifyWorkObservation('initial-implementation',{context:image.context,delivery,slice:member.slice}).resolved;
+    const {resolved,areas,inputs}=verifyWorkObservation('initial-implementation',{context:image.context,delivery,slice:member.slice});
+    const observed=image.observedByDelivery.get(member.deliveryId)?.manifest.entries??[];
+    const approvedInputs=new Set(inputs.map(ref=>ref.path));
+    const permitted=file=>areas.some(area=>area.kind==='file'&&file===area.path
+      ||area.kind==='directory'&&file.startsWith(area.path+'/'));
     const check=resolved.checks.find(entry=>entry.id===item.check);
+    const recipePaths=new Set(resolved.checks.flatMap(command=>[command.executable,...command.args]
+      .filter(value=>!value.startsWith('-'))
+      .map(value=>path.relative(image.context.productRoot,path.resolve(command.cwd,value)).split(path.sep).join('/'))));
+    const repairFiles=repairDeclared?item.repairFiles:[];
+    if(!Array.isArray(repairFiles)||repairFiles.length>(repairDeclared?8:0)
+      ||repairDeclared&&!repairFiles.length
+      ||new Set(repairFiles).size!==repairFiles.length
+      ||repairFiles.some(file=>!validFinalQaRepairPath(file)||!permitted(file)||approvedInputs.has(file)
+        ||recipePaths.has(file)
+        ||!observed.some(entry=>entry.path===file&&entry.kind==='file')))
+      fail('INVALID_ARGUMENTS','final QA repair paths must identify existing approved output files, not test entry points or protected inputs');
     const key=member.deliveryId+':'+item.check;
     if(!check||selectedChecks.has(key))fail('INVALID_ARGUMENTS','unknown or duplicate approved check');
     selectedChecks.add(key);
-    return {scenario:item.scenario,criterion:item.criterion,verification:{...resolved,checks:[check]}};
+    return {scenario:item.scenario,criterion:item.criterion,deliveryId:member.deliveryId,repairFiles,verification:{...resolved,checks:[check]}};
   });
+}
+
+// Final QA is a separate continuation of the completed approved plan. It
+// selects only existing reviewed checks, not commands from the caller/Runbook.
+export async function continueFinalQa(specPath,{readOnly=false}={}) {
+  const image=await quiet(specPath);
+  if(image.inspection.state!=='COMPLETE'||image.activation.activeAttempt!==null)
+    return {state:'PENDING',reason:'FINAL_PASS_REQUIRED',checks:[]};
+  const cases=approvedFinalQaCases(image);
+  if(!cases.length)return {state:'NOT_PLANNED',checks:[]};
+  const repairSources=cases.filter(item=>item.repairFiles?.length);
   if(hasUntrustedGitAuthorityOverride(process.env))
     fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted');
-  const getWork=async current=>{
-    const {stdout}=await run('git',['-C',current.context.productRoot,'rev-parse','--show-toplevel','HEAD'],{timeout:10000,maxBuffer:16384});
-    const [repository,revision]=stdout.trimEnd().split('\n');
-    if(repository!==current.context.productRoot||!/^[0-9a-f]{40,64}$/u.test(revision))
-      fail('EVIDENCE_STALE','final QA repository or revision is unavailable');
-    const observed=[...current.observedByDelivery].map(([id,value])=>[id,currentEvidenceValueSha256(value.manifest)]);
-    if(!observed.length)fail('EVIDENCE_STALE','final QA has no observable approved work');
-    return [{repository,revision,approvedWork:current.activation.normativeSha256,inputs:observed}];
-  };
   const location=await namespaceFor(image.context,{create:!readOnly});
+  const workspace=executionWorkspaceFromContext(image.context,{filesystemContext:location.filesystemContext});
+  await assertNoPendingExecutionPublication(workspace);
   const directory=path.join(location.namespace,'final-qa-v1');
   if(!readOnly) {try {await fs.mkdir(directory,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}}
   const directoryIdentity=await maybe(directory)?identity(await realDirectory(directory)):null;
-  const testedWork=readOnly?await getWork(image):null;
+  const testedWork=readOnly?await finalQaTestedWork(image):null;
   const results=[];
   for(const item of cases){
     const {scenario,criterion,verification}=item;
     if(item.manual){results.push({scenario,criterion,status:'pending',reason:'MANUAL_QA_REQUIRED',...(readOnly?{testedWork}:{})});continue;}
     if(readOnly&&!directoryIdentity){results.push({scenario,criterion,status:'pending',reason:'FINAL_QA_NOT_RUN',testedWork});continue;}
-    const receipt=path.join(directory,scenario+'.json');
+    const work=testedWork??await finalQaTestedWork(image);
+    const successor=await deriveFinalQaSuccessor({directory,image,activation:image.activation,scenario,criterion,work},repairSources);
+    if(successor) {
+      try {assertCompletedRunnerReceipt(successor.prior,{verification,outputFile:successor.priorFile,
+        invocationBinding:successor.priorBinding,workState:successor.priorBinding.testedWork});
+        if(successor.repair) {
+          const repair=successor.repair;
+          assertCompletedRunnerReceipt(repair.prior,{verification:repair.source.verification,outputFile:repair.priorFile,
+            invocationBinding:repair.priorBinding,workState:repair.priorBinding.testedWork});
+        }
+      }
+      catch {results.push({scenario,criterion,status:'pending',reason:'FINAL_QA_RECEIPT_UNRESOLVED',...(readOnly?{testedWork}:{})});continue;}
+    }
+    const receipt=successor?.receipt??path.join(directory,scenario+'.json');
     const result=await continueFinalQaCheck({
       outputFile:receipt,readOnly,
       async readAdmission(){
+        await assertNoPendingExecutionPublication(workspace);
         const current=await quiet(specPath);
         const found=await namespaceFor(current.context,{filesystemContext:location.filesystemContext});
         if(!same(found.filesystemBinding,location.filesystemBinding)||!same(identity(await realDirectory(directory)),directoryIdentity))
           fail('OWNER_UNCERTAIN','final QA receipt directory changed');
         if(current.inspection.state!=='COMPLETE'||current.activation.activeAttempt!==null
           ||!same(current.activationBytes,image.activationBytes))return {state:'PENDING'};
-        return {state:'COMPLETE',coveredByApprovedPlan:true,scenario,criterion,verification,testedWork:await getWork(current)};
+        const now=await finalQaTestedWork(current);
+        if(successor) {
+          const currentSuccessor=await deriveFinalQaSuccessor({directory,image:current,activation:current.activation,scenario,criterion,work:now},repairSources);
+          if(currentSuccessor?.receipt!==receipt||!same(now,work))return {state:'PENDING'};
+        }
+        return {state:'COMPLETE',coveredByApprovedPlan:true,scenario,criterion,verification,testedWork:now};
       },
     });
     if(result.status!=='observed'){results.push({scenario,criterion,status:'pending',reason:result.reason,...(readOnly?{testedWork}:{})});continue;}
@@ -2754,14 +2806,405 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
     const found=await namespaceFor(current.context,{filesystemContext:location.filesystemContext});
     if(current.inspection.state!=='COMPLETE'||!same(current.activationBytes,image.activationBytes)
       ||!same(found.filesystemBinding,location.filesystemBinding)
-      ||!same(await getWork(current),testedWork))
+      ||!same(await finalQaTestedWork(current),testedWork))
       return {state:'QA_UNRESOLVED',reason:'FINAL_QA_WORK_CHANGED',checks:[]};
   }
   return {...(readOnly?{format:'stnl-final-qa-report-v1'}:{}),state:results.some(result=>result.status!=='observed')?'QA_UNRESOLVED':'QA_OBSERVED',checks:results};
 }
 
+// Read-only source for a later repair decision. A nonzero exit proves an
+// observed check failure, not a product diagnosis or permission to edit.
+export async function inspectFinalQaFailure(specPath, scenario) {
+  if(!/^TR-[0-9]{3,}$/u.test(scenario))fail('INVALID_ARGUMENTS','invalid final QA scenario');
+  const unavailable=reason=>({state:'NO_REPAIR_SOURCE',reason,scenario});
+  const before=await quiet(specPath);
+  if(before.inspection.state!=='COMPLETE'||before.activation.activeAttempt!==null)
+    return unavailable('FINAL_PASS_REQUIRED');
+  const report=await continueFinalQa(specPath,{readOnly:true});
+  const checked=report.checks.find(item=>item.scenario===scenario);
+  if(!checked)return unavailable(report.reason??'FINAL_QA_SCENARIO_NOT_PLANNED');
+  if(checked.status!=='failed'||!Number.isInteger(checked.exit)||checked.exit===0
+    ||!/^sha256:[a-f0-9]{64}$/u.test(checked.receiptSha256??''))
+    return unavailable(checked.reason??'FINAL_QA_CHECK_DID_NOT_FAIL');
+  const after=await quiet(specPath);
+  if(after.inspection.state!=='COMPLETE'||!same(after.activationBytes,before.activationBytes)
+    ||!isDeepStrictEqual(after.observedByDelivery,before.observedByDelivery)
+    ||!same(await finalQaTestedWork(after),checked.testedWork))
+    return unavailable('FINAL_QA_WORK_CHANGED');
+  return {state:'FAILED_CHECK_REQUIRES_TRIAGE',scenario,criterion:checked.criterion,
+    exit:checked.exit,receiptSha256:checked.receiptSha256,
+    activationId:after.activation.activationId,testedWork:checked.testedWork};
+}
+
+// This preflight binds a proposed path set to an exact approved failure and
+// does not produce a write handoff. Publication still requires its own
+// transaction, independent review, and an identical verified preimage.
+export async function preflightFinalQaRepair(specPath, scenario, requestedFiles) {
+  const unavailable=reason=>({state:'REPAIR_NOT_ELIGIBLE',reason,scenario});
+  if(!Array.isArray(requestedFiles)||!requestedFiles.length||requestedFiles.length>8
+    ||new Set(requestedFiles).size!==requestedFiles.length||requestedFiles.some(file=>!validFinalQaRepairPath(file)))
+    return unavailable('REPAIR_PATHS_INVALID');
+  const failed=await inspectFinalQaFailure(specPath,scenario);
+  if(failed.state!=='FAILED_CHECK_REQUIRES_TRIAGE')return unavailable(failed.reason);
+  const image=await quiet(specPath);
+  if(image.inspection.state!=='COMPLETE'||image.activation.activeAttempt!==null
+    ||image.activation.activationId!==failed.activationId||!same(await finalQaTestedWork(image),failed.testedWork))
+    return unavailable('FINAL_QA_WORK_CHANGED');
+  const approved=approvedFinalQaCases(image).find(item=>item.scenario===scenario);
+  if(!approved?.repairFiles?.length)return unavailable('REPAIR_NOT_APPROVED_IN_PLAN');
+  if(requestedFiles.some(file=>!approved.repairFiles.includes(file)))return unavailable('REPAIR_PATH_OUTSIDE_APPROVED_SCOPE');
+  const manifest=image.observedByDelivery.get(approved.deliveryId)?.manifest;
+  const preimage=requestedFiles.slice().sort(order).map(file=>manifest?.entries.find(entry=>entry.path===file));
+  if(preimage.some(entry=>entry?.kind!=='file'))return unavailable('REPAIR_PATH_PREIMAGE_UNVERIFIED');
+  return {...failed,state:'REPAIR_SCOPE_VERIFIED',deliveryId:approved.deliveryId,
+    files:preimage.map(({path,sha256})=>({path,sha256}))};
+}
+
+// A repair proposal is an inert review packet in the owned temporary
+// namespace. Staging never starts a test or writes to the product or SPEC.
+export async function stageFinalQaRepair(specPath, scenario, proposalFile,proposerId) {
+  if(!validRepairAgent(proposerId))fail('INVALID_ARGUMENTS','repair proposal requires its official producer identity');
+  const invalid=()=>fail('INVALID_ARGUMENTS','repair proposal must specify bounded edits and a concrete diagnosis');
+  const metadata=await fs.lstat(proposalFile);
+  if(!metadata.isFile()||metadata.size>1024*1024)invalid();
+  const proposalBytes=(await readOwnedFile(proposalFile)).bytes;
+  if(proposalBytes.length>1024*1024)invalid();
+  const proposal=parseCurrentJson(proposalBytes.toString('utf8'));
+  if(!proposal||!same(Object.keys(proposal).sort(),['diagnosis','edits'])
+    ||typeof proposal.diagnosis!=='string'||!proposal.diagnosis.trim()||proposal.diagnosis.length>4000
+    ||!Array.isArray(proposal.edits)||!proposal.edits.length||proposal.edits.length>8)invalid();
+  const edits=proposal.edits.map(edit=>{
+    if(!edit||!same(Object.keys(edit).sort(),['bytesBase64','path'])||!validFinalQaRepairPath(edit.path)
+      ||typeof edit.bytesBase64!=='string')invalid();
+    const bytes=Buffer.from(edit.bytesBase64,'base64');
+    if(edit.bytesBase64!==bytes.toString('base64')||bytes.length>64*1024)invalid();
+    return {path:edit.path,afterSha256:sha(bytes),bytesBase64:edit.bytesBase64};
+  }).sort((a,b)=>order(a.path,b.path));
+  const {context}=await resolveCurrentExecutionContext(specPath);
+  const location=await namespaceFor(context);
+  const workspace=executionWorkspaceFromContext(context,{filesystemContext:location.filesystemContext});
+  return withExecutionPublicationLock(workspace,async()=>{
+    await assertNoPendingExecutionPublication(workspace);
+    const source=await preflightFinalQaRepair(specPath,scenario,edits.map(edit=>edit.path));
+    if(source.state!=='REPAIR_SCOPE_VERIFIED')return source;
+    const current=await namespaceFor(context,{filesystemContext:location.filesystemContext});
+    if(!current.exists||!same(current.filesystemBinding,location.filesystemBinding))
+      fail('OWNER_UNCERTAIN','repair proposal namespace changed');
+    const changes=edits.map((edit,index)=>({...edit,beforeSha256:source.files[index].sha256}));
+    if(changes.some(change=>change.afterSha256===change.beforeSha256))invalid();
+    const packet={format:'stnl-final-qa-repair-candidate-v1',specPath:context.logicalAuthorityPath,proposerId,
+      source,diagnosis:proposal.diagnosis.trim(),changes};
+    const bytes=json(packet),candidateSha256=sha(bytes);
+    const packetPath=path.join(current.namespace,'final-qa-repair-'+candidateSha256.slice(7)+'.json');
+    const existing=await maybe(packetPath);
+    if(existing) {
+      if(!(await readOwnedFile(packetPath)).bytes.equals(bytes))
+        fail('OWNER_UNCERTAIN','existing repair proposal differs from exact reviewed candidate');
+    } else await put(packetPath,packet);
+    return {state:'AWAITING_REPAIR_REVIEW',candidateSha256,packetPath,source,
+      changes:changes.map(({path,beforeSha256,afterSha256})=>({path,beforeSha256,afterSha256}))};
+  });
+}
+
+// Verify the exact staged packet again for review, independently of the CLI
+// caller's paths and the editable proposal. This still never admits a write.
+export async function inspectFinalQaRepairCandidate(specPath,candidateSha256) {
+  if(typeof candidateSha256!=='string'||!/^sha256:[a-f0-9]{64}$/u.test(candidateSha256))
+    fail('INVALID_ARGUMENTS','repair review requires an exact candidate digest');
+  const {context}=await resolveCurrentExecutionContext(specPath);
+  const location=await namespaceFor(context);
+  const packetPath=path.join(location.namespace,'final-qa-repair-'+candidateSha256.slice(7)+'.json');
+  const unavailable=reason=>({state:'REPAIR_CANDIDATE_UNRESOLVED',reason,candidateSha256});
+  const file=await maybe(packetPath);
+  if(!file?.isFile()||file.size>1024*1024)return unavailable('REPAIR_CANDIDATE_NOT_AVAILABLE');
+  const before=await readOwnedFile(packetPath);
+  if(sha(before.bytes)!==candidateSha256)return unavailable('REPAIR_CANDIDATE_CHANGED');
+  const packet=parseCurrentJson(before.bytes.toString('utf8'));
+  if(packet?.format!=='stnl-final-qa-repair-candidate-v1'
+    ||packet.specPath!==context.logicalAuthorityPath||!validRepairAgent(packet.proposerId)||!Array.isArray(packet.changes)
+    ||typeof packet.source?.scenario!=='string'||typeof packet.diagnosis!=='string'||!packet.diagnosis.trim())
+    return unavailable('REPAIR_CANDIDATE_INVALID');
+  if(packet.changes.some(change=>!change||typeof change.bytesBase64!=='string'
+    ||Buffer.from(change.bytesBase64,'base64').toString('base64')!==change.bytesBase64
+    ||sha(Buffer.from(change.bytesBase64,'base64'))!==change.afterSha256
+    ||change.afterSha256===change.beforeSha256))return unavailable('REPAIR_CANDIDATE_INVALID');
+  const current=await preflightFinalQaRepair(specPath,packet.source.scenario,packet.changes.map(change=>change.path));
+  if(current.state!=='REPAIR_SCOPE_VERIFIED')return unavailable(current.reason);
+  if(!same(current,packet.source)||!same(current.files,packet.changes.map(change=>({path:change.path,sha256:change.beforeSha256}))))
+    return unavailable('REPAIR_SOURCE_CHANGED');
+  if(!(await readOwnedFile(packetPath)).bytes.equals(before.bytes))return unavailable('REPAIR_CANDIDATE_CHANGED');
+  return {state:'AWAITING_REPAIR_REVIEW',candidateSha256,packetPath,source:current,diagnosis:packet.diagnosis,
+    changes:packet.changes.map(({path,beforeSha256,afterSha256})=>({path,beforeSha256,afterSha256}))};
+}
+
+// Use the native coordinator's same identity/concluded-result contract as
+// bind-native and capture-native; the review child does not own these controls.
+const validRepairAgent=id=>typeof id==='string'&&id===id.trim()&&id.length>0&&id.length<=1024&&!/[\x00-\x1f\x7f]/u.test(id);
+async function withFinalQaRepairReview(specPath,candidateSha256,action) {
+  const {context}=await resolveCurrentExecutionContext(specPath),location=await namespaceFor(context);
+  const workspace=executionWorkspaceFromContext(context,{filesystemContext:location.filesystemContext});
+  return withExecutionPublicationLock(workspace,async lease=>{
+    await assertNoPendingExecutionPublication(workspace);
+    const candidate=await inspectFinalQaRepairCandidate(specPath,candidateSha256);
+    if(candidate.state!=='AWAITING_REPAIR_REVIEW')return candidate;
+    const packet=await readOwnedFile(candidate.packetPath);
+    if(sha(packet.bytes)!==candidateSha256)fail('OWNER_MISMATCH','repair candidate changed');
+    const proposerId=parseCurrentJson(packet.bytes.toString('utf8')).proposerId;
+    const base=path.join(location.namespace,'final-qa-review-'+candidateSha256.slice(7));
+    const requestFile=base+'.request.json',bindingFile=base+'.binding.json',receiptFile=base+'.receipt.json';
+    return action({context,location,workspace,lease,candidate,proposerId,requestFile,bindingFile,receiptFile});
+  });
+}
+
+function validateRepairReviewRequest(request,candidate,proposerId) {
+  if(request?.format!=='stnl-final-qa-repair-review-request-v1'||!validRepairAgent(proposerId)
+    ||!validRepairAgent(request.dispatchId)||request.candidateSha256!==candidate.candidateSha256
+    ||request.proposerId!==proposerId||request.activationId!==candidate.source.activationId
+    ||request.failureReceiptSha256!==candidate.source.receiptSha256)
+    fail('OWNER_MISMATCH','native review request does not match the staged candidate');
+}
+
+export async function reserveFinalQaRepairReview(specPath,candidateSha256) {
+  return withFinalQaRepairReview(specPath,candidateSha256,async({candidate,proposerId,requestFile})=>{
+    const request={format:'stnl-final-qa-repair-review-request-v1',dispatchId:randomUUID(),candidateSha256,proposerId,
+      activationId:candidate.source.activationId,failureReceiptSha256:candidate.source.receiptSha256};
+    if(await maybe(requestFile))fail('OWNER_UNCERTAIN','repair review is already reserved; do not dispatch again');
+    await put(requestFile,request);
+    return {state:'REPAIR_REVIEW_RESERVED',requestFile,request};
+  });
+}
+
+export async function bindFinalQaRepairReview(specPath,candidateSha256,dispatchId,agentId) {
+  return withFinalQaRepairReview(specPath,candidateSha256,async({candidate,proposerId,requestFile,bindingFile})=>{
+    const frozen=await readOwnedFile(requestFile),request=parseCurrentJson(frozen.bytes.toString('utf8'));
+    validateRepairReviewRequest(request,candidate,proposerId);
+    if(dispatchId!==request.dispatchId||!validRepairAgent(agentId)||agentId===proposerId)
+      fail('OWNER_MISMATCH','repair review requires the fresh agent for the exact reserved dispatch');
+    if(await maybe(bindingFile))fail('OWNER_UNCERTAIN','repair review agent is already bound; do not replace it');
+    await put(bindingFile,{format:'stnl-final-qa-repair-review-binding-v1',requestSha256:sha(frozen.bytes),dispatchId,agentId});
+    return {state:'REPAIR_REVIEW_BOUND',dispatchId,agentId};
+  });
+}
+
+function projectFinalQaRepairReview(frozen,bound,tool,candidate,proposerId) {
+  const request=parseCurrentJson(frozen.bytes.toString('utf8'));
+  const binding=parseCurrentJson(bound.bytes.toString('utf8'));
+  validateRepairReviewRequest(request,candidate,proposerId);
+  if(binding?.format!=='stnl-final-qa-repair-review-binding-v1'||binding.requestSha256!==sha(frozen.bytes)
+    ||binding.dispatchId!==request.dispatchId||!validRepairAgent(binding.agentId)||binding.agentId===proposerId
+    ||tool?.agentId!==binding.agentId||tool.status!=='completed'||typeof tool.finalResponse!=='string'
+    ||Buffer.byteLength(tool.finalResponse)>16*1024)
+    fail('OWNER_MISMATCH','the bound independent agent must have a completed native result');
+  const review=parseCurrentJson(tool.finalResponse);
+  if(!review||!same(Object.keys(review).sort(),['activationId','candidateSha256','decision','dispatchId','failureReceiptSha256','format','rationale'])
+    ||review.format!=='stnl-final-qa-repair-review-v2'||!['approved','rejected'].includes(review.decision)
+    ||review.dispatchId!==request.dispatchId||review.candidateSha256!==request.candidateSha256
+    ||review.activationId!==request.activationId||review.failureReceiptSha256!==request.failureReceiptSha256
+    ||typeof review.rationale!=='string'||!review.rationale.trim())
+    fail('STALE_APPROVAL','repair review must conclude the exact reserved candidate, failure and activation');
+  return {format:'stnl-final-qa-repair-review-receipt-v1',requestSha256:sha(frozen.bytes),
+    bindingSha256:sha(bound.bytes),tool,review};
+}
+
+export async function captureFinalQaRepairReview(specPath,candidateSha256,toolResultFile) {
+  const envelope=await readOwnedFile(toolResultFile);
+  if(envelope.bytes.length>64*1024)fail('INVALID_ARGUMENTS','repair review envelope exceeds its size limit');
+  const tool=parseCurrentJson(envelope.bytes.toString('utf8'));
+  return withFinalQaRepairReview(specPath,candidateSha256,async({candidate,proposerId,requestFile,bindingFile,receiptFile})=>{
+    const receipt=projectFinalQaRepairReview(await readOwnedFile(requestFile),await readOwnedFile(bindingFile),tool,candidate,proposerId);
+    if(await maybe(receiptFile)){
+      if(!(await readOwnedFile(receiptFile)).bytes.equals(json(receipt)))fail('OWNER_MISMATCH','first native repair conclusion is immutable');
+    }else await put(receiptFile,receipt);
+    return {state:receipt.review.decision==='approved'?'REPAIR_REVIEW_APPROVED':'REPAIR_REVIEW_REJECTED',receiptFile};
+  });
+}
+
+async function readFinalQaRepairApproval({requestFile,bindingFile,receiptFile,candidate,proposerId}) {
+  if(!await maybe(receiptFile))fail('STALE_APPROVAL','capture an independent native review before publishing a repair');
+  const owned=await readOwnedFile(receiptFile),saved=parseCurrentJson(owned.bytes.toString('utf8'));
+  const receipt=projectFinalQaRepairReview(await readOwnedFile(requestFile),await readOwnedFile(bindingFile),saved?.tool,candidate,proposerId);
+  if(!owned.bytes.equals(json(receipt))||receipt.review.decision!=='approved')
+    fail('STALE_APPROVAL','the bound independent review did not approve this repair');
+  return {receipt,sha256:sha(owned.bytes)};
+}
+
+// Publish precisely one reviewed existing file; a caller-supplied approval
+// document is not publication authority.
+export async function applyFinalQaRepair(specPath,candidateSha256) {
+  const invalid=()=>fail('STALE_APPROVAL','repair review must approve the exact frozen candidate, failure and activation');
+  return withFinalQaRepairReview(specPath,candidateSha256,async scope=>{
+    const {context,location,lease,candidate}=scope;
+    const approval=await readFinalQaRepairApproval(scope);
+    const review=approval.receipt.review,source=candidate.source;
+    if(candidate.changes.length!==1)return {state:'REPAIR_NOT_ELIGIBLE',reason:'ATOMIC_SINGLE_PATH_REQUIRED'};
+    const {path:file,beforeSha256,afterSha256}=candidate.changes[0];
+    const image=await quiet(specPath);
+    const check=approvedFinalQaCases(image).find(entry=>entry.scenario===source.scenario);
+    const item=image.inspection.deliveries.find(entry=>entry.deliveryId===source.deliveryId);
+    if(!item||!check||item.formalStatus!=='PASS'||image.inspection.state!=='COMPLETE'
+      ||image.activation.activationId!==source.activationId||!same(await finalQaTestedWork(image),source.testedWork))
+      fail('EVIDENCE_STALE','repair requires a current PASS on the affected active-plan delivery');
+    if([...image.observedByDelivery].some(([id,observation])=>id!==source.deliveryId
+      && observation.manifest.entries.some(entry=>entry.path===file)))
+      return {state:'REPAIR_NOT_ELIGIBLE',reason:'REPAIR_TOUCHES_ANOTHER_DELIVERY'};
+    const current=await namespaceFor(context,{filesystemContext:location.filesystemContext});
+    if(!same(current.filesystemBinding,location.filesystemBinding)||!current.exists)
+      fail('OWNER_UNCERTAIN','repair namespace changed');
+    const registered=await registryAt(current,context.logicalExecutionRoot);
+    if(registered.operations.length)fail('OWNER_ACTIVE','an execution operation or cleanup is pending');
+    const packetBytes=(await readOwnedFile(candidate.packetPath)).bytes;
+    if(sha(packetBytes)!==candidateSha256)invalid();
+    const replacement=Buffer.from(parseCurrentJson(packetBytes.toString('utf8')).changes[0].bytesBase64,'base64');
+    if(sha(replacement)!==afterSha256)invalid();
+    const target=path.join(context.productRoot,...file.split('/'));
+    const parent=path.dirname(target),parentIdentity=identity(await realDirectory(parent));
+    const original=await readOwnedFile(target);
+    if(sha(original.bytes)!==beforeSha256)fail('EVIDENCE_STALE','repair target changed');
+    const key=source.receiptSha256.slice(7),intent=repairIntentPath(current,key);
+    const physicalNamespace=identity(await realDirectory(current.namespace));
+    if(physicalNamespace.dev!==parentIdentity.dev)fail('CROSS_FILESYSTEM','repair target and its publication namespace differ');
+    const scratchName='.sentinel-repair-'+randomUUID();
+    const temporary=path.join(current.namespace,scratchName);
+    let pending=await writeNew(temporary,replacement,original.mode);
+    if(pending.mode!==original.mode){
+      await fs.chmod(temporary,original.mode);
+      const handle=await fs.open(temporary,'r');
+      try {await handle.sync();} finally {await handle.close();}
+      pending=await readOwnedFile(temporary);
+    }
+    await syncLockParent(current.namespace);
+    const nextAction={operation:'VALIDATE_SLICE',slice:item.slice,deliveryId:source.deliveryId};
+    const expectedWork=structuredClone(source.testedWork);
+    const expectedManifest=structuredClone(image.observedByDelivery.get(source.deliveryId).manifest);
+    expectedManifest.entries.find(entry=>entry.path===file).sha256=afterSha256;
+    expectedWork[0].inputs.find(([deliveryId])=>deliveryId===source.deliveryId)[1]=currentEvidenceValueSha256(expectedManifest);
+    const journal={format:'stnl-final-qa-repair-intent-v2',candidateSha256,review,source,
+      file,beforeSha256,afterSha256,mode:original.mode,slice:item.slice,sourceSequence:image.activation.sequence,
+      reviewReceiptSha256:approval.sha256,
+      activationSha256:sha(Buffer.from(image.activationBytes)),expectedWork,nextAction,
+      physical:{parentIdentity,physicalNamespace,originalIdentity:original.identity,stagedIdentity:pending.identity,scratchName},
+      leaseBinding:await lifecycleCommonLeaseBinding(lease)};
+    await sealRepairRecord(intent,journal);
+    return settleFinalQaRepair(specPath,current,key,journal,lease);
+  });
+}
+
+const repairIntentPath=(location,key)=>path.join(location.namespace,'final-qa-repair-intent-'+key+'.json');
+
+// These records are read after process loss. Do not expose partial JSON as
+// canonical authority if the process is interrupted while writing it.
+async function sealRepairRecord(file,value) {
+  const parent=path.dirname(file),name=path.join(parent,'.sentinel-repair-record-'+randomUUID());
+  const bytes=json(value),owned=await writeNew(name,bytes);
+  await syncLockParent(parent);
+  const verified=await readOwnedFile(name);
+  if(!same(owned.identity,verified.identity)||!bytes.equals(verified.bytes)||await maybe(file))
+    fail('OWNER_UNCERTAIN','repair record changed before sealing');
+  await fs.rename(name,file);
+  await syncLockParent(parent);
+}
+
+async function settleFinalQaRepair(specPath,location,key,journal,lease) {
+  const unresolved=reason=>fail('OWNER_UNCERTAIN',reason);
+  const intent=await readOwnedFile(repairIntentPath(location,key));
+  if(!intent.bytes.equals(json(journal)))unresolved('repair intent changed');
+  if(journal.format!=='stnl-final-qa-repair-intent-v2'||journal.source?.receiptSha256!=='sha256:'+key
+    ||!validFinalQaRepairPath(journal.file)||!/^\.sentinel-repair-[a-f0-9-]{36}$/u.test(journal.physical?.scratchName)
+    ||!/^sha256:[a-f0-9]{64}$/u.test(journal.candidateSha256))
+    unresolved('repair intent does not match this recovery');
+  const image=await quiet(specPath);
+  const {physical:p,source,file,beforeSha256,afterSha256,mode,candidateSha256,nextAction}=journal;
+  const target=path.join(image.context.productRoot,...file.split('/'));
+  const parent=path.dirname(target),temporary=path.join(location.namespace,p.scratchName);
+  const publicationPath=path.join(location.namespace,'final-qa-repair-applied-'+key+'.json');
+  const publication={format:'stnl-final-qa-repair-applied-v1',intentSha256:sha(intent.bytes),
+    candidateSha256,source,changedWork:journal.expectedWork,nextAction,file,beforeSha256,afterSha256,sourceSequence:journal.sourceSequence};
+  if(await maybe(publicationPath)){
+    if(!(await readOwnedFile(publicationPath)).bytes.equals(json(publication)))unresolved('repair settlement differs');
+    return {state:'REPAIR_ALREADY_SETTLED',publicationPath};
+  }
+  const assertGeometry=async()=>{
+    await assertExecutionPublicationLock(lease);
+    if(!same(p.parentIdentity,identity(await realDirectory(parent)))
+      ||!same(p.physicalNamespace,identity(await realDirectory(location.namespace))))
+      unresolved('repair publication directories changed');
+    const verified=await readOwnedFile(repairIntentPath(location,key));
+    if(!same(verified.identity,intent.identity)||!verified.bytes.equals(intent.bytes))unresolved('repair intent ownership changed');
+  };
+  await assertGeometry();
+  if(sha(Buffer.from(image.activationBytes))!==journal.activationSha256||image.activation.activationId!==source.activationId
+    ||image.activation.activeAttempt!==null||(await registryAt(location,image.context.logicalExecutionRoot)).operations.length)
+    unresolved('repair activation or operation owner changed');
+  const packetPath=path.join(location.namespace,'final-qa-repair-'+candidateSha256.slice(7)+'.json');
+  const packet=await readOwnedFile(packetPath);
+  if(sha(packet.bytes)!==candidateSha256)unresolved('repair candidate changed');
+  const base=path.join(location.namespace,'final-qa-review-'+candidateSha256.slice(7));
+  const proposal=parseCurrentJson(packet.bytes.toString('utf8'));
+  if(proposal.specPath!==image.context.logicalAuthorityPath||!same(proposal.source,source)||proposal.changes?.length!==1
+    ||proposal.changes[0].path!==file||proposal.changes[0].beforeSha256!==beforeSha256||proposal.changes[0].afterSha256!==afterSha256)
+    unresolved('repair intent differs from the staged proposal');
+  const approval=await readFinalQaRepairApproval({requestFile:base+'.request.json',bindingFile:base+'.binding.json',
+    receiptFile:base+'.receipt.json',candidate:{candidateSha256,source},proposerId:proposal.proposerId});
+  if(approval.sha256!==journal.reviewReceiptSha256||!same(approval.receipt.review,journal.review))
+    unresolved('repair review changed after publication was admitted');
+  const current=await readOwnedFile(target);
+  const matches=(owned,expected,hash)=>same(owned.identity,expected)&&sha(owned.bytes)===hash&&owned.mode===mode;
+  if(matches(current,p.originalIdentity,beforeSha256)){
+    if(image.inspection.state!=='COMPLETE'||!same(await finalQaTestedWork(image),source.testedWork))
+      unresolved('repair pre-image no longer matches the approved work');
+    const staged=await readOwnedFile(temporary);
+    if(!matches(staged,p.stagedIdentity,afterSha256))unresolved('prepared repair identity changed');
+    await assertGeometry();
+    if(!matches(await readOwnedFile(target),p.originalIdentity,beforeSha256)
+      ||!matches(await readOwnedFile(temporary),p.stagedIdentity,afterSha256))
+      unresolved('repair pre-image changed before rename');
+    await fs.rename(temporary,target);
+  } else if(!matches(current,p.stagedIdentity,afterSha256)||await maybe(temporary))
+    unresolved('repair destination is neither the owned pre-image nor the owned publication');
+  await syncLockParent(parent);
+  await syncLockParent(location.namespace);
+  const refreshed=await quiet(specPath);
+  if(sha(Buffer.from(refreshed.activationBytes))!==journal.activationSha256
+    ||!same(await finalQaTestedWork(refreshed),journal.expectedWork)
+    ||!isDeepStrictEqual(refreshed.inspection.normalHandoff,nextAction))
+    unresolved('repair publication does not prove targeted validation');
+  await assertGeometry();
+  if(!matches(await readOwnedFile(target),p.stagedIdentity,afterSha256))
+    unresolved('repair destination changed before settlement');
+  await sealRepairRecord(publicationPath,publication);
+  return {state:'REPAIR_APPLIED_AWAITING_VALIDATION',publicationPath,nextAction};
+}
+
+export async function recoverFinalQaRepair(specPath,failureReceiptSha256) {
+  if(!/^sha256:[a-f0-9]{64}$/u.test(failureReceiptSha256))fail('INVALID_ARGUMENTS','recovery requires a failure receipt digest');
+  const {context}=await resolveCurrentExecutionContext(specPath),location=await namespaceFor(context);
+  const workspace=executionWorkspaceFromContext(context,{filesystemContext:location.filesystemContext});
+  const key=failureReceiptSha256.slice(7),intentPath=repairIntentPath(location,key);
+  const source=await readOwnedFile(intentPath);
+  const journal=parseCurrentJson(source.bytes.toString('utf8'));
+  const action=async lease=>{
+    await assertNoPendingExecutionPublication(workspace,{recoverRepairKey:key});
+    const current=await readOwnedFile(intentPath);
+    if(!same(current.identity,source.identity)||!current.bytes.equals(source.bytes))
+      fail('OWNER_UNCERTAIN','repair intent changed before recovery');
+    return settleFinalQaRepair(specPath,location,key,journal,lease);
+  };
+  try {return await withExecutionPublicationLock(workspace,action);}
+  catch(error){
+    if(error.existingExecutionLock!==true||journal.format!=='stnl-final-qa-repair-intent-v2'
+      ||journal.source?.receiptSha256!==failureReceiptSha256)throw error;
+    const roots=await resolveExecutionFilesystemRoots(workspace);
+    const proof={format:'stnl-lifecycle-common-recovery-v2',binding:journal.leaseBinding,
+      controls:[{file:intentPath,identity:source.identity,sha256:sha(source.bytes),links:1}],absent:[],
+      filesystemContext:{format:'stnl-lifecycle-filesystem-context-v1',specRoot:roots.specRoot,executionRoot:roots.executionRoot,
+        policy:location.filesystemContext,targetParent:{path:roots.targetParent,identity:roots.targetParentIdentity},
+        leaseParent:{path:roots.leaseParent,identity:roots.leaseParentIdentity},materialParent:{path:roots.materialRoot,identity:roots.materialRootIdentity}}};
+    return withLifecycleRecoveryPublicationLock(workspace,proof,action);
+  }
+}
+
 function commandArguments(argv) {
-  const rules={'final-qa':[['--spec-path'],['--report-only']],'inspect-evidence':[['--delivery-id'],['--spec-path','--origin-file','--record-id','--object-id']],
+  const rules={'recover-final-qa-repair':[['--spec-path','--failure-receipt-sha256'],[]],'apply-final-qa-repair':[['--spec-path','--candidate-sha256'],[]],'reserve-final-qa-repair-review':[['--spec-path','--candidate-sha256'],[]],'bind-final-qa-repair-review':[['--spec-path','--candidate-sha256','--dispatch-id','--agent-id'],[]],'capture-final-qa-repair-review':[['--spec-path','--candidate-sha256','--tool-result-file'],[]],'inspect-final-qa-repair-candidate':[['--spec-path','--candidate-sha256'],[]],'stage-final-qa-repair':[['--spec-path','--scenario','--proposal-file','--proposer-id'],[]],'preflight-final-qa-repair':[['--spec-path','--scenario','--files-json'],[]],'inspect-final-qa-failure':[['--spec-path','--scenario'],[]],'final-qa':[['--spec-path'],['--report-only']],'inspect-evidence':[['--delivery-id'],['--spec-path','--origin-file','--record-id','--object-id']],
     'inspect-request':[['--spec-path','--slice','--operation'],['--request-id','--terminal']],
     'prepare-documentary-resumption':[['--spec-path','--slice','--operation','--expected-decision-sha256'],[]],
     'install-documentary-resumption':[['--handle','--review-file'],[]],
@@ -2801,6 +3244,15 @@ export async function main(argv=process.argv.slice(2)) {
     const handle=handleFile?await readJson(handleFile):null;
     let result;
     if(command==='final-qa') result=await continueFinalQa(flag('--spec-path'),{readOnly:options['--report-only']??false});
+    else if(command==='inspect-final-qa-repair-candidate') result=await inspectFinalQaRepairCandidate(flag('--spec-path'),flag('--candidate-sha256'));
+    else if(command==='recover-final-qa-repair') result=await recoverFinalQaRepair(flag('--spec-path'),flag('--failure-receipt-sha256'));
+    else if(command==='apply-final-qa-repair') result=await applyFinalQaRepair(flag('--spec-path'),flag('--candidate-sha256'));
+    else if(command==='reserve-final-qa-repair-review') result=await reserveFinalQaRepairReview(flag('--spec-path'),flag('--candidate-sha256'));
+    else if(command==='bind-final-qa-repair-review') result=await bindFinalQaRepairReview(flag('--spec-path'),flag('--candidate-sha256'),flag('--dispatch-id'),flag('--agent-id'));
+    else if(command==='capture-final-qa-repair-review') result=await captureFinalQaRepairReview(flag('--spec-path'),flag('--candidate-sha256'),flag('--tool-result-file'));
+    else if(command==='stage-final-qa-repair') result=await stageFinalQaRepair(flag('--spec-path'),flag('--scenario'),flag('--proposal-file'),flag('--proposer-id'));
+    else if(command==='preflight-final-qa-repair') result=await preflightFinalQaRepair(flag('--spec-path'),flag('--scenario'),parseCurrentJson(flag('--files-json')));
+    else if(command==='inspect-final-qa-failure') result=await inspectFinalQaFailure(flag('--spec-path'),flag('--scenario'));
     else if(command==='inspect-evidence') result=await inspectEvidence({specPath:flag('--spec-path'),originFile:flag('--origin-file'),deliveryId:flag('--delivery-id'),recordId:flag('--record-id'),objectId:flag('--object-id')});
     else if(command==='inspect-request') result=await inspectRequestedOperation({specPath:flag('--spec-path'),slice:flag('--slice'),operation:flag('--operation'),requestId:flag('--request-id'),terminal:options['--terminal']??false});
     else if(command==='prepare-documentary-resumption') result=await prepareDocumentaryResumption({specPath:flag('--spec-path'),slice:flag('--slice'),operation:flag('--operation'),expectedDecisionSha256:flag('--expected-decision-sha256')});

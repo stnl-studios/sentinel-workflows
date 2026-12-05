@@ -1097,11 +1097,23 @@ export async function withExecutionPublicationLock(workspace, action) {
 // EC-1 writers share the coordinated locator lease; old controls only block. The operation-specific
 // controller supplies the validated current-image callbacks and an immutable
 // binding; this boundary owns the activation CAS and physical tree exchange.
-export async function assertNoPendingExecutionPublication(workspace) {
+export async function assertNoPendingExecutionPublication(workspace,{recoverRepairKey=null}={}) {
   const roots=await resolveExecutionFilesystemRoots(workspace);
-  if(roots.materialRootIdentity!==null&&(await fs.readdir(roots.materialRoot))
-    .some(name=>unicodeCaseFold(name).startsWith('.stnl-execution-publication-')))
+  if(roots.materialRootIdentity===null)return;
+  const names=await fs.readdir(roots.materialRoot);
+  if(names.some(name=>unicodeCaseFold(name).startsWith('.stnl-execution-publication-')))
     fail('prior preparation publication or cleanup remains pending');
+  for(const name of names.filter(name=>unicodeCaseFold(name).startsWith('final-qa-repair-intent-'))) {
+    const key=/^final-qa-repair-intent-([a-f0-9]{64})\.json$/u.exec(name)?.[1];
+    if(key&&key===recoverRepairKey)continue;
+    if(!key)fail('unrecognized final QA repair intent; preserve it');
+    const applied=path.join(roots.materialRoot,'final-qa-repair-applied-'+key+'.json');
+    if(!await stat(applied))fail('final QA repair publication requires recovery');
+    const prior=await readOwnedFile(path.join(roots.materialRoot,name));
+    const settlement=parseStrictJson((await readOwnedFile(applied)).bytes.toString('utf8'));
+    if(settlement.format!=='stnl-final-qa-repair-applied-v1'||settlement.intentSha256!==digest(prior.bytes))
+      fail('final QA repair settlement does not match its intent');
+  }
 }
 
 export async function reserveCurrentExecutionOperation({workspace,expectedActivationId,expectedBaseActivation,owner,binding,
