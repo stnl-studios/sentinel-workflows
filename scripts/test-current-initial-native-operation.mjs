@@ -3831,7 +3831,8 @@ export async function importBatch(file,records){
   assert.deepEqual(after.files,completed.image.files);
 });
 
-test('a settled final QA failure does not itself authorize a write or another test launch',async t=>{
+for(const interruption of ['before','after'])
+test(`a settled final QA failure needs independent review and recovers ${interruption} rename`,async t=>{
   const f=await fixture({kind:'lifecycle',independentAreas:true,productRefs:true,closeReady:true,finalQa:true,finalQaSecond:true});
   t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   const counter=path.join(f.root,'tmp','late-failure-count');
@@ -3912,7 +3913,7 @@ test('independent proof only uses its own module and counter',async()=>{
     edits:[{path:candidatePath,bytesBase64:proposedBytes.toString('base64')}]};
   await fs.writeFile(proposalFile,JSON.stringify(proposal)+'\n');
   const stage=async()=>JSON.parse((await run(process.execPath,
-    [operationCli,'stage-final-qa-repair','--spec-path',f.specPath,'--scenario','TR-001','--proposal-file',proposalFile],
+    [operationCli,'stage-final-qa-repair','--spec-path',f.specPath,'--scenario','TR-001','--proposal-file',proposalFile,'--proposer-id','native/proposer'],
     {env:{...process.env,...desktopSitesGit}})).stdout);
   const staged=await stage();
   assert.equal(staged.state,'AWAITING_REPAIR_REVIEW');
@@ -3980,17 +3981,55 @@ test('independent proof only uses its own module and counter',async()=>{
   const staleHead=(await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim();
   await run('git',['-C',f.root,'update-ref','HEAD',source.testedWork[0].revision,staleHead]);
   const reviewFile=path.join(f.root,'tmp','repair-review.json');
-  const review={format:'stnl-final-qa-repair-review-v1',candidateSha256:staged.candidateSha256,
+  const operation=async(command,args=[])=>JSON.parse((await run(process.execPath,
+    [operationCli,command,'--spec-path',f.specPath,'--candidate-sha256',staged.candidateSha256,...args],
+    {env:{...process.env,...desktopSitesGit}})).stdout);
+  const apply=()=>operation('apply-final-qa-repair');
+  await assert.rejects(apply,error=>JSON.parse(error.stdout).code==='STALE_APPROVAL');
+  const {request}=await operation('reserve-final-qa-repair-review');
+  await assert.rejects(()=>operation('reserve-final-qa-repair-review'),error=>JSON.parse(error.stdout).code==='OWNER_UNCERTAIN');
+  const bind=agentId=>operation('bind-final-qa-repair-review',['--dispatch-id',request.dispatchId,'--agent-id',agentId]);
+  await assert.rejects(()=>bind('native/proposer'),error=>JSON.parse(error.stdout).code==='OWNER_MISMATCH');
+  await bind('native/reviewer');
+  const review={format:'stnl-final-qa-repair-review-v2',candidateSha256:staged.candidateSha256,dispatchId:request.dispatchId,
     failureReceiptSha256:source.receiptSha256,activationId:source.activationId,decision:'approved',
     rationale:'Expected both adapters to agree; isolated reproduction passed with the exact one-file change.'};
-  const apply=async()=>JSON.parse((await run(process.execPath,
-    [operationCli,'apply-final-qa-repair','--spec-path',f.specPath,'--candidate-sha256',staged.candidateSha256,
-      '--review-file',reviewFile],{env:{...process.env,...desktopSitesGit}})).stdout);
-  await fs.writeFile(reviewFile,JSON.stringify({...review,failureReceiptSha256:'sha256:'+'0'.repeat(64)})+'\n');
-  await assert.rejects(apply,error=>JSON.parse(error.stdout).code==='STALE_APPROVAL');
+  const capture=async(payload,status='completed',agentId='native/reviewer')=>{
+    await fs.writeFile(reviewFile,JSON.stringify({agentId,status,finalResponse:JSON.stringify(payload)})+'\n');
+    return operation('capture-final-qa-repair-review',['--tool-result-file',reviewFile]);
+  };
+  await assert.rejects(()=>capture(review,'interrupted'),error=>JSON.parse(error.stdout).code==='OWNER_MISMATCH');
+  await assert.rejects(()=>capture(review,'completed','native/foreign'),error=>JSON.parse(error.stdout).code==='OWNER_MISMATCH');
+  await assert.rejects(()=>capture({...review,failureReceiptSha256:'sha256:'+'0'.repeat(64)}),error=>JSON.parse(error.stdout).code==='STALE_APPROVAL');
   assert.equal(digest(await fs.readFile(path.join(f.root,candidatePath))),repair.files[0].sha256);
-  await fs.writeFile(reviewFile,JSON.stringify(review)+'\n');
-  const applied=await apply();
+  assert.equal((await capture(review)).state,'REPAIR_REVIEW_APPROVED');
+  assert.equal((await capture(review)).state,'REPAIR_REVIEW_APPROVED');
+  await assert.rejects(()=>capture({...review,rationale:'different conclusion'}),error=>JSON.parse(error.stdout).code==='OWNER_MISMATCH');
+
+  // Fault injection is confined to this fixture process. SIGKILL makes the
+  // controller leave the actual owned publication intent and lease in place.
+  const fault=path.join(f.root,'tmp','interrupt-repair.mjs');
+  const target=path.join(f.root,candidatePath);
+  await fs.writeFile(fault,`import fs from 'node:fs/promises';
+const rename=fs.rename;
+fs.rename=async (from,to)=>{
+ if(to!==${JSON.stringify(target)}||!from.includes('.sentinel-repair-'))return rename(from,to);
+ if(${JSON.stringify(interruption)}==='after')await rename(from,to);
+ process.kill(process.pid,'SIGKILL');
+};\n`);
+  await assert.rejects(()=>run(process.execPath,['--import',pathToFileURL(fault).href,operationCli,
+    'apply-final-qa-repair','--spec-path',f.specPath,'--candidate-sha256',staged.candidateSha256],
+    {env:{...process.env,...desktopSitesGit}}),error=>error.signal==='SIGKILL');
+  const during=await fs.stat(target);
+  assert.equal(digest(await fs.readFile(target)),interruption==='before'?repair.files[0].sha256:digest(proposedBytes));
+  const recover=async()=>JSON.parse((await run(process.execPath,[operationCli,'recover-final-qa-repair','--spec-path',f.specPath,
+    '--failure-receipt-sha256',source.receiptSha256],{env:{...process.env,...desktopSitesGit}})).stdout);
+  const applied=await recover();
+  const settled=await fs.stat(target);
+  if(interruption==='after')assert.equal(settled.ino,during.ino,'after rename, recovery only settles');
+  else assert.notEqual(settled.ino,during.ino,'before rename, recovery publishes the original staged file');
+  assert.equal((await recover()).state,'REPAIR_ALREADY_SETTLED');
+  assert.equal((await fs.stat(target)).ino,settled.ino,'recovery replay never replaces the file');
   assert.equal(applied.state,'REPAIR_APPLIED_AWAITING_VALIDATION');
   assert.equal(digest(await fs.readFile(path.join(f.root,candidatePath))),digest(proposedBytes));
   assert.equal(JSON.parse(await fs.readFile(applied.publicationPath,'utf8')).afterSha256,digest(proposedBytes));

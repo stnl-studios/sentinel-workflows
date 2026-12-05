@@ -35,10 +35,14 @@ async function deriveRepairSuccessor({directory,image,activation,scenario,criter
     const {bytes:intentBytes,value:intent}=await read(path.join(namespace,'final-qa-repair-intent-'+key+'.json'));
     const candidate=publication.candidateSha256;
     if(!isSha(candidate)||publication.format!=='stnl-final-qa-repair-applied-v1'
-      ||intent.format!=='stnl-final-qa-repair-intent-v1'||intent.candidateSha256!==candidate
+      ||intent.format!=='stnl-final-qa-repair-intent-v2'||intent.candidateSha256!==candidate
       ||sha(intentBytes)!==publication.intentSha256||!equal(publication.source,intent.source)
-      ||intent.review?.format!=='stnl-final-qa-repair-review-v1'||intent.review.decision!=='approved'
+      ||intent.review?.format!=='stnl-final-qa-repair-review-v2'||!isSha(intent.reviewReceiptSha256)||intent.review.decision!=='approved'
       ||intent.review.candidateSha256!==candidate||intent.review.failureReceiptSha256!==priorSha)return null;
+    const reviewBase=path.join(namespace,'final-qa-review-'+candidate.slice(7));
+    const {bytes:reviewBytes,value:review}=await read(reviewBase+'.receipt.json');
+    if(sha(reviewBytes)!==intent.reviewReceiptSha256||review.format!=='stnl-final-qa-repair-review-receipt-v1'
+      ||!equal(review.review,intent.review)||review.tool?.status!=='completed')return null;
     const {bytes:packetBytes,value:packet}=await read(path.join(namespace,'final-qa-repair-'+candidate.slice(7)+'.json'));
     const source=publication.source,action=publication.nextAction;
     const change=packet.changes?.[0];
