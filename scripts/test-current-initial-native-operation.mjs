@@ -3841,7 +3841,7 @@ import fs from 'node:fs/promises';
 test('the primary and secondary payment implementations agree when integrated',async()=>{
   await fs.appendFile(${JSON.stringify(counter)},'check\\n');
   // The secondary product is not installed during the first slice's checks.
-  if (!(await fs.stat(new URL('../other/pay.mjs', import.meta.url), {throwIfNoEntry:false}))) return;
+  try { await fs.access(new URL('../other/pay.mjs', import.meta.url)); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
   const {pay:secondaryPay}=await import('../other/pay.mjs');
   const {paymentStatus}=await import('./pay.mjs');
   assert.equal(paymentStatus(secondaryPay()),'paid');
