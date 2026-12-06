@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {ChildProcess} from 'node:child_process';
+import {ChildProcess,execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {fixture,implement} from './fixtures/portable-resume-independent.mjs';
 import * as controller from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
 const controls=['activation.json','approved-preparation.json','continuity.json'];
@@ -21,11 +22,30 @@ test('missing controls individually and together still permit selected documenta
 });
 test('new physical root with only documentary execution and code runs fresh real recipe once',async t=>{
  const source=await fixture(t,true,{single:true});const root=await fs.mkdtemp(path.resolve('tmp/portable-other-root-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
- await fs.cp(source.root,root,{recursive:true,filter:p=>!p.includes('/tmp/')||p.startsWith(source.root)});
- // Preserve git, requirements, code and Markdown. Drop controls, local namespaces and reviewed preparation copies.
- await fs.rm(path.join(root,'tmp'),{recursive:true,force:true});await fs.rm(path.join(root,'reviewed'),{recursive:true,force:true});
- const f={root,specPath:path.join(root,path.relative(source.root,source.specPath)),image:{f:{execution:path.join(root,path.relative(source.root,source.image.f.execution))}}};await remove(f);
- const before=await snapshot(f.image.f.execution),sourceBefore=await snapshot(source.image.f.execution),calls=count(t);const decision=await inspect(f);
+ execFileSync('git',['clone','--quiet','--no-local',source.root,root]);
+ const execution=path.join(root,path.relative(source.root,source.image.f.execution));
+ await fs.copyFile(path.join(source.root,'.gitignore'),path.join(root,'.gitignore'));
+ // Carry only the approved Plan/Tasks documents, not handles, evidence or machine-local controls.
+ for(const name of ['plan.md','tasks.md','plans/slice-01.md','tasks/slice-01.md']){
+  const target=path.join(execution,name);
+  await fs.mkdir(path.dirname(target),{recursive:true});
+  await fs.copyFile(path.join(source.image.f.execution,name),target);
+ }
+ const f={root,specPath:path.join(root,path.relative(source.root,source.specPath)),image:{f:{execution}}};
+ await assert.rejects(fs.stat(path.join(root,'tmp')),{code:'ENOENT'});
+ const before=await snapshot(f.image.f.execution),sourceBefore=await snapshot(source.image.f.execution),calls=count(t);
+ const args=['resume','--spec-path',f.specPath,'--slice','slice-01','--operation','EXECUTE_SLICE'];
+ const decision=await inspect(f);
+ for(const skill of ['stnl-slice-executor','stnl-slice-quality-manager']) {
+  const cli=fileURLToPath(new URL(`../skills/workflows/${skill}/runtime/execution-current-operation.mjs`,import.meta.url));
+  const invoke=()=>JSON.parse(execFileSync(process.execPath,[cli,...args],{encoding:'utf8'}));
+  assert.deepEqual(invoke(),decision);
+  assert.deepEqual(invoke(),decision,'repeated inspection must not reserve or start a producer');
+  assert.throws(()=>execFileSync(process.execPath,[cli,...args,'--handle','/not-an-input'],{encoding:'utf8'}),
+   error=>JSON.parse(error.stdout).code==='INVALID_ARGUMENTS');
+ }
+ assert.equal(calls.length,0);assert.deepEqual(await snapshot(f.image.f.execution),before);
+ assert.deepEqual(await snapshot(source.image.f.execution),sourceBefore);
  assert.equal(decision.historicalBudget,'unknown');const outcome=await run(f,decision);assert.equal(calls.length,1,'exactly one physical recipe invocation; narrated checks are not proof');
  assert.deepEqual(await snapshot(outcome.installed.retainedBackup),before);assert.deepEqual(await snapshot(source.image.f.execution),sourceBefore);
  await assert.rejects(run(f,decision));assert.equal(calls.length,1,'second invocation must not silently reset unknown historical budget');t.diagnostic(JSON.stringify({physicalRecipeInvocations:calls.length}));

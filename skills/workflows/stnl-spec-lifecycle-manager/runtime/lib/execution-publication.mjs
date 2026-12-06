@@ -607,14 +607,14 @@ async function assertRecoveryControls(proof, location, workspace) {
 
 // A typed proof from the lifecycle wrapper, never a general takeover predicate.
 // The exclusive hardlink is a retirement role of this lease, not a third lock.
-async function acquireLifecycleRecoveryLease(workspace, proof) {
+async function acquireLifecycleRecoveryLease(workspace, proof, assertControls=assertRecoveryControls) {
   await assertNoLegacyExecutionControls(workspace);
   const location = await executionLockIdentity(workspace);
   const binding = validateLifecycleCommonLeaseBinding(proof.binding);
   if (binding.executionRoot !== location.executionRoot || binding.lockPath !== location.lockPath
     || !equal(binding.parentIdentity, location.parentIdentity)) fail('common lease recovery root or ancestor differs');
   await assertNoRecoveryClaim(location);
-  await assertRecoveryControls(proof, location, workspace);
+  await assertControls(proof, location, workspace);
   assertDeadLifecycleOwner(binding);
   assertBoundCommonFile(await readOwnedFile(location.lockPath), binding);
   const claim = `${location.lockPath}.recovery-${binding.token}`;
@@ -634,7 +634,7 @@ async function acquireLifecycleRecoveryLease(workspace, proof) {
     fail('common lease changed before exclusive recovery claim');
   }
   assertBoundCommonFile(captured, binding);
-  await assertRecoveryControls(proof, location, workspace);
+  await assertControls(proof, location, workspace);
   assertDeadLifecycleOwner(binding);
   const parent = await fs.lstat(location.parent);
   if (!equal(identity(parent), binding.parentIdentity) || await fs.realpath(location.parent) !== location.parent) fail('common lease recovery ancestor changed');
@@ -1274,12 +1274,165 @@ export async function publishCurrentExecutionOperation({workspace,marker,binding
   });
 }
 
+// Classify only exact owned images, including partial or completed rollback.
+const earlyOperationPhases=['backup_created','candidate_promoted'];
+async function preActivationLayout({executionRoot,candidatePath,previousPath,allocated,expectedActivationId,owner}) {
+  if(!earlyOperationPhases.includes(allocated.phase)||!allocated.candidate||!allocated.previous
+    ||equal(allocated.candidate.identity,allocated.previous.identity))
+    fail('EC-1 pre-activation recovery journal differs');
+  const [live,candidate,previous]=await Promise.all(
+    [executionRoot,candidatePath,previousPath].map(captureExecutionTree));
+  const matches=(tree,expected)=>tree&&equal({identity:tree.identity,tree:tree.files},expected);
+  const staged=matches(candidate,allocated.candidate),retained=matches(previous,allocated.previous);
+  const promoted=allocated.phase==='candidate_promoted'&&retained&&!candidate&&matches(live,allocated.candidate);
+  const backedUp=retained&&staged&&!live;
+  const restored=staged&&!previous&&matches(live,allocated.previous);
+  if(!promoted&&!backedUp&&!restored)
+    fail('EC-1 pre-activation recovery cannot prove both owned trees; preserve them and do not rerun verification');
+  const original=restored?executionRoot:previousPath;
+  const a1=parseStrictJson((await readOwnedFile(path.join(original,'activation.json'))).bytes.toString('utf8'));
+  const sourceActivation=allocated.previous.tree.find(item=>item.path==='activation.json');
+  if(a1.activationId!==expectedActivationId||!equal(a1.activeAttempt,owner)||!sourceActivation
+    ||!equal(allocated.candidate.tree.find(item=>item.path==='activation.json'),sourceActivation))
+    fail('EC-1 pre-activation recovery cannot prove original activation and owner');
+  return promoted?'promoted':backedUp?'backed-up':'restored';
+}
+
+// The EC-1 operation marker is nested beneath its own material allocation,
+// not a lifecycle journal. Never accept arbitrary paths or infer death from time.
+async function acquireOperationRecoveryLease({workspace,marker,binding,previousPath,expectedActivationId,owner,
+  early=false,nativeBind=null}) {
+  try { return await acquireExecutionPublicationLock(workspace); }
+  catch(error) { if(error.existingExecutionLock!==true)throw error; }
+  const roots=await resolveExecutionFilesystemRoots(workspace);
+  if(!/^[0-9a-f-]{36}$/u.test(binding.operationId))fail('EC-1 recovery operation identity differs');
+  const allocation=path.join(roots.materialRoot,binding.operationId);
+  if(marker!==path.join(allocation,'owner.json')||previousPath!==path.join(allocation,'previous')
+    ||binding.logicalExecutionRoot!==roots.executionRoot||binding.specKey!==roots.specKey
+    ||!equal(binding.filesystemBinding,{targetParentIdentity:roots.targetParentIdentity,
+      leaseParentIdentity:roots.leaseParentIdentity,materialRootIdentity:roots.materialRootIdentity}))
+    fail('EC-1 recovery allocation does not belong to the official execution namespace');
+  const markerFile=await readOwnedFile(marker);
+  const allocated=parseStrictJson(markerFile.bytes.toString('utf8'));
+  const registryFile=await readOwnedFile(roots.operationRegistry);
+  const registry=parseStrictJson(registryFile.bytes.toString('utf8'));
+  if(!Array.isArray(registry.operations)||registry.operations.length!==1
+    ||!equal(registry.operations[0],{operationId:binding.operationId,marker}))
+    fail('EC-1 recovery registry does not bind this sole operation');
+  const check=async()=>{
+    const current=await readOwnedFile(marker),registered=await readOwnedFile(roots.operationRegistry);
+    if(!equal(current.identity,markerFile.identity)||!current.bytes.equals(markerFile.bytes)
+      ||!equal(registered.identity,registryFile.identity)||!registered.bytes.equals(registryFile.bytes))
+      fail('EC-1 recovery controls changed');
+    if(allocated.format!=='stnl-execution-publication-owner-v2'||!equal(allocated.binding,binding))
+      fail('EC-1 recovery marker differs');
+    const here=await resolveExecutionFilesystemRoots(workspace);
+    if(!equal(here.targetParentIdentity,roots.targetParentIdentity)||!equal(here.materialRootIdentity,roots.materialRootIdentity))
+      fail('EC-1 recovery physical namespace changed');
+    if(nativeBind) {
+      if(allocated.phase!=='working'||allocated.runner?.status!=='reserved'
+        ||allocated.runner.agentId!==null||allocated.runner.round!==nativeBind.round
+        ||!allocated.nativeBindRecovery||allocated.nativeBindRecovery.agentId!==nativeBind.agentId)
+        fail('EC-1 interrupted native bind is not the recorded owner');
+      await nativeBind.verify(allocated);
+      return;
+    }
+    if(!(early?earlyOperationPhases.includes(allocated.phase):allocated.phase==='activation_written')
+      ||!allocated.candidate||!allocated.previous)fail('EC-1 recovery marker differs');
+    if(early) {
+      await preActivationLayout({executionRoot:roots.executionRoot,candidatePath:path.join(allocation,'candidate'),
+        previousPath,allocated,expectedActivationId,owner});
+      return;
+    }
+    const [installed,previous]=await Promise.all([captureExecutionTree(roots.executionRoot),captureExecutionTree(previousPath)]);
+    const withoutActivation=entries=>entries.filter(item=>item.path!=='activation.json');
+    if(!installed||!equal(installed.identity,allocated.candidate.identity)
+      ||!equal(withoutActivation(installed.files),withoutActivation(allocated.candidate.tree))
+      ||!previous||!equal({identity:previous.identity,tree:previous.files},allocated.previous))
+      fail('EC-1 recovery cannot prove installed and retained trees');
+    const currentActivation=parseStrictJson((await readOwnedFile(path.join(roots.executionRoot,'activation.json'))).bytes.toString('utf8'));
+    const previousActivation=parseStrictJson((await readOwnedFile(path.join(previousPath,'activation.json'))).bytes.toString('utf8'));
+    const intermediate=allocated.preparation?.intermediateActivation??allocated.expectedInstalledActivation;
+    const expected=allocated.expectedInstalledActivation;
+    if(previousActivation.activationId!==expectedActivationId||!equal(previousActivation.activeAttempt,owner)
+      ||intermediate?.previousActivationId!==expectedActivationId||!equal(intermediate.activeAttempt,owner)
+      ||(!equal(currentActivation,intermediate)&&!equal(currentActivation,expected)))
+      fail('EC-1 recovery cannot prove activation and owner');
+  };
+  // Reuses the exclusive stale-lease claim, physical identity checks and
+  // affirmative same-host ESRCH proof. "Not found" from an agent API is unrelated.
+  return acquireLifecycleRecoveryLease(workspace,{binding:allocated.commonLease},check);
+}
+
+// Native binding can inherit only its own provably stale lease. The caller's
+// strict proof reader is re-evaluated before and after the exclusive claim.
+export async function withCurrentNativeBindRecovery({workspace,marker,binding,previousPath,round,agentId,verify},action) {
+  const lease=await acquireOperationRecoveryLease({workspace,marker,binding,previousPath,nativeBind:{round,agentId,verify}});
+  return withPublicationLease(lease,action);
+}
+
+// Restore A1 before retrying the ordinary publication path. No result is
+// accepted here. Write the replacement lease into the journal before renaming
+// either tree, so this same bounded recovery can also resume an interrupted rollback.
+export async function restorePreActivationExecutionOperation({workspace,marker,binding,previousPath,
+  expectedActivationId,owner,checkpoint=null}) {
+  const lease=await acquireOperationRecoveryLease({workspace,marker,binding,previousPath,expectedActivationId,owner,early:true});
+  return withPublicationLease(lease,async lease=>{
+    const roots=await resolveExecutionFilesystemRoots(workspace);
+    const allocation=path.join(roots.materialRoot,binding.operationId);
+    if(marker!==path.join(allocation,'owner.json')||previousPath!==path.join(allocation,'previous')
+      ||binding.logicalExecutionRoot!==roots.executionRoot||binding.specKey!==roots.specKey)
+      fail('EC-1 pre-activation recovery namespace differs');
+    const registry=parseStrictJson((await readOwnedFile(roots.operationRegistry)).bytes.toString('utf8'));
+    if(!equal(registry.operations,[{operationId:binding.operationId,marker}]))
+      fail('EC-1 pre-activation recovery registry differs');
+    const allocated=parseStrictJson((await readOwnedFile(marker)).bytes.toString('utf8'));
+    if(allocated.format!=='stnl-execution-publication-owner-v2'||!equal(allocated.binding,binding)
+      ||allocated.runner?.status!=='captured') fail('EC-1 pre-activation recovery owner differs');
+    const candidatePath=path.join(allocation,'candidate');
+    const layout=()=>preActivationLayout({executionRoot:roots.executionRoot,candidatePath,previousPath,
+      allocated,expectedActivationId,owner});
+    const from=await layout();
+    allocated.commonLease=await lifecycleCommonLeaseBinding(lease);
+    await persistAllocation(marker,allocated);
+    const move=async (source,target)=>{
+      await assertExecutionPublicationLock(lease);
+      if(await stat(target)) fail('EC-1 recovery destination unexpectedly occupied');
+      await fs.rename(source,target);
+      await syncLockParent(path.dirname(source));
+      await syncLockParent(path.dirname(target));
+    };
+    if(from==='promoted') {
+      if(await layout()!=='promoted')fail('EC-1 promoted image changed before rollback');
+      await move(roots.executionRoot,candidatePath);
+      if(checkpoint)await checkpoint('rollback-candidate-retained');
+    }
+    if(from!=='restored') {
+      if(await layout()!=='backed-up')fail('EC-1 retained image changed before rollback');
+      await move(previousPath,roots.executionRoot);
+      if(checkpoint)await checkpoint('rollback-a1-restored');
+    }
+    if(await layout()!=='restored')fail('EC-1 restored image differs');
+    // Also sync after recovering a process that died immediately after a rename.
+    await syncLockParent(path.dirname(roots.executionRoot));
+    await syncLockParent(allocation);
+    await assertExecutionPublicationLock(lease);
+    allocated.phase='prepared';
+    allocated.previous=null;
+    allocated.expectedInstalledActivation=null;
+    await persistAllocation(marker,allocated);
+    return {publication:'not-started',phase:'prepared',recovery:'restored-pre-activation',nextAction:'publish'};
+  });
+}
+
 // Resume only the already installed, byte-verified image for this exact owner.
 // The terminal activation is persisted before its CAS so a process failure can
 // classify the same intermediate/terminal pair without rebuilding a candidate.
 export async function recoverCurrentExecutionOperation({workspace,marker,binding,previousPath,
   expectedActivationId,owner,readActive,readQuiet,registryCompletion}) {
-  return withExecutionPublicationLock(workspace,async lease=>{
+  const recovery={workspace,marker,binding,previousPath,expectedActivationId,owner};
+  const lease=await acquireOperationRecoveryLease(recovery);
+  return withPublicationLease(lease,async lease=>{
     const allocated=parseStrictJson((await readOwnedFile(marker)).bytes.toString('utf8'));
     if(allocated.format!=='stnl-execution-publication-owner-v2'
       || !equal(allocated.binding,binding) || allocated.phase!=='activation_written'
