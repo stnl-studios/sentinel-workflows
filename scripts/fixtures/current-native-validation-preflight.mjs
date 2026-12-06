@@ -67,11 +67,14 @@ export function probe({modulePath,specPath,deliveryId,captureParent,mode,onReady
 async function worker() {
   const [modulePath,specPath,deliveryId,captureParent,mode]=process.argv.slice(3);
   const before=(await fs.readdir(captureParent)).filter(name=>name.startsWith('stnl-current-native-')).sort();
-  const calls=[],original=childProcess.execFile;
-  childProcess.execFile=function(...args) {
-    calls.push({executable:String(args[0]),args:args[1]});
-    return original.apply(this,args);
-  };
+  const calls=[];
+  for(const entry of ['execFile','spawn']){
+    const original=childProcess[entry];
+    childProcess[entry]=function(...args) {
+      calls.push({executable:String(args[0]),args:args[1]});
+      return original.apply(this,args);
+    };
+  }
   syncBuiltinESMExports();
   let accepted=false,error=null,measured=null,privateFiles=[];
   try {

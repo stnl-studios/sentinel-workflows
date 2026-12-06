@@ -280,7 +280,9 @@ function recipeAndClaims(context, delivery, slice) {
     return rel || '.';
   };
   const checks = recipe.checks.map(check => {
-    closed(check, ['id', 'executable', 'args', 'inputs'], 'recipe check');
+    closed(check, ['id', 'executable', 'args', 'inputs', ...(Object.hasOwn(check ?? {}, 'timeoutMs') ? ['timeoutMs'] : [])], 'recipe check');
+    if (Object.hasOwn(check, 'timeoutMs') && (!Number.isSafeInteger(check.timeoutMs) || check.timeoutMs < 1 || check.timeoutMs > 2_147_483_647))
+      invalid('recipe check: timeoutMs must be an integer from 1 to 2147483647');
     token(check.id, /^verification-[0-9]{2,}$/u, 'recipe check id');
     dense(check.args, 'recipe args'); dense(check.inputs, 'recipe inputs');
     for (const input of check.inputs) {
@@ -289,7 +291,8 @@ function recipeAndClaims(context, delivery, slice) {
     }
     const executable = argument(check.executable);
     if (!executable || /[\r\n]/u.test(executable)) invalid('recipe executable');
-    return { id:check.id, cwd, executable:Object.hasOwn(check.executable, 'file') ? `./${executable}` : executable, args:check.args.map(argument) };
+    return { id:check.id, cwd, executable:Object.hasOwn(check.executable, 'file') ? `./${executable}` : executable, args:check.args.map(argument),
+      ...(Object.hasOwn(check, 'timeoutMs') ? {timeoutMs:check.timeoutMs} : {}) };
   });
   if (new Set(checks.map(check => check.id)).size !== checks.length) invalid('recipe duplicate check id');
   return { recipe, areas, inputs, refs, resolved:{format:'stnl-resolved-verification-v2', recipeSha256:raw(utf8(canonical(recipe))), checks} };
@@ -430,8 +433,17 @@ function observation(value, owner, round, recipeInfo, baseline, context, label) 
   if (value.checks.length !== recipeInfo.resolved.checks.length) incomplete(`${label}: incomplete recipe execution`);
   for (let i = 0; i < value.checks.length; i += 1) {
     const check = value.checks[i];
-    closed(check, ['request', 'command', 'exit', 'stdout', 'stderr', 'stdoutSha256', 'stderrSha256'], `${label}.check`);
+    closed(check, ['request', 'command', 'exit', 'stdout', 'stderr', 'stdoutSha256', 'stderrSha256', ...(Object.hasOwn(check ?? {}, 'budget') ? ['budget'] : [])], `${label}.check`);
     expectEqual(check.request, recipeInfo.resolved.checks[i], 'EVIDENCE_STALE', `${label}.request`);
+    if (Object.hasOwn(check, 'budget')) {
+      const approvedMs=check.request.timeoutMs??null, requiredMs=approvedMs??120000;
+      const {hostCapMs}=check.budget ?? {};
+      closed(check.budget,['approvedMs','effectiveMs','requiredMs','hostCapMs','hostCap'],`${label}.budget`);
+      if (hostCapMs!==null) integer(hostCapMs,`${label}.budget.hostCapMs`,requiredMs,2147483647);
+      if (check.budget.approvedMs!==approvedMs || check.budget.requiredMs!==requiredMs
+        ||check.budget.effectiveMs!==requiredMs || check.budget.hostCap!==(hostCapMs===null?'unknown':'reported'))
+        stale(`${label}: recorded budget differs from the approved command`);
+    } else if (Object.hasOwn(check.request,'timeoutMs')) incomplete(`${label}: approved timeout evidence missing`);
     if (check.command !== commandFor(check.request)) stale(`${label}: command differs`);
     integer(check.exit, `${label}.exit`, -2147483648, 2147483647);
     for (const stream of ['stdout', 'stderr']) {

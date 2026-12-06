@@ -1489,6 +1489,7 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
     instruction:'Recipe completion is not a verdict. Before responding, finish authorized reads that remain: the bound request, approved Plan/Tasks and SPEC criteria, scoped product diff, code and tests. Do not repeat the recipe. Report BLOCKED only for a concrete impediment, not a read you have not attempted.',
   }:null;
   return {status:'completed',agentId,commands:result.checks.map(item=>({command:verificationCommand(item.request),exit:item.exit})),
+    budgets:result.checks.filter(check=>check.budget).map(check=>({id:check.request.id,...check.budget})),
     observationFile,...(independentReview?{independentReview}:{}),...(coverageProofFiles?{coverageProofFiles}:{}),...(result.format==='stnl-runner-verification-v1'?{replayContext:'legacy-unbound',diagnostic:'Legacy completed verification has no environment/executable fingerprint. Continue only the original same-operation capture with its original observed result, or preserve and diagnose; do not delete output or rerun checks.'}:{}),...(correctionFeedback?{correctionFeedback}:{})};
 }
 

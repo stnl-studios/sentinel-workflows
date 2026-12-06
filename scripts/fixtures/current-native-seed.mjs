@@ -15,7 +15,7 @@ const run=promisify(execFile),json=x=>Buffer.from(JSON.stringify(x)+'\n');
 const raw=x=>`sha256:${createHash('sha256').update(x).digest('hex')}`;
 const section=(text,name,body)=>text.replace(new RegExp(`(^## ${name}\\n\\n)[\\s\\S]*?(?=^## |$(?![\\s\\S]))`,'mu'),(_,head)=>head+body+'\n\n');
 
-export async function currentImage(test,{kind='native-s1',sharedInput=false,sharedInputAll=false,behaviorCheck=false,spaces=false,independent=false,documentarySource=null,pristineLast=false}={}) {
+export async function currentImage(test,{kind='native-s1',sharedInput=false,sharedInputAll=false,behaviorCheck=false,spaces=false,independent=false,documentarySource=null,pristineLast=false,recipeTransform=()=>{}}={}) {
   if(!['native-s1','managed-s1','managed-s2','two-s2','three-s2','s0','disjoint-s0'].includes(kind))throw new Error('unknown current seed profile');
   if(pristineLast&&kind!=='three-s2')throw new Error('pristine last delivery requires the three-s2 fixture');
   if(independent&&kind!=='two-s2')throw new Error('independent source setup requires the two-s2 fixture');
@@ -54,6 +54,7 @@ export async function currentImage(test,{kind='native-s1',sharedInput=false,shar
       const input=deliveryInput?[{kind:'input',path:relative('shared-config.json')}]:[];
       const recipe={format:'stnl-verification-recipe-v1',base:'workspace',cwd:'.',checks:[{id:'verification-01',executable:{literal:'node'},args:[{literal:'--test'},{file:{kind:'product',path:relative(directory+'/'+testName)}}],inputs:input}],dependencyReview:'Reviewed the exact current test, imported product module and any declared shared input.'};
       if(!behaviorCheck){recipe.checks[0].args=[{literal:'-e'},{literal:'if (2 + 2 !== 4) process.exit(1)'}];recipe.dependencyReview='Mechanical current-state fixture: reviewed literal arithmetic check; not a claim of greeting behavior coverage.';}
+      recipeTransform(recipe,{name,directory,relative});
       for(const [heading,body] of Object.entries({'Authorized Areas':`- directory: \`${relative(directory)}\``,'Expected Files':`- \`${relative(directory+'/'+product)}\``,'Existing Inputs':deliveryInput?`- \`${relative('shared-config.json')}\``:'- none','Verification Recipe':'- Recipe: '+JSON.stringify(recipe),'Expected Tests':behaviorCheck?'- node --test '+JSON.stringify(directory+'/'+testName):'- Reviewed literal arithmetic check (mechanical fixture only)'}))text=section(text,heading,body);
       if(!two&&name.startsWith('tasks/'))text=section(text,'Acceptance Obligations','- obligation-01 | requirement: AC-001 | contribution: complete | full owner: slice-01 | condition: Greeting is observed | proof: Prepared node test');
       text=section(text,'Continuity',`- Current validation: ${kind.endsWith('s0')||pristineLast&&second?'unvalidated':'revalidation-required'}\n- Current evidence: none\n- Current action: ${kind.endsWith('s0')||pristineLast&&second?'implement approved delivery':'validate'}`);

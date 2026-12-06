@@ -146,7 +146,8 @@ export async function createCurrentNativeValidationCapture({specPath,deliveryId,
       if(!same(before.manifest,after.manifest) || !same([...before.identities],[...after.identities]))
         fail('EVIDENCE_STALE','product changed during verification');
       measurement={before,after,result};
-      return {status:result.status,commands:result.checks.map(check=>({command:verificationCommand(check.request),exit:check.exit}))};
+      return {status:result.status,commands:result.checks.map(check=>({command:verificationCommand(check.request),exit:check.exit})),
+        budgets:result.checks.filter(check=>check.budget).map(check=>({id:check.request.id,...check.budget}))};
     },
     async finish({agentId,status,finalResponse}) {
       if(!bound || !measurement || agentId!==bound) fail('OWNER_MISMATCH','conclusion lacks bound measured agent');
