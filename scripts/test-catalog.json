@@ -54,6 +54,7 @@
     "scripts/test-current-terminal-current.mjs",
     "scripts/test-current-terminal-reentry.mjs",
     "scripts/test-current-validation-evidence.mjs",
+    "scripts/test-current-verification-timeouts.mjs",
     "scripts/test-documentary-bootstrap.mjs",
     "scripts/test-documentary-budget-independent.mjs",
     "scripts/test-documentary-e2e-independent.mjs",

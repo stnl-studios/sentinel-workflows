@@ -261,7 +261,9 @@ function recipe(body, context, artifact, areas, inputs, label) {
     } else { exact(arg, ['file'], `${label}.file`); reference(arg.file); }
   };
   for (const check of value.checks) {
-    exact(check, ['id', 'executable', 'args', 'inputs'], `${label}.check`);
+    exact(check, ['id', 'executable', 'args', 'inputs', ...(Object.hasOwn(check ?? {}, 'timeoutMs') ? ['timeoutMs'] : [])], `${label}.check`);
+    if (Object.hasOwn(check, 'timeoutMs') && (!Number.isSafeInteger(check.timeoutMs) || check.timeoutMs < 1 || check.timeoutMs > 2_147_483_647))
+      invalid(`${label}: timeoutMs must be an integer from 1 to 2147483647`);
     match(check.id, /^verification-[0-9]{2,}$/u, `${label}.check.id`);
     if (ids.has(check.id)) invalid(`${label}: duplicate check ID`);
     ids.add(check.id); argument(check.executable, true);

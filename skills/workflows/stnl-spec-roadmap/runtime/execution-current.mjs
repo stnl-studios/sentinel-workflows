@@ -493,7 +493,9 @@ function recipe(value, label) {
     else { object(arg, ['file'], label); file(arg.file); }
   };
   for (const check of value.checks) {
-    object(check, ['id', 'executable', 'args', 'inputs'], label);
+    object(check, ['id', 'executable', 'args', 'inputs', ...(Object.hasOwn(check ?? {}, 'timeoutMs') ? ['timeoutMs'] : [])], label);
+    if (Object.hasOwn(check, 'timeoutMs') && (!Number.isSafeInteger(check.timeoutMs) || check.timeoutMs < 1 || check.timeoutMs > 2_147_483_647))
+      invalid(`${label}: timeoutMs must be an integer from 1 to 2147483647`);
     match(check.id, /^verification-[0-9]{2,}$/u, label);
     if (ids.has(check.id)) invalid(`${label}: duplicate check`);
     ids.add(check.id); argument(check.executable);

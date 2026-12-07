@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import {constants} from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readOwnedFile, parseStrictJson, persistAllocation, syncLockParent } from './execution-publication.mjs';
 
@@ -44,7 +44,9 @@ export function assertRunnerVerification(observation, verification) {
   for (const [index, check] of observation.checks.entries()) {
     if (!equal(check.request, verification.checks[index]) || check.command !== verificationCommand(check.request)
       || !Number.isSafeInteger(check.exit) || check.stdoutSha256 !== hash(check.stdout)
-      || check.stderrSha256 !== hash(check.stderr)) fail('receipt observed command differs from recipe');
+      || check.stderrSha256 !== hash(check.stderr)
+      || (!check.budget && Object.hasOwn(check.request,'timeoutMs'))
+      || (check.budget && (check.budget.effectiveMs===null || !equal(check.budget,commandBudget(check.request,check.budget.hostCapMs===null?undefined:String(check.budget.hostCapMs)))))) fail('receipt observed command differs from recipe');
   }
   return observation.checks.map(({command,exit}) => ({command,exit}));
 }
@@ -73,6 +75,104 @@ export function assertCompletedRunnerReceipt(observation, { verification, output
   }
 }
 
+const maxTimeoutMs=2_147_483_647;
+const outputLimit=4*1024*1024; // Per stream, as with the previous execFile runner.
+const validTimeout=value=>Number.isSafeInteger(value)&&value>=1&&value<=maxTimeoutMs;
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+function commandBudget(request, reportedHostCap) {
+  if (Object.hasOwn(request,'timeoutMs') && !validTimeout(request.timeoutMs))
+    fail('invalid approved timeoutMs');
+  if (reportedHostCap!==undefined && (!/^[0-9]+$/u.test(reportedHostCap) || !(Number(reportedHostCap)===0||validTimeout(Number(reportedHostCap)))))
+    fail('invalid STNL_VERIFICATION_HOST_CAP_MS; supply the reported host cap in milliseconds or leave it unset');
+  const approvedMs=request.timeoutMs??null;
+  const hostCapMs=reportedHostCap===undefined?null:Number(reportedHostCap);
+  const requiredMs=approvedMs??120000;
+  return {approvedMs,requiredMs,hostCapMs,hostCap:hostCapMs===null?'unknown':'reported',
+    effectiveMs:hostCapMs!==null&&hostCapMs<requiredMs?null:requiredMs};
+}
+
+// A POSIX detached child leads a new process group, independent of the host and
+// other attempts. Never walk or signal arbitrary host PIDs. A descendant that
+// deliberately leaves this group cannot be authenticated or cleaned here.
+async function runCheck(request,env,flight,signal,save) {
+  if (signal.aborted) return {...flight,outcome:'cancelled',runnerSignal:signal.reason,cleanup:'not-started'};
+  const isolated=process.platform!=='win32';
+  const child=spawn(request.executable,request.args,{cwd:request.cwd,env,shell:false,detached:isolated,
+    windowsHide:true,stdio:['ignore','pipe','pipe']});
+  let status=null, spawnError=null, stopping=null, started=performance.now(),closed=false,groupGone=false,outputTruncated=false;
+  let pendingSave=Promise.resolve(),journalError=null,journalTimer=null;
+  const capture={stdout:[],stderr:[]},size={stdout:0,stderr:0};
+  const output=()=>Object.fromEntries(Object.entries(capture).map(([key,parts])=>[key,Buffer.concat(parts).toString('utf8')]));
+  let done;
+  const wait=new Promise(resolve=>{done=resolve;});
+  const pid=child.pid??null;
+  const journal=()=> {
+    journalTimer=null;
+    pendingSave=pendingSave.then(()=>save({...flight,pid,...output(),outputTruncated})).catch(error=>{
+      journalError=error;stop('evidence-write-failed');
+    });
+  };
+  const signalOwned=sig=>{
+    if(!pid||groupGone)return 'absent';
+    if(!isolated && status!==null) return 'unconfirmed';
+    try { process.kill(isolated?-pid:pid,sig);return 'present'; }
+    catch(error) { if(error.code==='ESRCH'){groupGone=true;return 'absent';}return 'unconfirmed'; }
+  };
+  const stop=(outcome,runnerSignal=null)=>{
+    if(stopping)return;
+    stopping={outcome,runnerSignal};
+    signalOwned('SIGTERM');
+    done();
+  };
+  const onCancel=()=>stop('cancelled',signal.reason);
+  for(const stream of ['stdout','stderr']) child[stream].on('data',bytes=>{
+    const limit=outputLimit-size[stream];
+    if(bytes.length>limit)outputTruncated=true;
+    if(limit>0){const chunk=bytes.subarray(0,limit);size[stream]+=chunk.length;capture[stream].push(chunk);}
+    if(journalTimer===null)journalTimer=setTimeout(journal,25);
+    if(outputTruncated)stop('output-limit');
+  });
+  child.once('error',error=>{spawnError=error.code??'UNKNOWN';done();});
+  child.once('exit',(exit,childSignal)=>{
+    status={exit,signal:childSignal};
+    if(isolated)signalOwned(0); // Once absent, never target this group number again.
+    if(childSignal)stop('signal');
+  });
+  child.once('close',()=>{closed=true;done();});
+  signal.addEventListener('abort',onCancel,{once:true});
+  const elapsed=()=>Math.ceil(performance.now()-started);
+  const timer=setTimeout(()=>stop('timeout'),Math.max(0,flight.budget.effectiveMs-elapsed()));
+  journal();
+  let cleanup='not-requested';
+  try {
+    await wait;
+    if(stopping) {
+      // Give the process group bounded time to exit on TERM, then use KILL only
+      // while that same isolated group still exists. Sending a signal is not proof.
+      let presence=signalOwned(0);
+      for(let n=0;n<10&&presence==='present';n++){await pause(25);presence=signalOwned(0);}
+      if(presence==='present')signalOwned('SIGKILL');
+      for(let n=0;n<20&&(presence==='present'||!closed);n++){
+        await pause(25);presence=signalOwned(0);
+      }
+      cleanup=isolated&&presence==='absent'&&closed?'owned-group-exited':'unconfirmed';
+      // A process outside the attempt's group could still hold inherited pipes.
+      if(!closed){child.stdout.destroy();child.stderr.destroy();child.unref();}
+    }
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(journalTimer);
+    signal.removeEventListener('abort',onCancel);
+    await pendingSave;
+  }
+  if(journalError)throw journalError;
+  return {...flight,pid,...output(),outputTruncated,elapsedMs:elapsed(),cleanup,
+    outcome:stopping?.outcome??(spawnError?'spawn-error':status?.exit===0?'passed':'failed'),
+    signal:status?.signal??null,runnerSignal:stopping?.runnerSignal??null,spawnError,
+    exit:status?.exit??null};
+}
+
 // A pending/uncertain saved observation is never rerun. Completed observations
 // are reusable only for the exact recipe, inside the same runner-origin directory.
 export async function executeRunnerVerification({ verification, outputFile, observeState = null, startGuard = action => action(), captureChangedState = null, invocationBinding = null }) {
@@ -84,6 +184,10 @@ export async function executeRunnerVerification({ verification, outputFile, obse
   const existing = await fs.lstat(outputFile).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   if (existing) {
     const observation = parseStrictJson((await readOwnedFile(outputFile)).bytes.toString('utf8'));
+    if(observation.status==='started')
+      fail(`receipt has no terminal outcome (producer may be active or lost); cleanup unconfirmed, never replay. Receipt: ${outputFile}`);
+    if(['interrupted','blocked'].includes(observation.status))
+      fail(`receipt records ${observation.interruption?.outcome??observation.status}; never replay. Receipt: ${outputFile}`);
     assertRunnerVerification(observation, verification);
     // Existing v1 retains its original same-operation behavior, without a
     // retroactive fingerprint or a claim of context-bound replay.
@@ -92,6 +196,7 @@ export async function executeRunnerVerification({ verification, outputFile, obse
     if (observeState && observation.workStateSha256 !== hash(JSON.stringify(await observeState()))) fail('completed recipe observation is stale; never replay it');
     return observation;
   }
+  const budgets=verification.checks.map(check=>commandBudget(check,env.STNL_VERIFICATION_HOST_CAP_MS));
   const contextBefore=await executionContext(verification,env,outputFile,invocationBinding);
   const observation=await startGuard(async()=>{
     const workStateBefore=captureChangedState?await captureChangedState():null;
@@ -104,14 +209,46 @@ export async function executeRunnerVerification({ verification, outputFile, obse
     return started;
   });
   const workStateSha256=observation.workStateSha256;
-  for (const request of verification.checks) {
-    const result = await new Promise((resolve,reject) => execFile(request.executable, request.args,
-      {cwd:request.cwd,env,encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024}, (error,stdout,stderr) => {
-        if (error && !Number.isSafeInteger(error.code)) { reject(error); return; }
-        resolve({exit:error?.code ?? 0,stdout,stderr});
-      }));
-    observation.checks.push({request,command:verificationCommand(request),...result,
-      stdoutSha256:hash(result.stdout),stderrSha256:hash(result.stderr)});
+  const cancel=new AbortController();
+  const onInterrupt = () => cancel.abort('SIGINT');
+  const onTerminate = () => cancel.abort('SIGTERM');
+  const persist=async()=>{await persistAllocation(outputFile,observation);await syncLockParent(path.dirname(outputFile));};
+  process.on('SIGINT',onInterrupt);process.on('SIGTERM',onTerminate);
+  try {
+    for (const [index,request] of verification.checks.entries()) {
+      const budget=budgets[index];
+      const flight={request,command:verificationCommand(request),budget,stdout:'',stderr:'',cleanup:'unconfirmed'};
+      if(budget.effectiveMs===null) {
+        observation.status='blocked';
+        observation.interruption={...flight,outcome:'host-cap',cleanup:'not-started'};
+        await persist();
+        fail(`${request.id} not launched: reported host cap ${budget.hostCapMs} ms cannot honor ${budget.requiredMs} ms; run on a host with a sufficient cap or obtain approval for a different budget. Receipt: ${outputFile}`);
+      }
+      observation.inFlight=flight;
+      await persist(); // Host loss cannot imply an exit or erase prior checks.
+      const result=await runCheck(request,env,flight,cancel.signal,async checkpoint=>{
+        observation.inFlight=checkpoint;await persist();
+      });
+      delete observation.inFlight;
+      const observed={...result,stdoutSha256:hash(result.stdout),stderrSha256:hash(result.stderr)};
+      if(!['passed','failed'].includes(result.outcome)||!Number.isSafeInteger(result.exit)){
+        observation.status='interrupted';
+        observation.interruption=observed;
+        await persist();
+        fail(`${request.id} ${result.outcome} (approved: ${budget.approvedMs??'not specified'} ms, effective: ${budget.effectiveMs} ms, signal: ${result.signal??result.runnerSignal??'none observed'}, cleanup: ${result.cleanup}); receipt preserved at ${outputFile}`);
+      }
+      const {command,exit,stdout,stderr,stdoutSha256,stderrSha256}=observed;
+      observation.checks.push({request,command,exit,stdout,stderr,stdoutSha256,stderrSha256,budget});
+      await persist();
+    }
+  } finally {
+    process.removeListener('SIGINT',onInterrupt);process.removeListener('SIGTERM',onTerminate);
+  }
+  if(cancel.signal.aborted){
+    observation.status='interrupted';
+    observation.interruption={outcome:'cancelled',runnerSignal:cancel.signal.reason,cleanup:'not-requested'};
+    await persist();
+    fail(`cancelled after checks; receipt preserved at ${outputFile}`);
   }
   if(!equal(await executionContext(verification,env,outputFile,invocationBinding),contextBefore)) {
     observation.status='context-changed';await persistAllocation(outputFile,observation);
