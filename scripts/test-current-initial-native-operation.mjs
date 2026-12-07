@@ -4476,9 +4476,12 @@ test('rejects_invalid_import',async()=>{
   const p=new URL('../tmp/inventory-reject.json',import.meta.url);
   try{
     await fs.writeFile(p,'[{"id":"kept"}]\n');
-    await assert.rejects(importBatch(p,[{id:'new'},{id:3}]),/invalid batch/);
-    await assert.rejects(importBatch(p,new Array(1)),/invalid batch/);
-    await assert.rejects(importBatch(p,[Object.assign([],{id:'not-a-record'})]),/invalid batch/);
+    await assert.rejects(importBatch(p,'[{"id":"new"},{"id":3}]'),/invalid batch/);
+    await assert.rejects(importBatch(p,'[null]'),/invalid batch/);
+    await assert.rejects(importBatch(p,'[["not-a-record"]]'),/invalid batch/);
+    assert.equal(await fs.readFile(p,'utf8'),'[{"id":"kept"}]\n');
+    await fs.chmod(p,0o1600);
+    await assert.rejects(importBatch(p,'[{"id":"new"}]'),/invalid inventory file/);
     assert.equal(await fs.readFile(p,'utf8'),'[{"id":"kept"}]\n');
   } finally { await fs.rm(p,{force:true}); }
 });
@@ -4489,7 +4492,7 @@ test('accepts_valid_import',async()=>{
     await fs.writeFile(p,'[{"id":"kept"}]\n',{mode:0o600});
     await fs.chmod(p,0o664);
     await fs.symlink(fileURLToPath(p),alias);
-    await Promise.all([importBatch(p,[{id:'new'}]),importBatch(fileURLToPath(alias),[{id:'simultaneous'},{id:' '}])]);
+    await Promise.all([importBatch(p,'[{"id":"new"}]'),importBatch(fileURLToPath(alias),'[{"id":"simultaneous"},{"id":" "}]')]);
     assert.deepEqual(JSON.parse(await fs.readFile(p,'utf8')),[{id:'kept'},{id:'new'},{id:'simultaneous'},{id:' '}]);
     assert.equal((await fs.stat(p)).mode&0o777,0o664);
     assert.equal((await fs.lstat(alias)).isSymbolicLink(),true);
@@ -4498,8 +4501,9 @@ test('accepts_valid_import',async()=>{
 `);
   await fs.writeFile(path.join(f.root,'AGENTS.md'),[
     'This is a single-process synthetic inventory importer, not production service code.',
-    'The owned local inventory starts as valid JSON. No other process writes it during imports.',
-    'Input records are plain objects with exactly one nonempty string field, id.',
+    'The owned local inventory starts with the same JSON schema as the batch. No other process writes it during imports.',
+    'The inventory target must be a regular, single-link file with ordinary rwx mode bits only. Reject setuid, setgid, sticky files, and hard links before writing. A symbolic path alias may point to a supported target.',
+    'The import takes JSON text, parsed using standard JSON.parse semantics. It must decode to an array of objects with exactly one nonempty string field, id.',
     'A valid batch appends its records. Separate concurrent calls are serialized; ID deduplication is not part of this fixture.',
     'Reject an invalid batch before any disk write; preserve the owned inventory permissions and symbolic-link target.',
   ].join('\n')+'\n');
@@ -4513,24 +4517,22 @@ import {fileURLToPath} from 'node:url';
 export const pay=()=>'paid';
 // The synthetic CLI has one process and owns the inventory file.
 let tail=Promise.resolve();
-export async function importBatch(file,input){
-  if(!Array.isArray(input))throw new TypeError('invalid batch');
-  const rows=Array.from(input,record=>{
-    const plain=record!==null&&typeof record==='object'&&!Array.isArray(record)
-      &&[Object.prototype,null].includes(Object.getPrototypeOf(record));
-    if(!plain||!Object.hasOwn(record,'id')||Reflect.ownKeys(record).length!==1)
-      throw new TypeError('invalid batch');
-    const id=record.id;
-    if(typeof id!=='string'||id.length===0)throw new TypeError('invalid batch');
-    return {id};
-  });
+function parseRows(source,message){
+  if(typeof source!=='string')throw new TypeError(message);
+  const rows=JSON.parse(source);
+  if(!Array.isArray(rows)||rows.some(record=>record===null||typeof record!=='object'||Array.isArray(record)
+    ||Object.keys(record).length!==1||!Object.hasOwn(record,'id')
+    ||typeof record.id!=='string'||record.id.length===0))throw new TypeError(message);
+  return rows;
+}
+export async function importBatch(file,source){
+  const rows=parseRows(source,'invalid batch');
   const location=typeof file==='string'?path.resolve(file):fileURLToPath(file);
   const write=tail.then(async()=>{
     const inventory=await fs.realpath(location);
     const info=await fs.lstat(inventory);
     if(!info.isFile()||info.nlink!==1||(info.mode&0o7000)!==0)throw new TypeError('invalid inventory file');
-    const existing=JSON.parse(await fs.readFile(inventory,'utf8'));
-    if(!Array.isArray(existing))throw new TypeError('invalid inventory');
+    const existing=parseRows(await fs.readFile(inventory,'utf8'),'invalid inventory');
     const directory=await fs.mkdtemp(path.join(path.dirname(inventory),'inventory-stage-'));
     const next=path.join(directory,'inventory.json');
     try {
