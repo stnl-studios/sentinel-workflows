@@ -1,0 +1,42 @@
+# Verify an already-provisioned SQL Server
+
+This optional recipe targets one approved, already provisioned server from the
+independent verifier. It needs network access to the reviewed endpoint, not a
+Docker socket. Provision separately with explicit authorization. Do not probe
+other endpoints, retry in a less restricted context or change network policy.
+
+- Bind a direct TCP hostname or IPv4 address, explicit port, expected SQL
+  Server instance name, database and SQL login in the reviewed Plan and Task.
+  The operator provides the target. Do not use a listener, DSN, arbitrary
+  connection string or TLS exception. The endpoint's certificate must match
+  that name/address and be trusted by the verifier.
+- Copy the [helper](external-sql-check.py) into the workspace and bind the copy
+  and assertion file as typed inputs in both Plan and Task. Use approved
+  Python with pyodbc and Microsoft ODBC Driver 18 already present. Inject
+  SQLCMDPASSWORD through the authorized verifier secret channel, never as an
+  argument or in Plan/Task, transcript or report. This profile rejects a
+  closing brace or control characters in passwords. Disable driver tracing.
+- Use a least-privileged login. Review a single UTF-8 T-SQL batch limited to
+  assertions in the approved database. It must return exactly one integer
+  row with value 1. No provisioning, explicit commits, database switching,
+  cross-database calls or external calls. The helper is not a T-SQL sandbox:
+  enforce the allowed access through SQL permissions. Use --require-select
+  to prove SELECT access to a named schema.object when the check requires it.
+
+Example check (adapt the typed paths and approved names):
+
+~~~json
+{"id":"verification-01","executable":{"literal":"python3"},"args":[{"literal":"-I"},{"literal":"-B"},{"file":{"kind":"input","path":"../../../../verification/external-sql-check.py"}},{"literal":"--host"},{"literal":"verify-db.example.invalid"},{"literal":"--port"},{"literal":"1433"},{"literal":"--database"},{"literal":"DisposableFixture"},{"literal":"--login"},{"literal":"fixture_verifier"},{"literal":"--expected-server"},{"literal":"VERIFYDB"},{"literal":"--require-select"},{"literal":"dbo.FixtureItems"},{"literal":"--check"},{"file":{"kind":"input","path":"../../../../verification/assert-import.sql"}}],"inputs":[]}
+~~~
+
+The read-only readiness probe and assertion are one check on the same
+authenticated SQL session. A failed prerequisite cannot launch the assertion,
+including during Final QA, which may select that individual check. The helper
+uses a five-second login timeout and five-second probe timeout within the
+existing outer recipe timeout. It rolls back and closes the session; restrictive
+credentials still matter and interruption can prevent cleanup confirmation.
+
+Diagnostics distinguish endpoint/TLS failure, missing permission, wrong target
+and missing client. Unknown errors remain unclassified rather than reporting
+success or exposing raw driver output. Unrelated recipes and the separate
+optional Docker SQL integration gate are unchanged.
