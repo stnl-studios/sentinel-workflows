@@ -44,6 +44,9 @@ test('installed workflow consumers carry the same bounded coordination contract'
     assert.match(body, /Missing manual QA[^.]*visibly pending with a reason/u);
     assert.match(body, /Generation does not count as execution/u);
     assert.match(body, /Do not rerun a recipe merely to recover/u);
+    assert.match(body, /one bounded native lookup/u);
+    assert.match(body, /Absence is not termination/u);
+    assert.match(body, /clean checkout without the old handle is an inspection or documentary handoff/u);
     assert.match(body, /Unknown historical approval, consumption or evidence stays unknown/u);
   }
 });
@@ -71,6 +74,9 @@ test('public instructions distinguish continuation from lifecycle RESUME and CLO
   const prompt = await read('docs/workflow-continue-example.md');
   assert.match(prompt, /handle existente/u);
   assert.match(prompt, /Pare antes do CLOSE/u);
+  assert.match(prompt, /não prova que ele encerrou/u);
+  assert.match(prompt, /Import results JSON/u);
+  assert.match(prompt, /A importação não executa testes nem altera o aceite com evidência/u);
 });
 
 test('the existing producer can retain an exact final-QA observation without importing or rerunning a rejected batch', async (t) => {

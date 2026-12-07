@@ -2275,6 +2275,30 @@ test('initialization rejection retains available stderr even while the codec rem
   assert.equal(w.sent.length, 1);
 });
 
+test('owned wire can fence exact review threads while retaining history reads, without claiming a host fence',async t=>{
+  const w=wire(t),independent=wire(t),ids=[parent,child];
+  assert.throws(()=>w.rpc.fenceThreadsForReadback([parent,parent]),/invalid readback fence identity/u);
+  const original=w.rpc.request('turn/start',{threadId:child});
+  assert.throws(()=>w.rpc.fenceThreadsForReadback(ids),/original native mutation is pending/u);
+  w.input.write(JSON.stringify({id:w.sent[0].id,result:{turn:{id:'original'}}})+'\n');
+  await original;
+  const fence=w.rpc.fenceThreadsForReadback(ids);
+  assert.deepEqual(fence,{kind:'connection-readback-fence',threadIds:ids,exclusiveHost:false});
+  await assert.rejects(w.rpc.request('turn/start',{threadId:child}),{code:'NATIVE_ORIGINAL_THREAD_FENCED'});
+  await assert.rejects(w.rpc.request('thread/resume',{threadId:parent}),{code:'NATIVE_ORIGINAL_THREAD_FENCED'});
+  await assert.rejects(w.rpc.request('turn/start',{}),{code:'NATIVE_ORIGINAL_THREAD_FENCED'});
+  assert.equal(w.sent.length,1,'blocked calls must not cross the owned transport');
+  const reading=w.rpc.request('thread/read',{threadId:child,includeTurns:true});
+  const other=w.rpc.request('turn/start',{threadId:'different-authorized-thread'});
+  w.input.write(JSON.stringify({id:w.sent[1].id,result:{thread:{id:child}}})+'\n');
+  w.input.write(JSON.stringify({id:w.sent[2].id,result:{turn:{id:'foreign-unrelated'}}})+'\n');
+  assert.equal((await reading).thread.id,child);
+  assert.equal((await other).turn.id,'foreign-unrelated');
+  const otherConnection=independent.rpc.request('turn/start',{threadId:child});
+  independent.input.write(JSON.stringify({id:independent.sent[0].id,result:{turn:{id:'second-client-outside-fence'}}})+'\n');
+  assert.equal((await otherConnection).turn.id,'second-client-outside-fence');
+});
+
 test('S2 JSONL correlates out-of-order replies, ignores completion notifications and preserves UTF-8', async t => {
   const w = wire(t), a = w.rpc.request('thread/read', { threadId: child }), b = w.rpc.request('skills/list', {});
   w.input.write(JSON.stringify({ method: 'turn/completed', params: { threadId: child } }) + '\n');

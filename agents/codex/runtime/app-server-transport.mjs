@@ -120,7 +120,7 @@ function rpcRejection(method, value, threadId) {
   const detail = code === null && description === 'omitted' ? '' : ` (RPC ${code ?? 'unknown'}: ${description})`;
   // This marker is stricter than the diagnostic categories: exact server
   // prefix, scoped request and ENOENT only. Never defer a permission failure.
-  const scoped = method === 'thread/turns/list' && typeof threadId === 'string' && threadId.length <= 256;
+  const scoped = (method === 'thread/turns/list' || method === 'thread/read') && typeof threadId === 'string' && threadId.length <= 256;
   const initialHistoryUnavailable = scoped && !/permission denied|operation not permitted/iu.test(value?.message ?? '')
     && ((code === -32600 && prefix === `thread ${threadId.toLowerCase()} is not materialized yet; thread/turns/list is unavailable before first user message`)
       || (code === -32603 && initialRolloutMetadataPending(rawPrefix, threadId.toLowerCase()))
@@ -198,6 +198,8 @@ export function appServerRpc({ input, output, diagnostics = null, timeoutMs = 30
   const methods = new Set(['initialize', 'skills/extraRoots/set', 'skills/list', 'thread/start',
     'thread/resume', 'turn/start', 'thread/read', 'thread/turns/list', 'thread/items/list', 'experimentalFeature/list']);
   let nextId = 1, buffer = '', closed = null;
+  const readOnlyThreads=new Set();
+  const threadMutation=method=>method==='thread/resume'||method==='turn/start';
   let measurementObserver = null;
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   function stop(error) {
@@ -284,14 +286,28 @@ export function appServerRpc({ input, output, diagnostics = null, timeoutMs = 30
       return { get failed() { return observer.failed; },
         close() { if (measurementObserver === observer) measurementObserver = null; } };
     },
+    // Defense in depth for this *owned connection*, not host-wide custody.
+    // An independent connection/process is not fenced by this method.
+    fenceThreadsForReadback(threadIds) {
+      if(closed)throw closed;
+      requireThat(Array.isArray(threadIds)&&threadIds.length===2&&new Set(threadIds).size===2
+        &&threadIds.every(threadId=>id(threadId)&&threadId.length<=256),'invalid readback fence identity');
+      const target=new Set(threadIds);
+      requireThat(![...pending.values()].some(entry=>threadMutation(entry.method)
+        &&(entry.threadId===null||target.has(entry.threadId))),'an original native mutation is pending');
+      for(const threadId of target)readOnlyThreads.add(threadId);
+      return Object.freeze({kind:'connection-readback-fence',threadIds:Object.freeze([...target]),exclusiveHost:false});
+    },
     request(method, params) {
       if (closed) return Promise.reject(closed);
       if (!methods.has(method)) return Promise.reject(fail('RPC method outside adapter scope'));
+      const target=typeof params?.threadId==='string'&&params.threadId.length<=256?params.threadId:null;
+      if(threadMutation(method)&&readOnlyThreads.size>0&&(!target||readOnlyThreads.has(target)))
+        return Promise.reject(fail('original native thread is fenced on this connection','NATIVE_ORIGINAL_THREAD_FENCED'));
       const requestId = nextId++;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => stop(fail(`RPC timeout for ${method}; effect uncertain`)), timeoutMs);
-        pending.set(requestId, { resolve, reject, timer, method,
-          threadId: typeof params?.threadId === 'string' && params.threadId.length <= 256 ? params.threadId : null });
+        pending.set(requestId, { resolve, reject, timer, method,threadId:target });
         try { send({ id: requestId, method, params }); } catch (error) { stop(error); }
       });
     },

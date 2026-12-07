@@ -10,7 +10,7 @@ import {installCurrentInitial} from './fixtures/synthetic-preparation-approval.m
 import {inspectCurrentExecution} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-reader.mjs';
 import {resolveCurrentExecutionContext} from '../skills/workflows/stnl-slice-executor/runtime/execution-state.mjs';
 import {projectInitialPreparation} from '../skills/workflows/stnl-slice-executor/runtime/execution-preparation-current.mjs';
-import {begin,reserveDispatch,bindNative} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
+import {begin,reserveDispatch,bindNative,resume,publish} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
 import {assertCompletedRunnerReceipt} from '../skills/workflows/stnl-slice-executor/runtime/runner-verification.mjs';
 
 const oneHour=3_600_000;
@@ -99,7 +99,7 @@ async function prepare(t,operation,mode) {
   const env={...process.env};
   delete env.STNL_VERIFICATION_HOST_CAP_MS;
   if(mode==='cap')env.STNL_VERIFICATION_HOST_CAP_MS='900000';
-  return {output,root:image.f.root,invocation:()=>launch(cli,['verify-native','--origin-file',dispatch.originFile],env)};
+  return {handle:start.handle,agent,output,root:image.f.root,invocation:()=>launch(cli,['verify-native','--origin-file',dispatch.originFile],env)};
 }
 
 for(const operation of ['EXECUTE_SLICE','VALIDATE_SLICE']){
@@ -116,7 +116,7 @@ for(const operation of ['EXECUTE_SLICE','VALIDATE_SLICE']){
   });
 
   test(`${operation}: lower reported host cap prevents command launch`,async t=>{
-    const {output,root,invocation}=await prepare(t,operation,'cap');
+    const {handle,output,root,invocation}=await prepare(t,operation,'cap');
     const {exit,stderr,stdout}=await invocation().done;
     assert.equal(exit,1);assert.match(stdout+stderr,/900000 ms cannot honor 3600000 ms/u);
     const result=await read(output);
@@ -125,12 +125,19 @@ for(const operation of ['EXECUTE_SLICE','VALIDATE_SLICE']){
     assert.equal(result.interruption.budget.effectiveMs,null);
     assert.deepEqual(result.checks,[]);
     assert.equal(result.interruption.stdout,'');
+    if(operation==='VALIDATE_SLICE') {
+      const stopped=await resume(handle);
+      assert.equal(stopped.nextAction,'stop-and-diagnose');
+      assert.deepEqual(stopped.evidence,{state:'verification-blocked',verdict:'not-captured',mayReplay:false});
+      await assert.rejects(publish(handle));
+    }
+
     await assert.rejects(fs.access(path.join(root,'cap-launch-sentinel')),error=>error.code==='ENOENT');
   });
 
   for(const mode of ['timeout','cancelled','signal','host-loss']){
     test(`${operation}: durable partial evidence for ${mode} and no replay`,{skip:process.platform==='win32'},async t=>{
-      const {output,invocation}=await prepare(t,operation,mode);
+      const {handle,agent,output,invocation}=await prepare(t,operation,mode);
       const unrelated=launch('-e',['setInterval(()=>{},1000)']);
       t.after(async()=>{unrelated.child.kill();await unrelated.done;});
       const runner=invocation();
@@ -173,6 +180,14 @@ for(const operation of ['EXECUTE_SLICE','VALIDATE_SLICE']){
       }
       assert.throws(()=>assertCompletedRunnerReceipt(partial,{verification:partial.verification}),/did not conclude/u);
       await assert.rejects(fs.access(path.join(path.dirname(output),'round-1.observation.json')),error=>error.code==='ENOENT');
+      if(operation==='VALIDATE_SLICE') {
+        const state=mode==='host-loss'?'incomplete-or-running':'verification-interrupted';
+        const interruptedReview=await resume(handle,{agentProbe:{agentId:agent,round:1,status:'unreachable'}});
+        assert.equal(interruptedReview.nextAction,'stop-and-diagnose');
+        assert.deepEqual(interruptedReview.evidence,{state,verdict:'not-captured',mayReplay:false});
+        if(mode!=='host-loss')assert.equal((await resume(handle)).nextAction,'stop-and-diagnose');
+        await assert.rejects(publish(handle));
+      }
       const saved=await fs.readFile(output);
       const replay=await invocation().done;
       assert.equal(replay.exit,1);assert.match(replay.stdout+replay.stderr,/never replay/u);

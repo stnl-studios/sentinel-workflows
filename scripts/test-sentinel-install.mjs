@@ -85,7 +85,16 @@ test("clean install includes all workflow and domain skills plus native platform
     assert.doesNotMatch(installedRelative, /(?:package-lock\.json|package\.json|validation-runner\.mjs|runner-broker\.mjs)/u);
     assert.doesNotMatch(installedRelative, /(?:benchmarks?|sdk|app-server)/iu);
     for (const relative of operation.sourceFiles?.keys() ?? []) {
-      assert.doesNotMatch(operation.sourceFiles.get(relative).toString("utf8"), /\bcommand_execution\b|App Server|benchmark/iu);
+      const source=operation.sourceFiles.get(relative).toString("utf8");
+      assert.doesNotMatch(source, /\bcommand_execution\b|benchmark/iu);
+      // The packaged bridge can observe an already-owned native channel. Do
+      // not admit the development launcher, socket, or provider into installs.
+      const readback=operation.name==="stnl-slice-quality-manager"&&[
+        "runtime/native-interrupted-formal-inputs.mjs","runtime/native-interruption-readback.mjs","runtime/native-independent-review-readback.mjs",
+      ].includes(relative);
+      const readbackGuide=operation.name==="stnl-slice-quality-manager"&&relative==="SKILL.md";
+      if(!readback&&!readbackGuide)assert.doesNotMatch(source,/App Server/iu);
+      if(readback)assert.doesNotMatch(source,/node:child_process|thread\/(?:start|resume)|turn\/start|app-server-transport/iu);
       assert.doesNotMatch(relative, /(?:^|\/)(?:benchmarks?|node_modules|maintenance|evals|sdk|app-server)(?:\/|$)|(?:^|\/)runtime\/test(?:\/|$)/iu);
       assert.doesNotMatch(relative, /^(?:runtime\/runner-command-events\.mjs|runtime\/runner-validate-response\.schema\.json)$/u);
     }

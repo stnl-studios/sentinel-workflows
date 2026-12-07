@@ -1,3 +1,4 @@
+import {applyInstallPlan,buildInstallPlan} from './sentinel-install.mjs';
 import {nativeBindPrompt,stagePrompt} from '../benchmarks/sentinel/bench/workflow.mjs';
 import {installNativeHandoffAlias,stageObservedBind} from '../benchmarks/sentinel/bench/native-observed-bind.mjs';
 import {nativeReceiptScope} from '../benchmarks/sentinel/bench/native-operation-receipt.mjs';
@@ -21,7 +22,7 @@ import {resolveCurrentExecutionContext} from '../skills/workflows/stnl-slice-exe
 import {inspectCurrentExecution,captureCurrentExecution,captureCurrentActiveExecution} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-reader.mjs';
 import {inspectCurrentExecution as inspectQualityExecution} from '../skills/workflows/stnl-slice-quality-manager/runtime/execution-current-reader.mjs';
 import {recoverCurrentInitialPublication} from '../skills/workflows/stnl-slice-executor/runtime/install-current-initial.mjs';
-import {begin,reserveDispatch,bindNative,verifyNative,captureNative,validateNativeResponse,publish,normalize,normalizeSuccessor,resume,abort,prepareNativeContinuation,inspectEvidence} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
+import {begin,reserveDispatch,ownedFormalInitialDispatch,bindNative,verifyNative,captureNative,validateNativeResponse,publish,normalize,normalizeSuccessor,resume,abort,prepareNativeContinuation,prepareInterruptedFormalReview,prepareIndependentFormalReviewMaterial,bindIndependentFormalReviewMaterial,settleInterruptedFormalReview,inspectEvidence} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
 import {payload as initialPayload} from './fixtures/current-initial-evidence.mjs';
 import {parseSemanticExecutionPayload,formalRecoveryBudget} from '../skills/workflows/stnl-slice-executor/runtime/runner-result-contract.mjs';
 import {applyPayload} from './fixtures/current-findings-evidence.mjs';
@@ -39,7 +40,7 @@ const run=promisify(execFile);
 const repo=path.resolve('.');
 const operationCli=path.join(repo,'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
 const digest=bytes=>`sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,scratchRoot=path.join(repo,'tmp')}={}) {
+async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
   const root=await fs.mkdtemp(path.join(scratchRoot,'stnl Initial test '));
   await run('git',['-C',root,'init','-q']);
   await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
@@ -89,7 +90,14 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
   }
 
   await fs.writeFile(path.join(root,'src/pay.test.mjs'),staleMode==='none'
-    ?'import test from "node:test";import assert from "node:assert/strict";import {pay} from "./pay.mjs";test("AC-001",()=>assert.equal(pay(),"paid"));\n'
+    ?'import test from "node:test";import assert from "node:assert/strict";import {pay} from "./pay.mjs";'
+      +(pauseFormalCheck?`import fs from "node:fs/promises";import {setTimeout as delay} from "node:timers/promises";
+        const control=name=>new URL("../tmp/"+name,import.meta.url);
+        test("AC-001",async()=>{if(await fs.stat(control("pause-formal")).catch(()=>null)){
+          await fs.appendFile(control("formal-entered"),"entered\\n");
+          for(let n=0;n<500;n++){if(await fs.stat(control("release-formal")).catch(()=>null))break;await delay(30);}
+          assert.ok(await fs.stat(control("release-formal")));}assert.equal(pay(),"paid");});
+      `:'test("AC-001",()=>assert.equal(pay(),"paid"));\n')
     :`import test from "node:test";import fs from "node:fs";test("AC-001",()=>{const file=new URL("./pay.mjs",import.meta.url);${staleMode==='once'?'if(!fs.existsSync(file))':''}fs.appendFileSync(file,"// verifier mutation\\n");});\n`);
   if(independentAreas){await fs.mkdir(path.join(root,'other'));await fs.copyFile(path.join(root,'src/pay.test.mjs'),path.join(root,'other/pay.test.mjs'));}
   if(blockedInput){await fs.mkdir(path.join(root,'docs'));await fs.writeFile(path.join(root,'docs/qa.html'),'QA pending\n');}
@@ -608,6 +616,705 @@ for(const skill of ['stnl-slice-executor','stnl-slice-quality-manager'])test(`B-
   const dispatch=JSON.parse((await run(process.execPath,[cli,'reserve-dispatch','--handle',handle,
     '--response-variant','stnl-current-native-judgment-v1'])).stdout);
   const request=JSON.parse(await fs.readFile(dispatch.requestFile));assert.equal(Object.hasOwn(request,'terminal'),false);
+});
+
+test('owned formal launch proves pre-dispatch and permits only one provider intent',async t=>{
+  const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  const approved=await inspectCurrentExecution(f.specPath);
+  const {handle}=await begin({specPath:f.specPath,slice:'slice-01',operation:'VALIDATE_SLICE',expectedActivationId:approved.activationId});
+  const contractSha256='sha256:'+'a'.repeat(64), opts={contractSha256};
+  const owned=()=>ownedFormalInitialDispatch(handle,opts);
+  assert.deepEqual(await owned(),{state:'reserve-owned-initial'});
+  await assert.rejects(ownedFormalInitialDispatch({...handle,ownershipToken:'foreign'},opts),{code:'OWNER_MISMATCH'});
+  const dispatch=await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1',ownedLaunchContractSha256:contractSha256});
+  const bytes=await fs.readFile(dispatch.originFile);
+  assert.equal((await owned()).state,'resume-owned-before-send');
+  assert.equal((await resume(handle)).nextAction,'resume-owned-launch');
+  assert.deepEqual(await owned(),await owned());
+  assert.deepEqual(await fs.readFile(dispatch.originFile),bytes);
+  await assert.rejects(bindNative(handle,'legacy-agent'),{code:'OWNER_UNCERTAIN'});
+  await assert.rejects(ownedFormalInitialDispatch(handle,{contractSha256:'sha256:'+'b'.repeat(64)}),{code:'OWNER_MISMATCH'});
+  const {workspace}=await resolveCurrentExecutionContext(f.specPath);
+  const {withExecutionPublicationLock}=await import('../skills/workflows/stnl-slice-executor/runtime/execution-publication.mjs');
+  await withExecutionPublicationLock(workspace,async()=>{
+    await assert.rejects(ownedFormalInitialDispatch(handle,{...opts,claim:true}),/lock already exists/u);
+  });
+  const p=path.join(f.root,'src/pay.mjs'),prior=await fs.readFile(p);
+  await fs.appendFile(p,'// Work changed beyond the reservation\n');
+  await assert.rejects(ownedFormalInitialDispatch(handle,{...opts,claim:true}),e=>e.code==='EVIDENCE_STALE'||e.code==='STALE_BASE');
+  await fs.writeFile(p,prior);
+  const claim=()=>ownedFormalInitialDispatch(handle,{...opts,claim:true});
+  const concurrent=await Promise.allSettled([claim(),claim()]);
+  assert.equal(concurrent.filter(r=>r.status==='fulfilled'&&r.value.mayDispatch).length,1);
+  assert.deepEqual(await claim(),{state:'provider-request-uncertain',mayDispatch:false});
+  assert.deepEqual(await owned(),await claim());
+  assert.equal((await resume(handle)).phase,'owned-dispatch-uncertain');
+  assert.equal((await resume(handle)).nextAction,'stop-and-diagnose');
+  assert.deepEqual(await fs.readFile(dispatch.originFile),bytes);
+  await assert.rejects(bindNative(handle,'legacy-agent'),{code:'OWNER_UNCERTAIN'});
+  await assert.rejects(reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'}),{code:'OWNER_UNCERTAIN'});
+});
+
+test('owned launcher cannot adopt a legacy reservation as never sent',async t=>{
+  const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  const approved=await inspectCurrentExecution(f.specPath);
+  const {handle}=await begin({specPath:f.specPath,slice:'slice-01',operation:'VALIDATE_SLICE',expectedActivationId:approved.activationId});
+  await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'});
+  assert.deepEqual(await ownedFormalInitialDispatch(handle,{claim:true,contractSha256:'sha256:'+'a'.repeat(64)}),
+    {state:'owner-not-registered-for-optional-launch',mayDispatch:false});
+  assert.equal((await bindNative(handle,'ordinary-native-agent')).phase,'running');
+});
+
+test('an interrupted formal bind finishes only the original agent and never repeats dispatch',async t=>{
+  const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  const {handle}=await begin({specPath:f.specPath,slice:'slice-01',operation:'VALIDATE_SLICE',
+    expectedActivationId:(await inspectCurrentExecution(f.specPath)).activationId});
+  assert.equal((await resume(handle)).nextAction,'reserve-dispatch');
+  const dispatch=await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'});
+  const agent='/root/original-reviewed-check';
+  await assert.rejects(bindNative(handle,agent,{checkpoint:stage=>{
+    if(stage==='native-claim-written')throw Object.assign(Error('controlled bind journal write failure'),{code:'EACCES'});
+  }}),{code:'EACCES'});
+  const dir=path.dirname(dispatch.originFile);
+  const claim=path.join(dir,'round-1.claim.json'),agentFile=path.join(dir,'round-1.agent.json');
+  const readProof=async()=>Promise.all([agentFile,claim].map(async file=>({bytes:await fs.readFile(file),ino:(await fs.stat(file)).ino})));
+  const proof=await readProof();
+  const state=await resume(handle);
+  assert.equal(state.phase,'dispatch-reserved');
+  assert.equal(state.agentId,agent);
+  assert.equal(state.round,1);
+  await assert.rejects(reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'}));
+  await assert.rejects(bindNative(handle,'/root/replacement'),{code:'OWNER_MISMATCH'});
+  await assert.rejects(fs.stat(path.join(dir,'round-1.verification.json')),{code:'ENOENT'});
+  await fs.rename(claim,claim+'.hold');
+  assert.equal((await resume(handle)).nextAction,'stop-and-diagnose');
+  await assert.rejects(bindNative(handle,agent),{code:'OWNER_UNCERTAIN'});
+  await fs.rename(claim+'.hold',claim);
+  const {context}=await resolveCurrentExecutionContext(f.specPath);
+  await assert.rejects(bindNative(handle,agent,{providerBinding:{parentThreadId:'new',parentTurnId:'new1',
+    agentThreadId:'new-child',childTurnId:'new-c1',agentPath:agent,cwd:context.productRoot}}),{code:'OWNER_MISMATCH'});
+  const result=await bindNative(handle,agent);
+  assert.equal(result.recovery,'original-native-bind');
+  assert.equal(result.nextAction,'await-same-agent');
+  assert.deepEqual(await readProof(),proof);
+  assert.equal((await resume(handle)).agentId,agent);
+  await assert.rejects(bindNative(handle,agent),{code:'OWNER_UNCERTAIN'});
+  assert.equal((await verifyNative(dispatch.originFile)).status,'completed');
+  assert.ok((await fs.readdir(dir)).every(name=>!name.startsWith('round-2.')));
+});
+
+test('hard-killed bind retakes only the matching dead common lease without replay',async t=>{
+  const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  const {handle}=await begin({specPath:f.specPath,slice:'slice-01',operation:'VALIDATE_SLICE',
+    expectedActivationId:(await inspectCurrentExecution(f.specPath)).activationId});
+  const dispatch=await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'});
+  const agent='/root/original-dead-publisher-fixture';
+  const marker=path.join(f.root,'tmp','bind-checkpoint-ready');
+  const handleFile=path.join(f.root,'tmp','bind-recovery-handle.json');
+  await fs.writeFile(handleFile,JSON.stringify(handle));
+  const script='import fs from "node:fs/promises"; import {bindNative} from '+JSON.stringify(operationCli)
+    +'; await bindNative(JSON.parse(process.argv[1]),process.argv[2],{checkpoint:async phase=>{if(phase==="native-claim-written"){'
+    +'await fs.writeFile(process.argv[3],"ready"); await new Promise(resolve=>setTimeout(resolve,30000));}}});';
+  const child=execFile(process.execPath,['--input-type=module','-e',script,JSON.stringify(handle),agent,marker]);
+  t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');});
+  const exit=new Promise((resolve,reject)=>{child.once('exit',(code,signal)=>resolve({code,signal}));child.once('error',reject);});
+  await Promise.race([(async()=>{for(let n=0;n<300;n++){
+    if(await fs.readFile(marker,'utf8').catch(e=>{if(e.code==='ENOENT')return null;throw e;})==='ready')return;
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }throw Error('bind failed to reach exact checkpoint');})(),exit.then(result=>{throw Error('bind exited early: '+JSON.stringify(result));})]);
+  await assert.rejects(bindNative(handle,agent),/common lease recovery owner is alive/u);
+  const opRoot=path.dirname(dispatch.originFile);
+  const lease=JSON.parse(await fs.readFile(path.join(opRoot,'owner.json'))).commonLease.lockPath;
+  const leaseBytes=await fs.readFile(lease),leaseInode=(await fs.stat(lease)).ino;
+  child.kill('SIGKILL');
+  assert.deepEqual(await exit,{code:null,signal:'SIGKILL'});
+  await assert.rejects(bindNative(handle,'/root/stand-in'),/not the recorded owner/u);
+  const requestBytes=await fs.readFile(dispatch.requestFile);
+  await fs.appendFile(dispatch.requestFile,' ');
+  await assert.rejects(bindNative(handle,agent),{code:'OWNER_MISMATCH'});
+  assert.deepEqual(await fs.readFile(lease),leaseBytes);
+  assert.equal((await fs.stat(lease)).ino,leaseInode);
+  assert.equal((await fs.stat(lease)).nlink,1);
+  await fs.writeFile(dispatch.requestFile,requestBytes);
+  const agentFile=path.join(opRoot,'round-1.agent.json');
+  const actorInode=(await fs.stat(agentFile)).ino;
+  const result=await run(process.execPath,[operationCli,'bind-native','--handle',handleFile,'--agent-id',agent]);
+  assert.equal(JSON.parse(result.stdout).recovery,'original-native-bind');
+  assert.equal((await fs.stat(agentFile)).ino,actorInode);
+  await assert.rejects(fs.stat(lease),{code:'ENOENT'});
+  assert.equal((await resume(handle)).agentId,agent);
+  const proof=path.join(opRoot,'round-1.verification.json');
+  await assert.rejects(fs.stat(proof),{code:'ENOENT'});
+  assert.equal((await verifyNative(dispatch.originFile)).status,'completed');
+  assert.ok((await fs.readdir(opRoot)).every(name=>!name.startsWith('round-2.')));
+});
+
+test('abandoned formal verifier diagnosis preserves receipts and only routes the original result',async t=>{
+  const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  const prior=await inspectCurrentExecution(f.specPath);
+  const {handle}=await begin({specPath:f.specPath,slice:'slice-01',operation:'VALIDATE_SLICE',expectedActivationId:prior.activationId});
+  const dispatch=await reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'});
+  const agentId='/root/formal-recovery-probe';
+  const {context:{productRoot:cwd}}=await resolveCurrentExecutionContext(f.specPath);
+  const providerBinding={parentThreadId:'native-parent',parentTurnId:'parent-turn',agentThreadId:'native-reviewer',
+    childTurnId:'review-turn',agentPath:agentId,cwd};
+  const operation={agentId,round:1,dispatchId:dispatch.dispatchId,
+    operationAttemptId:JSON.parse(await fs.readFile(dispatch.originFile,'utf8')).owner.operationAttemptId,cwd};
+  await bindNative(handle,agentId,{providerBinding});
+  assert.equal((await resume(handle,{agentProbe:{agentId,round:1,status:'live'}})).nextAction,'await-same-agent');
+  const missing=await resume(handle,{agentProbe:{agentId,round:1,status:'unreachable'}});
+  assert.equal(missing.phase,'native-diagnosis-required');
+  assert.equal(missing.mayReplay,false);
+  assert.equal(missing.captureSource,null);
+  assert.deepEqual(missing.evidence,{state:'not-observed',verdict:'not-captured',mayReplay:false});
+  const measured=await verifyNative(dispatch.originFile);
+  const root=path.dirname(dispatch.originFile);
+  const before=await Promise.all((await fs.readdir(root)).sort().map(async name=>[name,await fs.readFile(path.join(root,name))]));
+  const handleFile=path.join(f.root,'probe-handle.json');
+  const probeFile=path.join(f.root,'probe.json');
+  await fs.writeFile(handleFile,JSON.stringify(handle));
+  for(const [status,nextAction] of [['live','await-same-agent'],['unreachable','stop-and-diagnose'],
+    ['ended-without-verdict','stop-and-diagnose'],['verdict-available','capture-native']]) {
+    await fs.writeFile(probeFile,JSON.stringify({agentId,round:1,status}));
+    const {stdout}=await run(process.execPath,[operationCli,'resume','--handle',handleFile,'--agent-probe-file',probeFile]);
+    const advisory=JSON.parse(stdout);
+    assert.equal(advisory.nextAction,nextAction);
+    assert.equal(advisory.phase,nextAction==='stop-and-diagnose'?'native-diagnosis-required':'running');
+    assert.equal(advisory.captureSource,'observation');
+    if(nextAction==='stop-and-diagnose') {
+      assert.equal(advisory.mayReplay,false);
+      assert.equal(advisory.evidence.state,'review-pending');
+      assert.equal(advisory.evidence.checkCount,measured.commands.length);
+      assert.equal(advisory.evidence.failedCheckCount,0);
+      assert.equal(advisory.evidence.verdict,'not-captured');
+      assert.equal(advisory.evidence.mayReplay,false);
+    }
+    assert.deepEqual(await resume(handle,{agentProbe:{agentId,round:1,status}}),advisory);
+  }
+  await assert.rejects(resume(handle,{agentProbe:{agentId:'/root/other',round:1,status:'unreachable'}}),{code:'OWNER_MISMATCH'});
+  await assert.rejects(resume(handle,{agentProbe:{agentId,round:1,status:'PASS'}}),{code:'INVALID_ARGUMENTS'});
+  assert.deepEqual(await Promise.all((await fs.readdir(root)).sort().map(async name=>[name,await fs.readFile(path.join(root,name))])),before);
+  assert.ok(measured.commands.length>0);
+  await assert.rejects(publish(handle));
+  await assert.rejects(reserveDispatch(handle,{responseVariant:'stnl-current-native-judgment-v1'}));
+  await assert.rejects(resume(handle,{agentProbe:{agentId,round:2,status:'ended-without-verdict'}}),{code:'OWNER_MISMATCH'});
+  const officialFile=path.join(f.root,'official-probe-result.json');
+  const result={status:'PASS',commands:measured.commands,evidence:'The independent assertion executed.',
+    findingReferences:'none',findingDispositions:'none',blockers:'none',unexpectedWorkspaceEffects:'none',
+    persistenceSummary:'No runner edits.'};
+  const official={agentId,status:'completed',
+    finalResponse:JSON.stringify({format:'stnl-current-native-judgment-v1',result,newFindings:[]})};
+  await fs.writeFile(officialFile,JSON.stringify(official));
+  const {fenceOwnedNativeInterruptedReviewer:fence}=await import('../agents/codex/runtime/native-interrupted-formal-inputs.mjs');
+  const fenceArgs={handle,providerBinding,operation};
+  let providerReads=0;
+  const verdictAvailable={request:async(method,{threadId})=>{
+    ++providerReads;
+    if(threadId===providerBinding.parentThreadId)
+      return {thread:{id:threadId,cwd,turns:[{id:providerBinding.parentTurnId,status:'completed',
+        items:[{type:'subAgentActivity',kind:'started',agentPath:agentId,agentThreadId:providerBinding.agentThreadId}]}]}};
+    return {thread:{id:threadId,cwd,parentThreadId:providerBinding.parentThreadId,
+      turns:[{id:providerBinding.childTurnId,status:'interrupted',
+        items:[{type:'agentMessage',phase:'final_answer',text:official.finalResponse}]}]}};
+  }};
+  await assert.rejects(fence(verdictAvailable,fenceArgs),{code:'OWNER_UNCERTAIN'});
+  assert.ok(providerReads>0);
+
+  const interrupt=stage=>async name=>{
+    if(name===stage)throw Object.assign(Error('controlled capture write obstruction'),{code:'EACCES'});
+  };
+  await assert.rejects(captureNative(handle,officialFile,{checkpoint:interrupt('round-1.response.json')}),{code:'EACCES'});
+  const previousReads=providerReads;
+  await assert.rejects(fence(verdictAvailable,fenceArgs),{code:'OWNER_MISMATCH'});
+  assert.equal(providerReads,previousReads,'the durable original capture wins before any provider read');
+  const staged=await resume(handle);
+  assert.equal(staged.phase,'capture-pending');
+  assert.equal(staged.nextAction,'capture-native');
+  const responseFile=path.join(root,'round-1.response.json');
+  const firstResponse=await fs.readFile(responseFile);
+  const firstIdentity=await fs.stat(responseFile);
+  await assert.rejects(publish(handle));
+  const foreignFile=path.join(f.root,'different-probe-result.json');
+  await fs.writeFile(foreignFile,JSON.stringify({...official,finalResponse:official.finalResponse+' '}));
+  await assert.rejects(captureNative(handle,foreignFile),{code:'OWNER_MISMATCH'});
+  const proofFile=path.join(root,'round-1.verification.json');
+  const originalProof=await fs.readFile(proofFile);
+  await fs.appendFile(proofFile,' ');
+  await assert.rejects(captureNative(handle,officialFile),{code:'OWNER_MISMATCH'});
+  await fs.writeFile(proofFile,originalProof);
+  await assert.rejects(captureNative(handle,officialFile,{checkpoint:interrupt('round-1.receipt.json')}),{code:'EACCES'});
+  assert.equal(Object.hasOwn(staged,'toolResultFile'),false);
+  const withRetained=await resume(handle);
+  assert.deepEqual(withRetained,{...staged,toolResultFile:path.join(root,'round-1.tool-result.json')});
+  const receiptFile=path.join(root,'round-1.receipt.json');
+  const firstReceipt=await fs.readFile(receiptFile);
+  const receiptIdentity=await fs.stat(receiptFile);
+  assert.equal((await captureNative(handle,withRetained.toolResultFile)).status,'PASS');
+  assert.deepEqual(await fs.readFile(responseFile),firstResponse);
+  assert.equal((await fs.stat(responseFile)).ino,firstIdentity.ino);
+  assert.deepEqual(await fs.readFile(receiptFile),firstReceipt);
+  assert.equal((await fs.stat(receiptFile)).ino,receiptIdentity.ino);
+  for(const [name,bytes] of before) {
+    if(/\.(observation|verification)\.json$/u.test(name))
+      assert.deepEqual(await fs.readFile(path.join(root,name)),bytes);
+  }
+  // A real killed process leaves the recorded common lease in place; a
+  // thrown checkpoint alone would release it in the normal finally path.
+  const marker=path.join(f.root,'permission-test-publication-ready');
+  const script='import fs from "node:fs/promises"; import {publish} from '+JSON.stringify(operationCli)
+    +'; await publish(JSON.parse(process.argv[1]),{checkpoint:async phase=>{if(phase==="after-activation"){'
+    +'await fs.writeFile(process.argv[2],"ready"); await new Promise(resolve=>setTimeout(resolve,30000));}}});';
+  const child=execFile(process.execPath,['--input-type=module','-e',script,JSON.stringify(handle),marker]);
+  t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');});
+  const exit=new Promise((resolve,reject)=>{child.once('exit',(code,signal)=>resolve({code,signal}));child.once('error',reject);});
+  await Promise.race([(async()=>{for(let n=0;n<300;n++){
+    if(await fs.readFile(marker,'utf8').catch(e=>{if(e.code==='ENOENT')return null;throw e;})==='ready')return;
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }throw Error('publisher failed to reach install checkpoint');})(),exit.then(result=>{throw Error('publisher exited before checkpoint: '+JSON.stringify(result));})]);
+  assert.equal((await resume(handle)).nextAction,'publish');
+  // A matched active lease still cannot be transferred.
+  await assert.rejects(publish(handle),/common lease recovery owner is alive/u);
+  child.kill('SIGKILL');
+  assert.deepEqual(await exit,{code:null,signal:'SIGKILL'});
+  assert.equal((await resume(handle)).nextAction,'publish');
+  const ownerState=JSON.parse(await fs.readFile(path.join(root,'owner.json')));
+  const leaseFile=ownerState.commonLease.lockPath;
+  const leaseBefore=await fs.readFile(leaseFile),leaseIdentity=await fs.stat(leaseFile);
+  const {context}=await resolveCurrentExecutionContext(f.specPath);
+  const planFile=path.join(context.logicalExecutionRoot,'plan.md');
+  const originalPlan=await fs.readFile(planFile);
+  await fs.appendFile(planFile,'\nsynthetic drift\n');
+  await assert.rejects(publish(handle),/cannot prove installed and retained trees/u);
+  assert.deepEqual(await fs.readFile(leaseFile),leaseBefore);
+  const leases=await fs.stat(leaseFile);
+  assert.equal(leases.ino,leaseIdentity.ino);
+  assert.equal(leases.nlink,1,'an invalid tree must fail before claiming the old lease');
+  await fs.writeFile(planFile,originalPlan);
+  const {stdout}=await run(process.execPath,[operationCli,'publish','--handle',handleFile]);
+  assert.equal(JSON.parse(stdout).publication,'confirmed');
+  await assert.rejects(fs.stat(leaseFile),{code:'ENOENT'});
+  assert.equal((await resume(handle)).nextAction,'none');
+  assert.ok((await fs.readdir(root)).every(name=>!name.startsWith('round-2.')));
+});
+
+for(const terminalVerdict of ['BLOCKED','PASS'])
+test(`owned Codex host joins original checks to a separate ${terminalVerdict} review`,async t=>{
+  const f=await fixture();t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  const priorPay='export const pay=()=>"before";\n';
+  await fs.writeFile(path.join(f.root,'src/pay.mjs'),priorPay);
+  await run('git',['-C',f.root,'add','src/pay.mjs']);
+  await run('git',['-C',f.root,'-c','user.name=Sentinel','-c','user.email=sentinel@example.invalid','commit','-qm','controlled before-image']);
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  const started=await begin({specPath:f.specPath,slice:'slice-01',operation:'VALIDATE_SLICE',
+    expectedActivationId:(await inspectCurrentExecution(f.specPath)).activationId});
+  const dispatch=await reserveDispatch(started.handle,{responseVariant:'stnl-current-native-judgment-v1'});
+  const agentId='/root/retained-check';
+  const {context}=await resolveCurrentExecutionContext(f.specPath);
+  const cwd=context.productRoot;
+  const operation={agentId,round:1,dispatchId:dispatch.dispatchId,operationAttemptId:started.owner.operationAttemptId,cwd};
+  const providerBinding={parentThreadId:'p',parentTurnId:'p1',agentPath:agentId,agentThreadId:'c',childTurnId:'c1',cwd};
+  const installedHome=path.join(f.root,'tmp','paired-native-home');
+  await fs.mkdir(installedHome);
+  const installation=await buildInstallPlan({repositoryRoot:repo,home:installedHome,targets:['codex','claude']});
+  assert.equal((await applyInstallPlan(installation)).blocked,false);
+  const installed=target=>path.join(installedHome,`.${target}/skills/stnl-slice-quality-manager/runtime/execution-current-operation.mjs`);
+  const execInstalled=async (target,command,...flags)=>JSON.parse((await run(process.execPath,[installed(target),command,...flags],{
+    cwd:f.root,env:{...process.env,HOME:installedHome},
+  })).stdout);
+  const selectedClient=terminalVerdict==='PASS'?'codex':'claude';
+  const otherClient=selectedClient==='codex'?'claude':'codex';
+  // The simulated wire is not a live Codex/Claude login. Exercise the
+  // delivered Codex readback boundary from an actual isolated install.
+  const bridge=path.join(path.dirname(installed('codex')),'native-interrupted-formal-inputs.mjs');
+  const {inspectNativeInterruptedFormalInputs:inspect,fenceOwnedNativeInterruptedReviewer:fence,bindOwnedCodexFormalReviewer:bindFromHost,
+    retainOwnedIndependentReview:retainReview}=await import(pathToFileURL(bridge).href);
+  const args={handle:started.handle,providerBinding,operation};
+  let calls=0,interrupt=false,ambiguousChild=false,parentStatus='completed';
+  const rpc={request:async(method,{threadId,includeTurns})=>{
+    assert.equal(method,'thread/read');assert.equal(includeTurns,true);calls++;
+    if(threadId==='p')return {thread:{id:'p',cwd,turns:[{id:'p1',status:parentStatus,items:[
+      {type:'subAgentActivity',kind:'started',agentPath:agentId,agentThreadId:'c'}]}]}};
+    assert.equal(threadId,'c');
+    return {thread:{id:'c',parentThreadId:'p',cwd,turns:[...(ambiguousChild?[{id:'startup-copy',status:'completed',items:[]}]:[]),{id:'c1',status:interrupt?'interrupted':'inProgress',items:[]}]}};
+  }};
+  assert.equal((await bindFromHost(rpc,{handle:started.handle,providerBinding:{...providerBinding,childTurnId:'other'}})).state,'not-accepted');
+  ambiguousChild=true;
+  const ambiguous=await bindFromHost(rpc,{handle:started.handle,providerBinding});
+  assert.equal(ambiguous.reason,'unexpected-child-turn-history');
+  assert.equal(ambiguous.mayReplay,false);
+  ambiguousChild=false;
+  assert.equal((await bindFromHost(rpc,{handle:started.handle,providerBinding})).phase,'running');
+  const boundReads=calls;
+  assert.ok(boundReads>0);
+  assert.equal((await inspect(rpc,args)).reason,'not-observed');
+  assert.equal(calls,boundReads);
+  await verifyNative(dispatch.originFile);
+  assert.equal((await inspect(rpc,{...args,operation:{...operation,dispatchId:'foreign'}})).reason,'canonical-operation-unavailable');
+  assert.equal(calls,boundReads);
+  assert.equal((await inspect(rpc,{...args,providerBinding:{...providerBinding,parentThreadId:'foreign'}})).reason,'canonical-operation-unavailable');
+  assert.equal(calls,boundReads);
+  interrupt=false;
+  assert.equal((await inspect(rpc,args)).reason,'no-positive-interruption');
+  interrupt=true;
+  const root=path.dirname(dispatch.originFile);
+  const retained=async()=>Promise.all((await fs.readdir(root)).sort().map(async name=>[name,await fs.readFile(path.join(root,name))]));
+  const before=await retained();
+  const result=await inspect(rpc,args);
+  assert.equal(result.state,'verified-handoff-inputs');
+  assert.equal(result.terminal.childTurnId,'c1');
+  assert.equal(result.proof.verdict,'not-captured');
+  for(const key of ['mayPublish','mayReplay','mayRedispatch'])assert.equal(result[key],false);
+  assert.deepEqual(await retained(),before);
+  await assert.rejects(publish(started.handle));
+  await assert.rejects(bindNative(started.handle,'/root/stand-in'));
+  const prepare=()=>prepareInterruptedFormalReview({...operation,handle:started.handle,providerBinding});
+  await assert.rejects(prepare(),{code:'OWNER_UNCERTAIN'});
+  parentStatus='inProgress';
+  await assert.rejects(fence(rpc,args),error=>error.code==='OWNER_UNCERTAIN'&&/originating Codex turn is still active/u.test(error.message));
+  assert.deepEqual(await retained(),before,'a live parent must not mutate the owner or evidence');
+  parentStatus='interrupted';
+  ambiguousChild=true;
+  await assert.rejects(fence(rpc,args),error=>error.code==='OWNER_UNCERTAIN'&&/history does not identify one exact original turn/u.test(error.message));
+  assert.deepEqual(await retained(),before,'ambiguous history must not mutate the owner or evidence');
+  ambiguousChild=false;
+  interrupt=false;
+  await assert.rejects(fence(rpc,args),{code:'OWNER_UNCERTAIN'});
+  assert.deepEqual(await retained(),before);
+  const delayed=Promise.withResolvers();
+  let lateReads=0;
+  await assert.rejects(fence({request:async(...rpcArgs)=>{
+    lateReads++;await delayed.promise;return rpc.request(...rpcArgs);
+  }},{...args,deadlineMs:10}),{code:'OWNER_UNCERTAIN'});
+  delayed.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(lateReads,1,'expired readback does not start another native lookup');
+  assert.deepEqual(await retained(),before,'expired readback does not write the owner marker');
+  interrupt=true;
+  const controlDir=path.join(f.root,'tmp');
+  const toolResult=path.join(controlDir,'late-original-result.json');
+  const handleFile=path.join(controlDir,'racing-original-handle.json');
+  await fs.writeFile(toolResult,JSON.stringify({agentId,status:'completed',finalResponse:'late native result'}));
+  await fs.writeFile(handleFile,JSON.stringify(started.handle));
+  const captureFromOtherProcess=()=>run(process.execPath,[operationCli,'capture-native','--handle',handleFile,
+    '--tool-result-file',toolResult]);
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  let enteredFirstRead=false;
+  const fenced=fence({request:async(...rpcArgs)=>{
+    if(!enteredFirstRead){enteredFirstRead=true;entered.resolve();await release.promise;}
+    return rpc.request(...rpcArgs);
+  }},args);
+  fenced.catch(()=>{});
+  try {
+    await Promise.race([entered.promise,fenced.then(()=>{throw Error('fence did not read the provider');})]);
+    await assert.rejects(captureFromOtherProcess(),error=>{
+      const response=JSON.parse(error.stdout);
+      return error.code===1&&response.code==='EXECUTION_PUBLICATION_BLOCKED';
+    });
+    assert.deepEqual(await retained(),before,'contending capture did not write any bytes');
+  } finally {release.resolve();}
+  const stopped=await fenced;
+  assert.equal(stopped.state,'original-reviewer-fenced');
+  assert.equal(stopped.receiptSha256,result.proof.receiptSha256);
+  assert.equal(stopped.observationSha256,result.proof.observationSha256);
+  const wait=await resume(started.handle);
+  assert.equal(wait.phase,'review-interrupted');
+  assert.equal(wait.nextAction,'stop-and-diagnose');
+  assert.equal(wait.evidence.state,'review-pending');
+
+  await assert.rejects(run(process.execPath,[operationCli,'verify-native','--origin-file',dispatch.originFile]),error=>{
+    const response=JSON.parse(error.stdout);
+    return error.code===1 && response.code==='OWNER_UNCERTAIN' && /original formal reviewer is fenced/u.test(response.reason);
+  });
+  await assert.rejects(captureFromOtherProcess(),error=>{
+    const response=JSON.parse(error.stdout);
+    return error.code===1&&response.code==='OWNER_UNCERTAIN'&&/original formal reviewer is fenced/u.test(response.reason);
+  });
+  await assert.rejects(publish(started.handle));
+  await assert.rejects(reserveDispatch(started.handle,{responseVariant:'stnl-current-native-judgment-v1'}));
+  assert.deepEqual(await fence(rpc,args),stopped);
+  const prepared=await prepare();
+  assert.equal(prepared.state,'read-only-review-scope-prepared');
+  assert.equal(prepared.originalAgentId,agentId);
+  assert.equal(prepared.verification.sha256,stopped.receiptSha256);
+  assert.equal(prepared.observation.sha256,stopped.observationSha256);
+  for(const key of ['mayPublish','mayReplay','mayRedispatch'])assert.equal(prepared[key],false);
+  assert.deepEqual(await prepare(),prepared);
+  const requestBytes=await fs.readFile(prepared.request.file);
+  await fs.appendFile(prepared.request.file,' ');
+  await assert.rejects(prepare(),{code:'EVIDENCE_STALE'});
+  await fs.writeFile(prepared.request.file,requestBytes);
+  assert.deepEqual(await prepare(),prepared);
+  const capsuleArgs={...operation,providerBinding,handle:started.handle,reviewId:prepared.reviewId};
+  const unrelatedMarker='INTERNAL-UNSCOPED-TEST-SOURCE';
+  await fs.writeFile(path.join(f.root,'tmp','irrelevant.md'),unrelatedMarker);
+  const capsule=await prepareIndependentFormalReviewMaterial(capsuleArgs);
+  assert.equal(capsule.state,'scoped-review-material-prepared');
+  assert.equal(capsule.material.requestSha256,prepared.request.sha256);
+  assert.equal(capsule.material.observationSha256,prepared.observation.sha256);
+  assert.deepEqual(capsule.material.documents.map(entry=>entry.name),['plans/slice-01.md','tasks/slice-01.md']);
+  assert.ok(capsule.material.approvedRequirements.includes('AC-001'));
+  const pay=capsule.material.paths.find(entry=>entry.path==='src/pay.mjs');
+  assert.equal(pay.before.text,priorPay);
+  assert.equal(pay.before.sha256,digest(priorPay));
+  assert.equal(pay.after.text,'export const pay=()=>"paid";\n');
+  assert.equal(pay.after.sha256,digest(pay.after.text));
+  assert.equal(JSON.stringify(capsule).includes(unrelatedMarker),false);
+  assert.deepEqual(await prepareIndependentFormalReviewMaterial(capsuleArgs),capsule);
+  const workFile=path.join(f.root,'src/pay.mjs');
+  await fs.writeFile(workFile,pay.after.text+'// Controlled changed input\n');
+  await assert.rejects(prepareIndependentFormalReviewMaterial(capsuleArgs),{code:'EVIDENCE_STALE'});
+  await fs.writeFile(workFile,pay.after.text);
+  await assert.rejects(prepareIndependentFormalReviewMaterial({...capsuleArgs,reviewId:'outside-scope'}),{code:'OWNER_MISMATCH'});
+  await run('git',['-C',f.root,'-c','user.name=Sentinel','-c','user.email=sentinel@example.invalid','commit','--allow-empty','-qm','controlled HEAD drift']);
+  try {await assert.rejects(prepareIndependentFormalReviewMaterial(capsuleArgs),{code:'EVIDENCE_STALE'});}
+  finally {await run('git',['-C',f.root,'reset','--soft',capsule.material.head]);}
+  assert.deepEqual(await prepareIndependentFormalReviewMaterial(capsuleArgs),capsule);
+  const reviewer={threadId:'reviewer-separate',turnId:'reviewer-turn',cwd};
+  const measuredReview=JSON.parse(await fs.readFile(prepared.verification.file,'utf8'));
+  const finalResponse=JSON.stringify({format:'stnl-current-native-judgment-v1',newFindings:[],
+    result:{status:terminalVerdict,commands:measuredReview.checks.map(item=>({command:item.command,exit:item.exit})),
+      evidence:terminalVerdict==='PASS'?'AC-001 reconciles with the scoped pay source and passing original check.':'Command evidence was retained; a required review input is not present.',
+      findingReferences:'none',findingDispositions:'none',blockers:terminalVerdict==='PASS'?'none':'Source diff must be provided',
+      unexpectedWorkspaceEffects:'none',persistenceSummary:'No runner edits.'}});
+  const reviewArgs={...args,reviewId:prepared.reviewId,reviewer};
+  let approvedPrompt=prepared.reviewPrompt;
+  const readReview=async (text=finalResponse,injectedItem=null,prompt=approvedPrompt)=>({thread:{
+    id:reviewer.threadId,cwd,parentThreadId:null,forkedFromId:null,turns:[{id:reviewer.turnId,status:'completed',itemsView:'full',items:[
+      {type:'userMessage',content:[{type:'text',text:prompt}]},
+      ...(injectedItem?[injectedItem]:[]),
+      {type:'agentMessage',phase:'final_answer',text}]}]}});
+  await assert.rejects(retainReview({request:()=>readReview()},{
+    ...reviewArgs,reviewer:{...reviewer,threadId:providerBinding.agentThreadId}}),{code:'OWNER_UNCERTAIN'});
+  await assert.rejects(retainReview({request:()=>readReview(finalResponse,{type:'commandExecution',status:'completed'})},reviewArgs),{code:'OWNER_UNCERTAIN'});
+  await assert.rejects(retainReview({request:()=>readReview(finalResponse,null,'foreign prompt')},reviewArgs),{code:'OWNER_UNCERTAIN'});
+  if(terminalVerdict==='PASS') {
+    await assert.rejects(retainReview({request:()=>readReview()},reviewArgs),{code:'EVIDENCE_INCOMPLETE'});
+    const bound=await bindIndependentFormalReviewMaterial(capsuleArgs);
+    assert.equal(bound.materialSha256,capsule.materialSha256);
+    assert.deepEqual(await bindIndependentFormalReviewMaterial(capsuleArgs),bound);
+    approvedPrompt=bound.reviewPrompt;
+    const approvedLines=approvedPrompt.split('\n');
+    const approvedInput=JSON.parse(approvedLines.at(-1));
+    assert.deepEqual(approvedInput.reviewMaterial,capsule.material);
+    const contract=JSON.parse(approvedLines.at(-3));
+    assert.deepEqual(Object.keys(contract),['format','newFindings','result']);
+    assert.equal(contract.format,'stnl-current-native-judgment-v1');
+    assert.deepEqual(contract.newFindings,[]);
+    assert.deepEqual(contract.result.commands,measuredReview.checks.map(({command,exit})=>({command,exit})));
+    assert.equal(contract.result.status,'choose PASS or BLOCKED');
+    await assert.rejects(retainReview({request:()=>readReview(finalResponse,null,prepared.reviewPrompt)},reviewArgs),{code:'OWNER_UNCERTAIN'});
+  }
+  const wrongChecks=JSON.parse(finalResponse);
+  wrongChecks.result.commands[0].exit=91;
+  await assert.rejects(retainReview({request:()=>readReview(JSON.stringify(wrongChecks))},reviewArgs),{code:'RUNNER_SEMANTIC_RESULT_INVALID'});
+  let changingReads=0;
+  await assert.rejects(retainReview({request:()=>readReview(finalResponse+(++changingReads===2?' ':''))},reviewArgs),{code:'OWNER_UNCERTAIN'});
+  const reviewRpc={request:()=>readReview()};
+  const separate=await retainReview(reviewRpc,reviewArgs);
+  assert.equal(separate.state,'independent-review-retained');
+  assert.deepEqual(separate.reviewer,reviewer);
+  assert.equal(separate.mayReplay,false);
+  assert.equal(separate.mayPublish,false);
+  assert.equal(separate.finalResponseSha256,digest(finalResponse));
+  assert.deepEqual(await retainReview(reviewRpc,reviewArgs),separate);
+  await assert.rejects(retainReview({request:()=>readReview(finalResponse+' ')},reviewArgs),{code:'OWNER_MISMATCH'});
+  await assert.rejects(publish(started.handle));
+  await assert.rejects(execInstalled(selectedClient,'settle-retained-review','--handle',handleFile,
+    '--review-id',prepared.reviewId,'--tool-result-file',toolResult),error=>JSON.parse(error.stdout).code==='INVALID_ARGUMENTS');
+  const ready=await execInstalled(otherClient,'resume','--handle',handleFile);
+  assert.deepEqual(ready,{phase:'independent-review-ready',nextAction:'settle-retained-review',
+    reviewId:prepared.reviewId,mayReplay:false});
+  assert.deepEqual((await retained()).filter(([name])=>name!=='owner.json'),
+    before.filter(([name])=>name!=='owner.json'));
+  await assert.rejects(settleInterruptedFormalReview(started.handle,'foreign-review'),{code:'OWNER_MISMATCH'});
+  await assert.rejects(settleInterruptedFormalReview(started.handle,prepared.reviewId,{checkpoint:name=>{
+    if(name==='round-1.response.json')throw Object.assign(Error('controlled interrupted settlement'),{code:'EACCES'});
+  }}),{code:'EACCES'});
+  const pendingReview=await resume(started.handle);
+  assert.deepEqual(pendingReview,{phase:'independent-review-capture-pending',nextAction:'settle-retained-review',
+    reviewId:prepared.reviewId,mayReplay:false});
+  const childCapture=await execInstalled(selectedClient,'settle-retained-review','--handle',handleFile,'--review-id',prepared.reviewId);
+  assert.equal(childCapture.status,terminalVerdict);
+  assert.equal((await settleInterruptedFormalReview(started.handle,prepared.reviewId)).replayed,true);
+  const capturedTool=JSON.parse(await fs.readFile(path.join(root,'round-1.tool-result.json'),'utf8'));
+  assert.equal(capturedTool.agentId,reviewer.threadId);
+  assert.equal(capturedTool.independentReview.fence.agentId,agentId);
+  assert.equal(capturedTool.independentReview.verificationUtf8,await fs.readFile(prepared.verification.file,'utf8'));
+  assert.equal(capturedTool.finalResponse,finalResponse);
+  for(const [name,bytes] of before)if(name!=='owner.json')
+    assert.deepEqual(await fs.readFile(path.join(root,name)),bytes,'original source remains unchanged');
+  const capturedToolPath=path.join(root,'round-1.tool-result.json');
+  const capturedToolBytes=await fs.readFile(capturedToolPath);
+  await fs.writeFile(capturedToolPath,JSON.stringify({...capturedTool,agentId:agentId}));
+  await assert.rejects(publish(started.handle),{code:'OWNER_MISMATCH'});
+  await fs.writeFile(capturedToolPath,capturedToolBytes);
+  if(terminalVerdict==='PASS') {
+    const ownerFile=path.join(root,'owner.json'),ownership=await fs.readFile(ownerFile);
+    const changed=JSON.parse(ownership);
+    changed.interruptedFormalReviewMaterial.material.paths.find(item=>item.path==='src/pay.mjs').after.text+='// tampered\n';
+    await fs.writeFile(ownerFile,JSON.stringify(changed));
+    await assert.rejects(publish(started.handle),{code:'EVIDENCE_STALE'});
+    await fs.writeFile(ownerFile,ownership);
+    await run('git',['-C',f.root,'-c','user.name=Sentinel','-c','user.email=sentinel@example.invalid','commit','--allow-empty','-qm','controlled final HEAD drift']);
+    try {await assert.rejects(publish(started.handle),{code:'EVIDENCE_STALE'});}
+    finally {await run('git',['-C',f.root,'reset','--soft',capsule.material.head]);}
+  }
+  const published=await execInstalled(otherClient,'publish','--handle',handleFile);
+  assert.equal(published.publication,'confirmed');
+  const current=await execInstalled(selectedClient,'inspect','--spec-path',f.specPath),deliveries=current.deliveries;
+  assert.equal(deliveries[0].formalStatus,terminalVerdict);
+  if(terminalVerdict==='BLOCKED') {
+    assert.equal(current.state,'VALIDATION_BLOCKED');
+    assert.equal(current.normalHandoff,null);
+  } else {
+    assert.equal(current.normalHandoff?.slice,'slice-02');
+    assert.equal(current.normalHandoff?.operation,'EXECUTE_SLICE');
+  }
+  assert.equal(deliveries[1].formalStatus,null);
+  assert.equal(deliveries[1].persistedValidation,'unvalidated');
+});
+
+test('interrupted formal diagnosis distinguishes an executing check from complete proof without replay',async t=>{
+  const f=await fixture({single:true,pauseFormalCheck:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  const started=await begin({specPath:f.specPath,slice:'slice-01',operation:'VALIDATE_SLICE',
+    expectedActivationId:(await inspectCurrentExecution(f.specPath)).activationId});
+  const dispatch=await reserveDispatch(started.handle,{responseVariant:'stnl-current-native-judgment-v1'});
+  const agentId='/root/in-progress-proof';
+  await bindNative(started.handle,agentId);
+  const probe={agentId,round:1,status:'unreachable'};
+  const status=()=>resume(started.handle,{agentProbe:probe});
+  const root=path.dirname(dispatch.originFile);
+  const receiptFile=path.join(root,'round-1.verification.json'),observationFile=path.join(root,'round-1.observation.json');
+  const enter=path.join(f.root,'tmp','formal-entered'),release=path.join(f.root,'tmp','release-formal');
+  await fs.writeFile(path.join(f.root,'tmp','pause-formal'),'');
+  const checking=verifyNative(dispatch.originFile);
+  checking.catch(()=>{});
+  try {
+    for(let i=0;i<300;i++){
+      if(await fs.stat(enter).catch(()=>null))break;
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    assert.equal(await fs.readFile(enter,'utf8'),'entered\n');
+    const pending=await fs.readFile(receiptFile);
+    assert.deepEqual((await status()).evidence,{state:'incomplete-or-running',verdict:'not-captured',mayReplay:false});
+    await assert.rejects(reserveDispatch(started.handle,{responseVariant:'stnl-current-native-judgment-v1'}));
+    await assert.rejects(verifyNative(dispatch.originFile),/receipt has no terminal outcome.*never replay/u);
+    assert.deepEqual(await fs.readFile(receiptFile),pending);
+  } finally {
+    await fs.writeFile(release,'');
+    await checking;
+  }
+  assert.deepEqual(await fs.readFile(enter,'utf8'),'entered\n');
+  const clean=await status();
+  assert.equal(clean.evidence.state,'review-pending');
+  assert.equal(clean.nextAction,'stop-and-diagnose');
+  const retained=await fs.readFile(observationFile);
+  await fs.rename(observationFile,`${observationFile}.held-by-test`);
+  assert.equal((await status()).evidence.state,'receipt-without-observation');
+  await fs.rename(`${observationFile}.held-by-test`,observationFile);
+  const exact=await fs.readFile(receiptFile);
+  const changed=JSON.parse(exact);
+  changed.checks[0].stdout+='tampering';
+  await fs.writeFile(receiptFile,JSON.stringify(changed));
+  assert.equal((await status()).evidence.state,'unverified-proof');
+  await fs.writeFile(receiptFile,exact);
+  const product=path.join(f.root,'src/pay.mjs');
+  await fs.appendFile(product,'// changed since test\n');
+  assert.equal((await status()).evidence.state,'stale-proof');
+  assert.deepEqual(await fs.readFile(observationFile),retained);
+  assert.ok((await fs.readdir(root)).every(name=>!name.startsWith('round-2.')));
+  await assert.rejects(publish(started.handle));
+});
+
+async function suspendPublicationFixture(t,handle,marker,checkpoint) {
+  const script='import fs from "node:fs/promises"; import {publish} from '+JSON.stringify(operationCli)
+    +'; await publish(JSON.parse(process.argv[1]),{checkpoint:async phase=>{if(phase===process.argv[3]){'
+    +'await fs.writeFile(process.argv[2],"ready"); await new Promise(resolve=>setTimeout(resolve,30000));}}});';
+  const child=execFile(process.execPath,['--input-type=module','-e',script,JSON.stringify(handle),marker,checkpoint]);
+  t.after(()=>{if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');});
+  const exit=new Promise((resolve,reject)=>{child.once('exit',(code,signal)=>resolve({code,signal}));child.once('error',reject);});
+  await Promise.race([(async()=>{for(let n=0;n<300;n++){
+    if(await fs.readFile(marker,'utf8').catch(e=>{if(e.code==='ENOENT')return null;throw e;})==='ready')return;
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }throw Error('publisher failed to reach '+checkpoint);})(),exit.then(result=>{throw Error('publisher exited before checkpoint: '+JSON.stringify(result));})]);
+  return async()=>{child.kill('SIGKILL');assert.deepEqual(await exit,{code:null,signal:'SIGKILL'});};
+}
+
+for(const [checkpoint,journal,rollback] of [
+  ['after-backup','backup_created','rollback-a1-restored'],
+  ['after-install','candidate_promoted','rollback-candidate-retained'],
+  ['before-activation','candidate_promoted',null]
+]) test(`pre-activation SIGKILL at ${checkpoint} restores only the owned images`,async t=>{
+  const f=await fixture({single:true});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  const captured=await bConclude(f,'VALIDATE_SLICE',{captureOnly:true,terminal:true});
+  const {handle}=captured.started;
+  const {root}=captured;
+  const handleFile=path.join(f.root,'early-recovery-handle.json');
+  await fs.writeFile(handleFile,JSON.stringify(handle));
+  const {context}=await resolveCurrentExecutionContext(f.specPath);
+  const original=await captureExecutionTree(context.logicalExecutionRoot);
+  const originalReceipts=new Map(await Promise.all((await fs.readdir(root)).filter(name=>/^round-1\./u.test(name))
+    .map(async name=>{const file=path.join(root,name);return [file,{bytes:await fs.readFile(file),ino:(await fs.stat(file)).ino}];})));
+  assert.ok(originalReceipts.size>=5);
+  const kill=await suspendPublicationFixture(t,handle,path.join(f.root,'publisher-ready'),checkpoint);
+  assert.equal((await resume(handle)).phase,journal);
+  await assert.rejects(publish(handle),/common lease recovery owner is alive/u);
+  await kill();
+  const ownerState=JSON.parse(await fs.readFile(path.join(root,'owner.json')));
+  const rootOfCandidate=journal==='backup_created'?path.join(root,'candidate'):context.logicalExecutionRoot;
+  const foreign=path.join(rootOfCandidate,'plan.md');
+  const authentic=await fs.readFile(foreign);
+  const leaseFile=ownerState.commonLease.lockPath;
+  const leaseBytes=await fs.readFile(leaseFile),leaseStat=await fs.stat(leaseFile);
+  await fs.appendFile(foreign,'\nfixture changed\n');
+  await assert.rejects(publish(handle),/cannot prove both owned trees/u);
+  assert.deepEqual(await fs.readFile(leaseFile),leaseBytes);
+  assert.equal((await fs.stat(leaseFile)).ino,leaseStat.ino);
+  assert.equal((await fs.stat(leaseFile)).nlink,1);
+  await fs.writeFile(foreign,authentic);
+  if(rollback) {
+    const killRecovery=await suspendPublicationFixture(t,handle,path.join(f.root,'rollback-ready'),rollback);
+    await assert.rejects(publish(handle),/common lease recovery owner is alive/u);
+    await killRecovery();
+  }
+  const cliPublish=async()=>JSON.parse((await run(process.execPath,[operationCli,'publish','--handle',handleFile])).stdout);
+  assert.deepEqual(await cliPublish(),{publication:'not-started',phase:'prepared',
+    recovery:'restored-pre-activation',nextAction:'publish'});
+  assert.deepEqual(await captureExecutionTree(context.logicalExecutionRoot),original);
+  assert.deepEqual(await captureExecutionTree(path.join(root,'candidate')),
+    {identity:ownerState.candidate.identity,files:ownerState.candidate.tree});
+  assert.equal(await captureExecutionTree(path.join(root,'previous')),null);
+  if(checkpoint==='before-activation') {
+    const product=path.join(f.root,'src/pay.mjs');
+    const tested=await fs.readFile(product);
+    await fs.writeFile(product,'export const pay=()=>"not the captured product";\n');
+    await assert.rejects(publish(handle),{code:'EVIDENCE_STALE'});
+    assert.deepEqual(await captureExecutionTree(context.logicalExecutionRoot),original);
+    await fs.writeFile(product,tested);
+  }
+  assert.equal((await cliPublish()).publication,'confirmed');
+  assert.equal((await resume(handle)).nextAction,'none');
+  assert.equal((await inspectCurrentExecution(f.specPath)).state,'COMPLETE');
+  for(const [file,proof] of originalReceipts) {
+    assert.deepEqual(await fs.readFile(file),proof.bytes);
+    assert.equal((await fs.stat(file)).ino,proof.ino);
+  }
+  assert.ok((await fs.readdir(root)).every(name=>!name.startsWith('round-2.')));
 });
 
 async function sealedBlockingFormal(f) {

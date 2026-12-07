@@ -13,7 +13,7 @@ import {computeRequirementsAuthority,resolveCurrentExecutionContext,executionWor
 import {captureCurrentExecution,captureCurrentActiveExecution,observeCurrentDeliveryWork,preflightCurrentPreparationPaths} from './execution-current-reader.mjs';
 import {parseCurrentJson,validateCurrentEvidence,validateCurrentCandidate,validateCurrentActivation,validateCurrentImage,validateDocumentaryRequest,currentOperationBindingSha256,currentTerminalProjection,validateCurrentAbortDisposition} from './execution-current.mjs';
 import {verifyWorkObservation,findingsRoundCaptureSha256,NATIVE_JUDGMENT_VARIANT,restoreCaptureSources,
-  projectNativeJudgment,currentOutputPaths,validateNativeContinuation,nativeContinuationSha256,validateRemovalPreimage} from './execution-evidence-proof.mjs';
+  projectNativeJudgment,isolatedFormalReviewPrompt,assertIndependentFormalMaterial,currentOutputPaths,validateNativeContinuation,nativeContinuationSha256,validateRemovalPreimage} from './execution-evidence-proof.mjs';
 import {composePostConversionValidation,composePostConversionFindings,
   inspectPostConversionEvidence,inspectPostConversionFindingsPrefix,
   parseCurrentValidationResponse,currentEvidenceValueSha256,inspectCurrentEvidence,verifyCurrentTerminalRequest,
@@ -27,7 +27,7 @@ import {continueFinalQaCheck} from './final-qa-receipt.mjs';
 import {deriveFinalQaSuccessor} from './final-qa-successor.mjs';
 import {withExecutionPublicationLock,assertNoPendingExecutionPublication,readOwnedFile,writeNew,persistAllocation,captureExecutionTree,
   reserveCurrentExecutionOperation,publishCurrentExecutionOperation,abortCurrentExecutionOperation,copyCurrentCandidateTree,
-  recoverCurrentExecutionOperation,finishCurrentExecutionCleanup,syncLockParent,publishExecutionUpdate,recoverDocumentaryResumptionPublication,lifecycleCommonLeaseBinding,withLifecycleRecoveryPublicationLock,assertExecutionPublicationLock} from './execution-publication.mjs';
+  recoverCurrentExecutionOperation,restorePreActivationExecutionOperation,withCurrentNativeBindRecovery,finishCurrentExecutionCleanup,syncLockParent,publishExecutionUpdate,recoverDocumentaryResumptionPublication,lifecycleCommonLeaseBinding,withLifecycleRecoveryPublicationLock,assertExecutionPublicationLock} from './execution-publication.mjs';
 import {resolveExecutionFilesystemRoots,resolveExecutionFilesystemContext,ensureExecutionMaterialRoot,hasUntrustedGitAuthorityOverride,validateCurrentOperationAllocationBinding} from './execution-publication.mjs';
 
 import {projectDocumentaryPreparation,restoreDocumentaryPreparationArtifacts,projectInitialPreparation,approveInitialPreparation,validateCurrentPreparation} from './execution-preparation-current.mjs';
@@ -786,7 +786,9 @@ async function checkedStaleDivergence(operation,image,round) {
   return {divergence,origin,producer,baseline,observed};
 }
 
-export async function reserveDispatch(handle,{responseVariant=null,terminal=false}={}) {
+export async function reserveDispatch(handle,{responseVariant=null,terminal=false,ownedLaunchContractSha256=null}={}) {
+  if(ownedLaunchContractSha256!==null&&!/^sha256:[a-f0-9]{64}$/u.test(ownedLaunchContractSha256))
+    fail('INVALID_ARGUMENTS','invalid owned launch contract digest');
   if(typeof terminal!=='boolean') fail('INVALID_CURRENT_IMAGE','terminal selection must be boolean');
   if(responseVariant!==null && responseVariant!==NATIVE_JUDGMENT_VARIANT)
     fail('UNSUPPORTED_FORMAT','native response variant is not supported');
@@ -800,6 +802,8 @@ export async function reserveDispatch(handle,{responseVariant=null,terminal=fals
     const now=await load(handle);
     if(now.binding.documentaryRequest&&terminal!==now.binding.documentaryRequest.terminal)fail('STALE_APPROVAL','terminal selection differs from the current user request');
     const auxiliary=now.owner.operation!=='VALIDATE_SLICE';
+    if(ownedLaunchContractSha256!==null&&(auxiliary||responseVariant!==NATIVE_JUDGMENT_VARIANT||now.binding.normalization||now.record.runner))
+      fail('OWNER_UNCERTAIN','optional launch can register only the first formal validation dispatch');
     if(terminal && auxiliary) fail('INVALID_CURRENT_IMAGE','terminal judgment requires VALIDATE_SLICE');
     const previousRound=now.record.runner?.round??0;
     if(previousRound && (now.record.responseVariant??null)!==responseVariant)
@@ -940,6 +944,9 @@ export async function reserveDispatch(handle,{responseVariant=null,terminal=fals
       originFile,requestFile:path.join(now.root,`round-${round}.request.json`),
       responseFile:path.join(now.root,`round-${round}.response.json`)};
     if(!previousRound && responseVariant) now.record.responseVariant=responseVariant;
+    if(ownedLaunchContractSha256!==null)now.record.ownedNativeLaunch={
+      format:'stnl-owned-native-launch-v1',operationAttemptId:now.owner.operationAttemptId,
+      dispatchId,round,contractSha256:ownedLaunchContractSha256,state:'provider-not-requested'};
     await persistAllocation(now.marker,now.record);
     return {phase:'dispatch-reserved',nextAction:coveragePrefix?.testCoverageClarification?'bind-same-agent':'spawn-and-bind',owner:now.owner,
       ...(coveragePrefix?.testCoverageClarification?{testCoverageClarification:coveragePrefix.testCoverageClarification}:{}),
@@ -990,15 +997,85 @@ async function preserveNativeDivergence(op,origin,round,recipe,before,after,chec
   return file;
 }
 
-export async function bindNative(handle,agentId) {
-  if(typeof agentId!=='string' || !agentId.trim()) fail('OWNER_MISMATCH','official agent identity required');
+// Read or atomically claim a first dispatch owned by the optional launcher.
+// There is no CLI assertion of whether a provider received a request. Only
+// this marker, written with the initial reservation, establishes the boundary.
+export async function ownedFormalInitialDispatch(handle,{contractSha256,claim=false}={}) {
+  if(!/^sha256:[a-f0-9]{64}$/u.test(contractSha256??'')||typeof claim!=='boolean')
+    fail('INVALID_ARGUMENTS','exact runner contract digest is required');
   const op=await load(handle);
   return withExecutionPublicationLock(op.workspace,async()=>{
+    const now=await load(handle),runner=now.record.runner;
+    if(now.owner.operation!=='VALIDATE_SLICE'||now.record.phase!=='working')
+      fail('OWNER_UNCERTAIN','not an open formal validation owner');
+    const mark=now.record.ownedNativeLaunch;
+    if(!runner) {
+      if(mark||claim||(await fs.readdir(now.root)).some(name=>name.startsWith('round-')))
+        fail('OWNER_UNCERTAIN','initial owned reservation is incomplete or uncertain');
+      return {state:'reserve-owned-initial'};
+    }
+    if(!mark)return {state:'owner-not-registered-for-optional-launch',mayDispatch:false};
+    const allowed=['provider-not-requested','provider-request-uncertain'];
+    const marker={format:'stnl-owned-native-launch-v1',operationAttemptId:now.owner.operationAttemptId,
+      dispatchId:runner.dispatchId,round:1,contractSha256,state:mark.state};
+    if(!allowed.includes(mark.state)||!same(mark,marker)||runner.round!==1)
+      fail('OWNER_MISMATCH','optional dispatch marker does not match the original reservation');
+    if(runner.status==='running'&&runner.hostBinding&&mark.state==='provider-request-uncertain')
+      return {state:'original-reviewer-bound',mayDispatch:false,
+        binding:exactNativeHostBinding(runner.hostBinding,runner.agentId,now.context.productRoot),
+        dispatch:{round:runner.round,originFile:runner.originFile}};
+    if(mark.state==='provider-request-uncertain')
+      return {state:mark.state,mayDispatch:false};
+    if(runner.status!=='reserved'||runner.agentId!==null||now.record.nativeBindRecovery)
+      fail('OWNER_UNCERTAIN','the original dispatch already has a producer or an unresolved bind');
+    const file=suffix=>path.join(now.root,'round-1.'+suffix+'.json');
+    if(runner.originFile!==file('origin')||runner.requestFile!==file('request'))
+      fail('OWNER_MISMATCH','optional launch paths do not match the original reservation');
+    for(const name of ['agent','claim','verification','observation','divergence','response','receipt','tool-result'])
+      if(await maybe(file(name)))fail('OWNER_UNCERTAIN','original dispatch has additional control or verification evidence');
+    const image=await requireA1(now);
+    const [origin,request,baseline]=await Promise.all([readJson(file('origin')),readOwnedFile(file('request')),readJson(file('baseline'))]);
+    if(!same(origin.owner,now.owner)||origin.dispatchId!==runner.dispatchId
+      ||origin.requestSha256!==sha(request.bytes)||origin.responseVariant!==NATIVE_JUDGMENT_VARIANT
+      ||!same(origin.admission.reservedActivation,image.activation))
+      fail('OWNER_MISMATCH','optional launch request does not match the approved reservation');
+    const work=image.observedByDelivery.get(now.owner.deliveryId)?.manifest;
+    if(!work||!same(work,baseline.manifest))fail('EVIDENCE_STALE','approved work changed before owned dispatch');
+    await assertInitialStructuralInventory(image,now.owner,baseline.manifest);
+    if(claim){
+      now.record.ownedNativeLaunch={...marker,state:'provider-request-uncertain'};
+      await persistAllocation(now.marker,now.record);
+      await syncLockParent(now.root);
+    }
+    return {state:claim?'owned-provider-start-authorized':'resume-owned-before-send',mayDispatch:claim,
+      cwd:now.context.productRoot,dispatch:{originFile:runner.originFile,requestFile:runner.requestFile,
+        dispatchId:runner.dispatchId,round:runner.round,verificationHelper:here}};
+  });
+}
+
+const nativeHostFields=['parentThreadId','parentTurnId','agentThreadId','childTurnId','agentPath','cwd'];
+function exactNativeHostBinding(value,agentId,cwd) {
+  if(value===null)return null;
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==nativeHostFields.length
+    ||!nativeHostFields.every(key=>Object.hasOwn(value,key)&&typeof value[key]==='string'&&value[key].length>0)
+    ||value.agentPath!==agentId||value.cwd!==cwd||value.parentThreadId===value.agentThreadId)
+    fail('OWNER_MISMATCH','invalid exact native host binding');
+  return Object.fromEntries(nativeHostFields.map(key=>[key,value[key]]));
+}
+export async function bindNative(handle,agentId,{checkpoint=null,providerBinding=null}={}) {
+  if(typeof agentId!=='string' || !agentId.trim()) fail('OWNER_MISMATCH','official agent identity required');
+  const op=await load(handle);
+  const bind=async(lease,verifyRecord=null)=>{
     const now=await load(handle);
     const round=now.record.runner?.round;
     if(now.record.phase!=='working' || now.record.runner?.status!=='reserved'
-      || now.record.runner.agentId!==null || await maybe(path.join(now.root,`round-${round}.agent.json`)))
+      || now.record.runner.agentId!==null)
       fail('OWNER_UNCERTAIN','native binding already exists or is uncertain');
+    const agentFile=path.join(now.root,`round-${round}.agent.json`);
+    const claimFile=path.join(now.root,`round-${round}.claim.json`);
+    const hasAgent=await maybe(agentFile),hasClaim=await maybe(claimFile);
+    if(Boolean(hasAgent)!==Boolean(hasClaim))
+      fail('OWNER_UNCERTAIN','partial native binding has no complete claim; preserve the dispatch and its original agent');
     const priorWasStale=round>1
       &&(await readJson(path.join(now.root,`round-${round-1}.receipt.json`))).captureFailure==='EVIDENCE_STALE';
     const previousPrefix=now.owner.operation==='EXECUTE_SLICE'&&round>1&&!priorWasStale
@@ -1020,14 +1097,71 @@ export async function bindNative(handle,agentId) {
         .some(record=>record.origin.operation===now.owner.operation&&record.origin.runnerId===agentId))
         fail('OWNER_MISMATCH','corrective recovery requires a new independent agent');
     }
-    await put(path.join(now.root,`round-${round}.agent.json`),{agentId,originFile:now.record.runner.originFile});
+    const reservedHost=now.record.nativeBindRecovery?.hostBinding??null;
+    const requestedHost=exactNativeHostBinding(providerBinding,agentId,now.context.productRoot);
+    const hostBinding=exactNativeHostBinding(reservedHost??requestedHost,agentId,now.context.productRoot);
+    if(now.record.ownedNativeLaunch&&(!hostBinding||now.record.ownedNativeLaunch.state!=='provider-request-uncertain'))
+      fail('OWNER_UNCERTAIN','owned launch requires the original authenticated host and launch intent');
+    if(hasAgent&&requestedHost&&!reservedHost)
+      fail('OWNER_MISMATCH','a host relation cannot be added to an older interrupted bind');
+    if(reservedHost&&requestedHost&&!same(reservedHost,requestedHost))
+      fail('OWNER_MISMATCH','interrupted bind cannot switch its original host relation');
+    const expectedAgent={agentId,originFile:now.record.runner.originFile};
     const work=image.observedByDelivery.get(now.owner.deliveryId);
-    await put(path.join(now.root,`round-${round}.claim.json`),{agentId,originFile:now.record.runner.originFile,owner:now.owner,
-      boundWorkSha256:boundNativeWorkSha256(work)});
+    const expectedClaim={...expectedAgent,owner:now.owner,boundWorkSha256:boundNativeWorkSha256(work)};
+    const bindRecoveryProof=async()=>{
+      const originFile=path.join(now.root,`round-${round}.origin.json`);
+      const requestFile=path.join(now.root,`round-${round}.request.json`);
+      if(now.record.runner.originFile!==originFile||now.record.runner.requestFile!==requestFile)
+        fail('OWNER_MISMATCH','interrupted native bind controls are outside the canonical dispatch');
+      const read=async file=>{
+        const value=await readOwnedFile(file);
+        return {identity:value.identity,sha256:sha(value.bytes)};
+      };
+      return {format:'stnl-native-bind-recovery-v1',agentId,round,dispatchId:now.record.runner.dispatchId,
+        reservedActivationId:image.activation.activationId,boundWorkSha256:expectedClaim.boundWorkSha256,
+        agent:await read(agentFile),claim:await read(claimFile),
+        origin:await read(originFile),request:await read(requestFile),
+        baseline:await read(path.join(now.root,`round-${round}.baseline.json`)),...(hostBinding?{hostBinding}:{})};
+    };
+    if(hasAgent) {
+      if(!same(await readJson(agentFile),expectedAgent)||!same(await readJson(claimFile),expectedClaim))
+        fail('OWNER_MISMATCH','interrupted native bind differs from original agent or frozen work');
+      for(const suffix of ['verification','observation','divergence','response','receipt','tool-result'])
+        if(await maybe(path.join(now.root,`round-${round}.${suffix}.json`)))
+          fail('OWNER_UNCERTAIN','verification or capture evidence exists while native binding is incomplete');
+      if(verifyRecord&&!same(verifyRecord.nativeBindRecovery,now.record.nativeBindRecovery))
+        fail('OWNER_UNCERTAIN','interrupted native bind journal changed');
+      if(now.record.nativeBindRecovery&&!same(now.record.nativeBindRecovery,await bindRecoveryProof()))
+        fail('OWNER_MISMATCH','interrupted native bind proof bytes, identities or work changed');
+      if(verifyRecord) {
+        if(!now.record.nativeBindRecovery)fail('OWNER_UNCERTAIN','native bind has no durable lease witness');
+        return;
+      }
+    } else {
+      if(verifyRecord||now.record.nativeBindRecovery)
+        fail('OWNER_UNCERTAIN','native bind recovery cannot recreate missing original controls');
+      await put(agentFile,expectedAgent);
+      await put(claimFile,expectedClaim);
+      now.record.nativeBindRecovery=await bindRecoveryProof();
+      now.record.commonLease=await lifecycleCommonLeaseBinding(lease);
+      await persistAllocation(now.marker,now.record);
+      if(checkpoint)await checkpoint('native-claim-written');
+    }
+    await assertExecutionPublicationLock(lease);
     now.record.runner.agentId=agentId;now.record.runner.status='running';
+    if(hostBinding)now.record.runner.hostBinding=hostBinding;
+    delete now.record.nativeBindRecovery;
     await persistAllocation(now.marker,now.record);
-    return {phase:'running',agentId,originFile:now.record.runner.originFile,nextAction:'await-same-agent'};
-  });
+    return {phase:'running',agentId,originFile:now.record.runner.originFile,nextAction:'await-same-agent',
+      ...(hasAgent?{recovery:'original-native-bind'}:{})};
+  };
+  if(op.record.nativeBindRecovery) {
+    return withCurrentNativeBindRecovery({workspace:op.workspace,marker:op.marker,binding:op.binding,
+      previousPath:path.join(op.root,op.binding.previousPath),agentId,round:op.record.runner?.round,
+      verify:record=>bind(null,record)},bind);
+  }
+  return withExecutionPublicationLock(op.workspace,bind);
 }
 
 // Only this producer decides local eligibility. The native collector supplies
@@ -1360,6 +1494,7 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
   // absolute lexical path, never realpath (symlink aliases remain rejected).
   if(typeof originFile==='string') originFile=path.resolve(originFile);
   const {op,origin,round}=await opFromOrigin(originFile);
+  assertOriginalFormalAuthority(op);
   const continuation=op.record.preVerificationContinuation?.round===round?op.record.preVerificationContinuation:null;
   const generation=op.record.preVerificationContinuation?.id??null;
   const agentId=await boundAgent(op,originFile,round,bindWaitUntil);
@@ -1421,6 +1556,7 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
     captureChangedState:async()=>workState((await requireA1(op)).observedByDelivery.get(op.owner.deliveryId)),
     startGuard:action=>withExecutionPublicationLock(op.workspace,async()=>{
       const current=await load(op.handle);
+      assertOriginalFormalAuthority(current);
       if(bindWaitUntil!==null&&Date.now()>=bindWaitUntil)
         fail('OWNER_UNCERTAIN','native verification cannot start after the authorized wait deadline');
       if(current.record.phase!=='working'||current.record.terminalTransition?.outcome==='aborted')
@@ -1471,9 +1607,12 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
     if(continuation)observation.binding.continuationSha256=nativeContinuationSha256(continuation);
   }
   const observationFile=path.join(op.root,`round-${round}.observation.json`);
-  if(await maybe(observationFile)) {
-    if(!same(await readJson(observationFile),observation)) fail('OWNER_UNCERTAIN','native recipe observation differs on replay');
-  } else await put(observationFile,observation);
+  await withExecutionPublicationLock(op.workspace,async()=>{
+    assertOriginalFormalAuthority(await load(op.handle));
+    if(await maybe(observationFile)) {
+      if(!same(await readJson(observationFile),observation)) fail('OWNER_UNCERTAIN','native recipe observation differs on replay');
+    } else await put(observationFile,observation);
+  });
   // Offer the independent verifier a compact reference to the existing
   // observed hashes; this is not an attestation that coverage is missing.
   const coverageProofFiles=op.owner.operation==='EXECUTE_SLICE'&&request.format==='stnl-current-initial-dispatch-v1'
@@ -1500,6 +1639,7 @@ export async function validateNativeResponse(originFile,rawText) {
   // absolute lexical path, never realpath (symlink aliases remain rejected).
   if(typeof originFile==='string') originFile=path.resolve(originFile);
   const {op,origin,round}=await opFromOrigin(originFile);
+  assertOriginalFormalAuthority(op);
   if(origin.responseVariant!==NATIVE_JUDGMENT_VARIANT)fail('UNSUPPORTED_FORMAT','draft response preflight requires selected native judgment variant');
   if(op.record.runner?.status!=='running'||await maybe(op.record.runner.responseFile))
     fail('OWNER_MISMATCH','captured response is immutable; draft preflight is only before first conclusion');
@@ -1546,6 +1686,11 @@ async function capturedSources(op,round=1) {
   const get=async suffix=>(await readOwnedFile(path.join(root,`round-${round}.${suffix}.json`))).bytes;
   const agent=await get('agent');
   const tool=await get('tool-result');
+  const toolValue=parseCurrentJson(tool.toString('utf8'));
+  if(toolValue.independentReview!==undefined) {
+    const owned=await ownedIndependentReviewTool(op,op.record.interruptedFormalReviewDraft?.reviewId);
+    if(!tool.equals(json(owned)))fail('OWNER_MISMATCH','captured independent review differs from its owned marker');
+  }
   const before=parseCurrentJson((await get('baseline')).toString('utf8')).manifest;
   const receipt=parseCurrentJson((await get('receipt')).toString('utf8'));
   const observedName=receipt.captureFailure==='EVIDENCE_STALE'?'divergence':'observation';
@@ -1574,22 +1719,33 @@ async function capturedImplementationPrefix(op,image=null) {
   return composeInitialImplementationEvidence({context:op.context,authority:request.authority,owner:op.owner,
     currentEvidence:current.evidence?image.files.get(current.evidence.path):null,counters:current.counters,rounds});
 }
-export async function captureNative(handle,toolResultFile,{reviewTriageFile=null}={}) {
+const OWNED_INDEPENDENT_REVIEW=Symbol('owned independent review settlement');
+
+export function settleInterruptedFormalReview(handle,reviewId,{checkpoint=null}={}) {
+  return captureNative(handle,null,{checkpoint,[OWNED_INDEPENDENT_REVIEW]:reviewId});
+}
+
+export async function captureNative(handle,toolResultFile,{reviewTriageFile=null,checkpoint=null,[OWNED_INDEPENDENT_REVIEW]:reviewId=null}={}) {
   const op=await load(handle);
-  const tool=await readJson(toolResultFile);
+  const provided=reviewId===null?await readJson(toolResultFile):null;
+  if(provided?.independentReview!==undefined)
+    fail('OWNER_MISMATCH','independent review must be settled from its owned marker');
   const reviewTriage=reviewTriageFile===null?null:await readJson(reviewTriageFile);
   if(reviewTriage!==null&&!['VALIDATE_SLICE','EXECUTE_SLICE'].includes(op.owner.operation))
     fail('FORMAL_RECOVERY_NOT_ELIGIBLE','review triage belongs only to formal validation or EXECUTE coverage clarification');
-  if(typeof tool.agentId!=='string' || tool.status!=='completed' || typeof tool.finalResponse!=='string')
-    fail('OWNER_UNCERTAIN','official concluded tool result is required');
   return withExecutionPublicationLock(op.workspace,async()=>{
     const now=await load(handle);
+    if(reviewId===null)assertOriginalFormalAuthority(now);
     const round=now.record.runner?.round;
     if(now.record.terminalTransition?.outcome==='aborted')fail('OWNER_UNCERTAIN','native invocation is aborting');
     const auxiliary=now.owner.operation!=='VALIDATE_SLICE';
     const agent=await readJson(path.join(now.root,`round-${round}.agent.json`));
-    if(!['running','captured','stale'].includes(now.record.runner?.status) || now.record.runner.agentId!==tool.agentId
-      || agent.agentId!==tool.agentId) fail('OWNER_MISMATCH','concluded agent differs from bound dispatch');
+    const tool=reviewId===null?provided:await ownedIndependentReviewTool(now,reviewId);
+    if(typeof tool?.agentId!=='string'||tool.status!=='completed'||typeof tool.finalResponse!=='string')
+      fail('OWNER_UNCERTAIN','official concluded tool result is required');
+    if(!['running','captured','stale'].includes(now.record.runner?.status)
+      ||now.record.runner.agentId!==agent.agentId||(!tool.independentReview&&agent.agentId!==tool.agentId))
+      fail('OWNER_MISMATCH','concluded agent differs from bound dispatch');
     const divergenceFile=path.join(now.root,`round-${round}.divergence.json`);
     if(now.record.runner.status==='stale') {
       const resultFile=path.join(now.root,`round-${round}.divergence-result.json`);
@@ -1600,6 +1756,11 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
     }
     const responseFile=now.record.runner.responseFile;
     const raw=Buffer.from(tool.finalResponse,'utf8');
+    const intent=now.record.formalCaptureIntent??null;
+    const canStage=!auxiliary && now.record.phase==='working' && now.record.runner.status==='running'
+      && now.record.responseVariant===NATIVE_JUDGMENT_VARIANT && reviewTriage===null
+      && !now.record.preVerificationContinuation && !await maybe(divergenceFile);
+    if(intent&&!canStage)fail('OWNER_UNCERTAIN','formal capture intent cannot be used in another capture mode');
     if(await maybe(responseFile)) {
       const previous=(await readOwnedFile(responseFile)).bytes;
       if(!previous.equals(raw)) fail('OWNER_MISMATCH','same owner supplied different final bytes');
@@ -1608,10 +1769,11 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
         if(!same(priorReceipt.reviewTriage??null,reviewTriage))fail('OWNER_MISMATCH','same capture supplied different review triage');
         return {phase:'captured',rawResponseSha256:sha(previous),replayed:true};
       }
-      fail('OWNER_UNCERTAIN','partial native capture exists; preserve it');
+      if(!intent)fail('OWNER_UNCERTAIN','partial native capture exists without bound capture intent; preserve it');
     }
     const image=await requireA1(now);
-    const origin=await readJson(path.join(now.root,`round-${round}.origin.json`));
+    const originBytes=(await readOwnedFile(path.join(now.root,`round-${round}.origin.json`))).bytes;
+    const origin=parseCurrentJson(originBytes.toString('utf8'));
     if((origin.responseVariant??null)!==(now.record.responseVariant??null))
       fail('OWNER_MISMATCH','native response variant differs from reserved dispatch');
     if(!same(image.activation,origin.admission.reservedActivation))
@@ -1660,7 +1822,8 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
         nextAction:round+(now.binding.normalization?.consumedInvocations??0)<invocationLimit(now)
           ?'reserve-dispatch':'stop-and-diagnose',replayed:false};
     }
-    const observation=await readJson(path.join(now.root,`round-${round}.observation.json`));
+    const observationBytes=(await readOwnedFile(path.join(now.root,`round-${round}.observation.json`))).bytes;
+    const observation=parseCurrentJson(observationBytes.toString('utf8'));
     if(observation.status!=='completed') fail('OWNER_UNCERTAIN','native recipe did not complete');
     const continuation=now.record.preVerificationContinuation?.round===round?now.record.preVerificationContinuation:null;
     if(!same(tool.preVerificationContinuation??null,continuation)
@@ -1669,14 +1832,16 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
     const observed=image.observedByDelivery.get(now.owner.deliveryId);
     if(!observed || !same(observed.manifest,observation.after))
       fail('EVIDENCE_STALE','product changed before native conclusion');
-    await writeNew(responseFile,raw);
-    await put(path.join(now.root,`round-${round}.tool-result.json`),tool);
+    if(!canStage) {
+      await writeNew(responseFile,raw);
+      await put(path.join(now.root,`round-${round}.tool-result.json`),tool);
+    }
     let parsed=null,parseFailure=null;
     const initialExecute=now.owner.operation==='EXECUTE_SLICE';
     const requestBytes=(await readOwnedFile(path.join(now.root,`round-${round}.request.json`))).bytes;
     let projected=tool.finalResponse,projectionFailure=false;
     if(origin.responseVariant===NATIVE_JUDGMENT_VARIANT) {
-      try {projected=projectNativeJudgment({origin,observation,requestBytes,agentId:tool.agentId,
+      try {projected=projectNativeJudgment({origin,observation,requestBytes,agentId:agent.agentId,
         rawText:tool.finalResponse,operation:now.owner.operation});}
       catch(error) {parseFailure=error.message;projectionFailure=recoverableRunnerResultDiagnostic(error)===null;}
     }
@@ -1740,7 +1905,35 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
       status:parseFailure?'RUNNER_RESULT_BLOCKED':'RUNNER_RESPONSE_CAPTURED',
       captureFailure:parseFailure,error:null,testedState,verification:observation,
       ...(reviewTriage===null?{}:{reviewTriage})};
-    await put(path.join(now.root,`round-${round}.receipt.json`),receipt);
+    if(tool.independentReview&&(!['BLOCKED','PASS'].includes(status)||parseFailure||bindingFailure||headBindingFailure||projectionFailure||!canStage))
+      fail('EVIDENCE_STALE','independent outcome cannot be settled against the current review inputs');
+    if(canStage) {
+      if(intent&&(bindingFailure||headBindingFailure||projectionFailure))
+        fail('EVIDENCE_STALE','formal capture evidence changed before settlement');
+      const files=[[responseFile,raw],[path.join(now.root,`round-${round}.tool-result.json`),json(tool)],
+        [receipt.receiptFile,json(receipt)]];
+      const next={format:'stnl-formal-capture-intent-v1',operationId:now.binding.operationId,
+        round,dispatchId:origin.dispatchId,agentId:agent.agentId,originSha256:sha(originBytes),
+        requestSha256:sha(requestBytes),observationSha256:sha(observationBytes),
+        recipeReceiptSha256:sha((await readOwnedFile(path.join(now.root,`round-${round}.verification.json`))).bytes),
+        outputs:files.map(([,bytes])=>sha(bytes))};
+      if(intent&&!same(intent,next))fail('OWNER_MISMATCH','formal capture intent differs from original evidence or result');
+      const missing=[];
+      for(const [file,bytes] of files) {
+        if(!await maybe(file))missing.push([file,bytes]);
+        else if(!intent||!(await readOwnedFile(file)).bytes.equals(bytes))
+          fail('OWNER_MISMATCH','existing formal capture bytes differ from staged output');
+      }
+      if(!intent) {
+        now.record.formalCaptureIntent=next;
+        await persistAllocation(now.marker,now.record);
+      }
+      for(const [file,bytes] of missing) {
+        await writeNew(file,bytes);
+        await syncLockParent(path.dirname(file));
+        if(checkpoint) await checkpoint(path.basename(file));
+      }
+    } else await put(receipt.receiptFile,receipt);
     const priorWasStale=round>1
       &&(await readJson(path.join(now.root,`round-${round-1}.receipt.json`))).captureFailure==='EVIDENCE_STALE';
     const previousClarification=initialExecute&&round>1&&!priorWasStale
@@ -1805,6 +1998,7 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
     now.record.runner.captureClass=initialRejection?(now.owner.operation==='APPLY_FINDINGS'?'findings-rejection':'initial-rejection'):concludedFormalRejection?'formal-rejection'
       :concludedFindingsRejection?(now.owner.operation==='EXECUTE_SLICE'?'initial-rejection':'findings-rejection'):parseFailure?'uncertain':'formal-response';
     if(!parseFailure) now.record.runner.resultStatus=status;
+    if(canStage)delete now.record.formalCaptureIntent;
     await persistAllocation(now.marker,now.record);
     if(auxiliary && !parseFailure && !initialRejection && (status==='TESTS_FAIL' || coverageCorrection)
       && round+(now.binding.normalization?.consumedInvocations??0)<invocationLimit(now)) {
@@ -2194,6 +2388,15 @@ export async function normalizeSuccessor({specPath,slice,expectedActivationId}) 
 
 export async function publish(handle,{checkpoint=null,historicalEvidenceFile=null}={}) {
   const op=await load(handle);
+  if(['candidate_promoted','backup_created'].includes(op.record.phase)) {
+    if(historicalEvidenceFile!==null)
+      fail('INVALID_ARGUMENTS','restore the interrupted swap before supplying historical evidence');
+    return restorePreActivationExecutionOperation({workspace:op.workspace,marker:op.marker,binding:op.binding,
+      previousPath:path.join(op.root,op.binding.previousPath),
+      expectedActivationId:(await readJson(path.join(op.root,'round-1.origin.json'))).admission.reservedActivation.activationId,
+      owner:{...op.owner,operationRef:{operationId:op.binding.operationId,
+        allocationSha256:currentOperationBindingSha256(op.binding)}},checkpoint});
+  }
   const resumed=(await readJson(path.join(op.context.logicalExecutionRoot,'approved-preparation.json'))).resumption!==undefined;
   const auxiliary=op.owner.operation!=='VALIDATE_SLICE';
   const round=op.record.runner?.round;
@@ -2260,6 +2463,7 @@ export async function publish(handle,{checkpoint=null,historicalEvidenceFile=nul
   });
   const previousPath=path.join(op.root,op.binding.previousPath);
   const authorizeCurrent=async current=>{
+    if(op.record.interruptedFormalReviewSource)await ownedIndependentReviewTool(await load(handle),op.record.interruptedFormalReviewSource.draft.reviewId);
     if(!same(current.activation,image.activation)
       || current.files.size!==image.files.size
       || [...image.files].some(([name,bytes])=>!Buffer.from(current.files.get(name)??[]).equals(Buffer.from(bytes))))
@@ -2290,7 +2494,538 @@ export async function publish(handle,{checkpoint=null,historicalEvidenceFile=nul
     nextAction:result.cleanup==='complete'?'inspect':'resume-cleanup'};
 }
 
-export async function resume(handle) {
+// Read-only assessment for a human or controller deciding how to recover.
+// Neither presence nor absence of a file establishes native agent liveness.
+async function inspectInterruptedFormalEvidence(op,round) {
+  const result=state=>({state,verdict:'not-captured',mayReplay:false});
+  const file=suffix=>path.join(op.root,`round-${round}.${suffix}.json`);
+  const read=async suffix=>{
+    try {return await readOwnedFile(file(suffix));}
+    catch(error){if(error.code==='ENOENT')return null;throw error;}
+  };
+  try {
+    if(await read('divergence'))return result('divergent');
+    const receipt=await read('verification'),observed=await read('observation');
+    if(!receipt)return result(observed?'conflicting-proof':'not-observed');
+    const proof=parseCurrentJson(receipt.bytes.toString('utf8'));
+    if(proof.status==='started')return result(observed?'conflicting-proof':'incomplete-or-running');
+    if(proof.status==='interrupted'||proof.status==='blocked')
+      return result(observed?'conflicting-proof':proof.status==='blocked'?'verification-blocked':'verification-interrupted');
+    if(['inputs-changed','context-changed'].includes(proof.status))return result('divergent');
+    if(proof.status!=='completed')return result('unverified-proof');
+    if(!observed)return result('receipt-without-observation');
+    const observation=parseCurrentJson(observed.bytes.toString('utf8'));
+    const {origin,op:current}=await opFromOrigin(file('origin'));
+    const [originSource,request,agentFile]=await Promise.all(['origin','request','agent'].map(read));
+    if(!originSource||!request||!agentFile||!same(parseCurrentJson(originSource.bytes.toString('utf8')),origin))
+      return result('conflicting-proof');
+    const agent=parseCurrentJson(agentFile.bytes.toString('utf8'));
+    const agentId=op.record.runner.agentId;
+    if(agent.agentId!==agentId||agent.originFile!==file('origin')||!same(current.record.runner,op.record.runner)
+      ||current.record.phase!=='working'||current.record.preVerificationContinuation
+      ||origin.responseVariant!==NATIVE_JUDGMENT_VARIANT||origin.requestSha256!==sha(request.bytes))
+      return result('unverified-proof');
+    const image=await requireA1(current);
+    const work=image.observedByDelivery.get(current.owner.deliveryId)?.manifest;
+    if(!work||!same(image.activation,origin.admission.reservedActivation)
+      ||!same(work,observation.before)||!same(work,observation.after))return result('stale-proof');
+    const baseline=await readJson(file('baseline'));
+    if(!same(work,baseline.manifest))return result('stale-proof');
+    const leaf=parseCurrentJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'))
+      .normativeProjection.deliveries.find(item=>item.deliveryId===current.owner.deliveryId);
+    const recipe=verifyWorkObservation('initial-implementation',{
+      context:current.context,delivery:leaf,slice:current.owner.slice});
+    if(!same(recipe.recipe,observation.recipe)||!same(recipe.resolved,origin.verification))
+      return result('unverified-proof');
+    assertOtherInitialWork(image,origin);
+    await assertInitialStructuralInventory(image,current.owner,baseline.manifest);
+    const {stdout}=await run('git',['-C',current.context.productRoot,'rev-parse','HEAD'],{timeout:10000});
+    const head=stdout.endsWith('\n')?stdout.slice(0,-1):null;
+    if(!/^[a-f0-9]{40}$/u.test(head??'')||head!==observation.binding?.head)return result('stale-proof');
+    if(observation.format!=='stnl-runner-verification-v3'||observation.status!=='completed'
+      ||!same(observation.owner,current.owner)||observation.round!==round
+      ||!same(observation.binding,{head,requestSha256:origin.requestSha256,dispatchId:origin.dispatchId,agentId})
+      ||!same(observation.resolved,origin.verification)||!same(observation.checks,proof.checks)
+      ||!same(observation.executionContext,proof.executionContext))return result('unverified-proof');
+    assertCompletedRunnerReceipt(proof,{verification:origin.verification,outputFile:file('verification'),
+      invocationBinding:{owner:current.owner,round,dispatchId:origin.dispatchId,agentId,
+        requestSha256:origin.requestSha256,originSha256:sha(originSource.bytes)},workState:work});
+    const again=await load(op.handle);
+    const latest=await Promise.all(['verification','observation','origin','request','agent'].map(read));
+    if(again.record.phase!=='working'||!same(again.record.runner,current.record.runner)||again.record.formalCaptureIntent
+      ||await read('divergence')||await read('response')||await read('tool-result')
+      ||latest.some((item,index)=>!item||!item.bytes.equals([receipt,observed,originSource,request,agentFile][index].bytes)))
+      return result('changing-proof');
+    return {...result('review-pending'),checkCount:proof.checks.length,
+      failedCheckCount:proof.checks.filter(item=>item.exit!==0).length,
+      receiptSha256:sha(receipt.bytes),observationSha256:sha(observed.bytes)};
+  } catch {
+    // Diagnose, never promote a partial, stale, unreadable or malformed source.
+    return result('unverified-proof');
+  }
+}
+
+// The marker belongs to the existing operation; it is not a new reviewer,
+// a verdict, or authority to run commands. Verification and capture
+// check it under the publication lease.
+function formalReviewFence(op) {
+  const fence=op.record.interruptedFormalReviewFence;
+  if(fence===undefined)return null;
+  const runner=op.record.runner;
+  if(!fence||fence.format!=='stnl-interrupted-formal-review-fence-v1'
+    ||op.owner.operation!=='VALIDATE_SLICE'||!['running','captured'].includes(runner?.status)
+    ||fence.operationAttemptId!==op.owner.operationAttemptId||fence.agentId!==runner.agentId
+    ||fence.round!==runner.round||fence.dispatchId!==runner.dispatchId
+    ||!runner.hostBinding||!same(fence.hostBinding,runner.hostBinding)
+    ||![fence.receiptSha256,fence.observationSha256].every(digest=>/^sha256:[a-f0-9]{64}$/u.test(digest??'')))
+    fail('OWNER_MISMATCH','invalid interrupted formal owner fence');
+  return fence;
+}
+function assertOriginalFormalAuthority(op) {
+  if(formalReviewFence(op))fail('OWNER_UNCERTAIN','original formal reviewer is fenced; preserve its proof without replay or capture');
+}
+function requireInterruptedFormalOwner(now,{agentId,round,dispatchId,operationAttemptId,cwd,providerBinding}) {
+  const runner=now.record.runner;
+  if(now.owner.operation!=='VALIDATE_SLICE'||now.record.phase!=='working'||runner?.status!=='running'
+    ||now.owner.operationAttemptId!==operationAttemptId||now.context.productRoot!==cwd
+    ||runner.agentId!==agentId||runner.round!==round||runner.dispatchId!==dispatchId
+    ||!runner.hostBinding||!same(runner.hostBinding,exactNativeHostBinding(providerBinding,agentId,cwd))
+    ||now.record.formalCaptureIntent||now.record.preVerificationContinuation
+    ||now.record.terminalTransition?.outcome==='aborted')
+    fail('OWNER_MISMATCH','interruption readback is not the exact uncaptured formal owner');
+}
+export async function fenceInterruptedFormalReviewer(args,readOwnedTerminal) {
+  // A privileged host API only, not a CLI flag or JSON assertion. The owned
+  // host must read authentic provider state while this operation holds its lease.
+  if(typeof readOwnedTerminal!=='function')fail('INVALID_ARGUMENTS','owned native terminal read is required');
+  const {handle,agentId,round,dispatchId,operationAttemptId}=args;
+  const op=await load(handle);
+  return withExecutionPublicationLock(op.workspace,async()=>{
+    const now=await load(handle);
+    requireInterruptedFormalOwner(now,args);
+    const proof=await inspectInterruptedFormalEvidence(now,round);
+    const prior=formalReviewFence(now);
+    if(proof.state!=='review-pending')fail('EVIDENCE_INCOMPLETE','completed original verification proof is required');
+    const fence={format:'stnl-interrupted-formal-review-fence-v1',operationAttemptId,agentId,round,dispatchId,
+      hostBinding:now.record.runner.hostBinding,receiptSha256:proof.receiptSha256,observationSha256:proof.observationSha256};
+    if(prior&&!same(prior,fence))fail('EVIDENCE_STALE','original verification proof changed after fencing');
+    if(!prior) {
+      const terminal=await readOwnedTerminal(fence.hostBinding);
+      if(terminal?.state!=='interrupted-without-final'
+        ||!nativeHostFields.filter(key=>key!=='cwd').every(key=>terminal[key]===fence.hostBinding[key])) {
+        // Name only bounded host states; never echo provider text or relax authority.
+        let explanation;
+        if(terminal?.state==='unproven'||terminal?.state==='original-result-present') {
+          switch(terminal.reason) {
+            case 'originating-parent-may-still-act': explanation='the originating Codex turn is still active'; break;
+            case 'unexpected-child-turn-history': explanation='the reviewer history does not identify one exact original turn'; break;
+            case 'preserve-original-response': explanation='the original reviewer has a response; use normal capture'; break;
+          }
+        }
+        fail('OWNER_UNCERTAIN',explanation
+          ? `owned provider did not confirm exact terminal interruption without a verdict: ${explanation}`
+          : 'owned provider did not confirm exact terminal interruption without a verdict');
+      }
+      const again=await inspectInterruptedFormalEvidence(now,round);
+      if(!same(again,proof))fail('EVIDENCE_STALE','original verification proof changed before fencing');
+      now.record.interruptedFormalReviewFence=fence;
+      await persistAllocation(now.marker,now.record);
+      await syncLockParent(now.root);
+    }
+    return {state:'original-reviewer-fenced',agentId,round,receiptSha256:fence.receiptSha256,
+      observationSha256:fence.observationSha256,mayReplay:false,mayRedispatch:false,mayPublish:false};
+  });
+}
+
+// Prepare one read-only scope for a future independent reviewer. The host
+// has not dispatched it and neither this descriptor nor its ID grants a
+// verdict. The original participant and its evidence stay untouched.
+export async function prepareInterruptedFormalReview(args) {
+  const {handle,round}=args;
+  const op=await load(handle);
+  return withExecutionPublicationLock(op.workspace,async()=>{
+    const now=await load(handle);
+    requireInterruptedFormalOwner(now,args);
+    const fence=formalReviewFence(now);
+    if(!fence)fail('OWNER_UNCERTAIN','the original formal reviewer has not been fenced');
+    const proof=await inspectInterruptedFormalEvidence(now,round);
+    if(proof.state!=='review-pending'||proof.receiptSha256!==fence.receiptSha256
+      ||proof.observationSha256!==fence.observationSha256)
+      fail('EVIDENCE_STALE','original formal evidence does not match the review fence');
+    const file=suffix=>path.join(now.root,`round-${round}.${suffix}.json`);
+    const request=await readOwnedFile(file('request'));
+    const origin=await readOwnedFile(file('origin'));
+    const before=await inspectInterruptedFormalEvidence(now,round);
+    if(!same(before,proof)
+      ||!request.bytes.equals((await readOwnedFile(file('request'))).bytes)
+      ||!origin.bytes.equals((await readOwnedFile(file('origin'))).bytes))
+      fail('EVIDENCE_STALE','original formal review inputs changed before preparation');
+    const previous=now.record.interruptedFormalReviewDraft;
+    const draft={format:previous?.format??'stnl-interrupted-formal-review-draft-v2',reviewId:previous?.reviewId??randomUUID(),
+      operationAttemptId:fence.operationAttemptId,dispatchId:fence.dispatchId,round,agentId:fence.agentId,
+      requestSha256:sha(request.bytes),originSha256:sha(origin.bytes),
+      receiptSha256:fence.receiptSha256,observationSha256:fence.observationSha256};
+    if(previous&&(!/^[a-f0-9-]{36}$/u.test(draft.reviewId)||!same(previous,draft)))
+      fail('OWNER_MISMATCH','prepared formal review differs from the retained original');
+    const verification=(await readOwnedFile(file('verification'))).bytes;
+    const observed=(await readOwnedFile(file('observation'))).bytes;
+    if(sha(verification)!==draft.receiptSha256||sha(observed)!==draft.observationSha256)
+      fail('EVIDENCE_STALE','original complete evidence changed before review preparation');
+    const reviewPrompt=isolatedFormalReviewPrompt({draft,request:request.bytes,verification,observed});
+    if(!previous) {
+      now.record.interruptedFormalReviewDraft=draft;
+      await persistAllocation(now.marker,now.record);
+      await syncLockParent(now.root);
+    }
+    return {state:'read-only-review-scope-prepared',reviewId:draft.reviewId,
+      operationAttemptId:draft.operationAttemptId,originalAgentId:draft.agentId,round,cwd:now.context.productRoot,
+      request:{file:file('request'),sha256:draft.requestSha256},
+      verification:{file:file('verification'),sha256:draft.receiptSha256},
+      observation:{file:file('observation'),sha256:draft.observationSha256},
+      reviewPrompt,mayReplay:false,mayRedispatch:false,mayPublish:false};
+  });
+}
+
+// The review handoff reads only the paths already admitted in the frozen
+// request. Git is a read-only source for the before image; neither git diff
+// drivers nor worktree commands can run. A missing before blob is represented
+// explicitly, never silently replaced by an unscoped diff.
+export async function prepareIndependentFormalReviewMaterial(args) {
+  const {handle,round,reviewId}=args;
+  const op=await load(handle);
+  return withExecutionPublicationLock(op.workspace,async()=>{
+    const now=await load(handle);
+    requireInterruptedFormalOwner(now,args);
+    const fence=formalReviewFence(now),draft=now.record.interruptedFormalReviewDraft;
+    if(!fence||!draft||draft.reviewId!==reviewId||draft.agentId!==fence.agentId
+      ||draft.operationAttemptId!==fence.operationAttemptId||draft.dispatchId!==fence.dispatchId)
+      fail('OWNER_MISMATCH','read-only material must bind the exact prepared reviewer scope');
+    const proof=await inspectInterruptedFormalEvidence(now,round);
+    if(proof.state!=='review-pending'||proof.receiptSha256!==draft.receiptSha256
+      ||proof.observationSha256!==draft.observationSha256)
+      fail('EVIDENCE_STALE','the source under review has changed');
+    const get=async suffix=>(await readOwnedFile(path.join(now.root,`round-${round}.${suffix}.json`))).bytes;
+    const [requestBytes,observationBytes,originBytes]=await Promise.all(['request','observation','origin'].map(get));
+    if(sha(requestBytes)!==draft.requestSha256||sha(observationBytes)!==draft.observationSha256
+      ||sha(originBytes)!==draft.originSha256)
+      fail('EVIDENCE_STALE','read-only material differs from the original prepared inputs');
+    const request=parseCurrentJson(requestBytes.toString('utf8'));
+    const observation=parseCurrentJson(observationBytes.toString('utf8'));
+    const head=observation.binding?.head,scope=request.scope?.paths;
+    const tree=await requireA1(now),root=now.context.productRoot;
+    if(!/^[a-f0-9]{40}$/u.test(head??'')||!Array.isArray(scope)||!scope.length||scope.length>64)
+      fail('EVIDENCE_INCOMPLETE','review requires an exact HEAD and bounded nonempty product scope');
+    const authorized=await requestInputs(tree,now,draft.dispatchId,round,null,Object.hasOwn(request,'terminal'));
+    if(!same(authorized.request,request))
+      fail('EVIDENCE_STALE','approved request no longer binds the original product review scope');
+    const manifests=new Map(observation.after.entries.map(item=>[item.path,item]));
+    const deadline=Date.now()+8_000;
+    const git=async args=>{
+      const remaining=deadline-Date.now();
+      if(remaining<1)fail('EVIDENCE_INCOMPLETE','scoped review read window expired; keep the review blocked');
+      try{return (await run('git',['-C',root,'--literal-pathspecs',...args],{
+        encoding:'buffer',timeout:Math.min(remaining,2_000),maxBuffer:64*1024,
+      })).stdout;}
+      catch{fail('EVIDENCE_INCOMPLETE','the bounded Git source is unavailable; leave review blocked');}
+    };
+    const utf8=bytes=>{
+      const text=Buffer.from(bytes).toString('utf8');
+      if(text.includes('\0')||!Buffer.from(text).equals(Buffer.from(bytes))||Buffer.byteLength(text)>32*1024)
+        fail('EVIDENCE_INCOMPLETE','binary, oversized or non-UTF-8 review source; keep the review blocked');
+      return text;
+    };
+    const sameHead=async()=>utf8(await git(['rev-parse','--verify','HEAD'])).trim()===head;
+    if(!await sameHead())fail('EVIDENCE_STALE','review source Git HEAD changed');
+    const documents=[];
+    for(const name of [`plans/${now.owner.slice}.md`,`tasks/${now.owner.slice}.md`]) {
+      const bytes=tree.files.get(name);
+      if(!bytes)fail('EVIDENCE_INCOMPLETE','approved slice plan or tasks text is absent');
+      documents.push({name,sha256:sha(bytes),text:utf8(bytes)});
+    }
+    const paths=[];
+    for(const name of scope) {
+      if(typeof name!=='string'||!name||name.split('/').some(part=>!part||part==='.'||part==='..'||part.toLowerCase()==='.git')
+        ||name.includes('\\')||/[\x00-\x1f]/u.test(name))
+        fail('EVIDENCE_INCOMPLETE','ambiguous review path');
+      const entry=manifests.get(name);
+      if(!entry||!['file','absent'].includes(entry.kind))
+        fail('EVIDENCE_INCOMPLETE','the approved review path is not an observed source file');
+      const treeEntry=utf8(await git(['ls-tree','-z',head,'--',name]).then(bytes=>{
+        if(!bytes.length)return bytes;
+        const parsed=bytes.toString('utf8');
+        if(!parsed.endsWith('\0')||parsed.indexOf('\0')!==parsed.length-1)
+          fail('EVIDENCE_INCOMPLETE','ambiguous Git before image');
+        return bytes.subarray(0,bytes.length-1);
+      }));
+      let before=null;
+      if(treeEntry) {
+        const match=/^(100644|100755) blob ([a-f0-9]{40})\t(.+)$/u.exec(treeEntry);
+        if(!match||match[3]!==name)fail('EVIDENCE_INCOMPLETE','unsupported Git source entry');
+        const bytes=await git(['cat-file','blob',match[2]]);
+        const blob=createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+        if(blob!==match[2])fail('EVIDENCE_STALE','Git before image differs from its object identity');
+        before={blob,mode:match[1],sha256:sha(bytes),text:utf8(bytes)};
+      }
+      let after=null;
+      if(entry.kind==='file') {
+        const file=path.join(root,name);
+        if(await fs.realpath(file)!==file)fail('EVIDENCE_STALE','review source path was redirected');
+        const stat=await fs.lstat(file);
+        if(!stat.isFile()||stat.size>32*1024)fail('EVIDENCE_INCOMPLETE','review source is not a bounded regular file');
+        const current=await readOwnedFile(file);
+        if(sha(current.bytes)!==entry.sha256||current.mode!==entry.mode)
+          fail('EVIDENCE_STALE','review source text differs from the tested manifest');
+        after={mode:entry.mode,sha256:entry.sha256,text:utf8(current.bytes)};
+      }
+      paths.push({path:name,before,after});
+      if(Buffer.byteLength(JSON.stringify({documents,paths}))>128*1024)
+        fail('EVIDENCE_INCOMPLETE','scoped review text exceeds the supported capsule; leave review blocked');
+    }
+    const again=await inspectInterruptedFormalEvidence(now,round);
+    if(!same(again,proof)||!await sameHead())
+      fail('EVIDENCE_STALE','original review scope changed while collecting its material');
+    const material={format:'stnl-independent-formal-material-v1',reviewId,head,
+      requestSha256:draft.requestSha256,observationSha256:draft.observationSha256,
+      approvedRequirements:request.authority.delivery.requirements,documents,paths};
+    if(typeof material.approvedRequirements!=='string'||Buffer.byteLength(JSON.stringify(material))>128*1024)
+      fail('EVIDENCE_INCOMPLETE','approved requirements are missing or exceed the supported capsule');
+    return {state:'scoped-review-material-prepared',material,materialSha256:sha(json(material)),
+      mayReplay:false,mayRedispatch:false,mayPublish:false};
+  });
+}
+
+// Bind the material before any independent native review. Never accept
+// material passed by the caller: repeat local measured collection.
+export async function bindIndependentFormalReviewMaterial(args) {
+  const prepared=await prepareIndependentFormalReviewMaterial(args);
+  const scoped={material:prepared.material,materialSha256:prepared.materialSha256};
+  const {handle,round}=args,op=await load(handle);
+  return withExecutionPublicationLock(op.workspace,async()=>{
+    const now=await load(handle);
+    requireInterruptedFormalOwner(now,args);
+    const draft=now.record.interruptedFormalReviewDraft,previous=now.record.interruptedFormalReviewMaterial;
+    if(!draft||draft.reviewId!==args.reviewId||now.record.interruptedFormalReviewSource)
+      fail('OWNER_MISMATCH','independent review was not prepared or already began recording a result');
+    const current=await inspectInterruptedFormalEvidence(now,round);
+    if(current.state!=='review-pending'||current.observationSha256!==draft.observationSha256
+      ||current.receiptSha256!==draft.receiptSha256)fail('EVIDENCE_STALE','scoped material changed before binding');
+    const get=async suffix=>(await readOwnedFile(path.join(now.root,`round-${round}.${suffix}.json`))).bytes;
+    const [request,observed,verification,origin]=await Promise.all(['request','observation','verification','origin'].map(get));
+    checkOwnedScopedMaterial({scoped,draft,request,observed,verification,origin});
+    const reviewPrompt=isolatedFormalReviewPrompt({draft,request,verification,observed,scoped});
+    if(previous&&!same(previous,scoped))fail('EVIDENCE_STALE','retained independent material differs');
+    if(!previous) {
+      now.record.interruptedFormalReviewMaterial=scoped;
+      await persistAllocation(now.marker,now.record);
+      await syncLockParent(now.root);
+    }
+    return {state:'scoped-material-bound',reviewId:draft.reviewId,reviewPrompt,
+      materialSha256:scoped.materialSha256,mayReplay:false,mayRedispatch:false,mayPublish:false};
+  });
+}
+
+function checkOwnedScopedMaterial({scoped,draft,request,observed,verification,origin}) {
+  if(sha(request)!==draft.requestSha256||sha(observed)!==draft.observationSha256
+    ||sha(verification)!==draft.receiptSha256||sha(origin)!==draft.originSha256)
+    fail('EVIDENCE_STALE','read-only review inputs differ from the original prepared scope');
+  if(scoped)assertIndependentFormalMaterial(scoped,{draft,request:parseCurrentJson(request.toString('utf8')),
+    observed:parseCurrentJson(observed.toString('utf8')),origin:parseCurrentJson(origin.toString('utf8'))});
+}
+
+// Persist a separate native review source for a future settlement route.
+// This is an internal host entry point, not a CLI verdict or publication path.
+export async function retainInterruptedFormalReview(args,readOwnedReview) {
+  if(typeof readOwnedReview!=='function')fail('INVALID_ARGUMENTS','owned independent review read is required');
+  const {handle,round,reviewId}=args;
+  const op=await load(handle);
+  return withExecutionPublicationLock(op.workspace,async()=>{
+    const now=await load(handle);
+    requireInterruptedFormalOwner(now,args);
+    const fence=formalReviewFence(now),draft=now.record.interruptedFormalReviewDraft;
+    if(!fence||!draft||!['stnl-interrupted-formal-review-draft-v1','stnl-interrupted-formal-review-draft-v2'].includes(draft.format)
+      ||!reviewId||draft.reviewId!==reviewId||draft.operationAttemptId!==fence.operationAttemptId
+      ||draft.dispatchId!==fence.dispatchId||draft.round!==round||draft.agentId!==fence.agentId
+      ||draft.receiptSha256!==fence.receiptSha256||draft.observationSha256!==fence.observationSha256)
+      fail('OWNER_MISMATCH','independent review does not match the one prepared scope');
+    const file=suffix=>path.join(now.root,`round-${round}.${suffix}.json`);
+    const request=(await readOwnedFile(file('request'))).bytes;
+    const origin=(await readOwnedFile(file('origin'))).bytes;
+    const observed=(await readOwnedFile(file('observation'))).bytes;
+    const proof=await inspectInterruptedFormalEvidence(now,round);
+    if(proof.state!=='review-pending'||proof.receiptSha256!==draft.receiptSha256
+      ||proof.observationSha256!==draft.observationSha256||sha(observed)!==draft.observationSha256
+      ||sha(request)!==draft.requestSha256||sha(origin)!==draft.originSha256)
+      fail('EVIDENCE_STALE','prepared independent review source has changed');
+    const verification=(await readOwnedFile(file('verification'))).bytes;
+    if(sha(verification)!==draft.receiptSha256)fail('EVIDENCE_STALE','original verification receipt changed');
+    const original=fence.hostBinding,scoped=now.record.interruptedFormalReviewMaterial??null;
+    checkOwnedScopedMaterial({scoped,draft,request,observed,verification,origin});
+    const reviewPrompt=isolatedFormalReviewPrompt({draft,request,verification,observed,scoped});
+    const reviewPromptSha256=sha(Buffer.from(reviewPrompt));
+    const launch=now.record.interruptedFormalReplacementDispatch;
+    if(launch&&(!same(Object.fromEntries(Object.entries(launch).filter(([key])=>key!=='reviewer')),
+      {format:'stnl-owned-formal-replacement-dispatch-v1',reviewId,operationAttemptId:draft.operationAttemptId,
+        promptSha256:reviewPromptSha256})||!validOwnedReplacement(launch.reviewer,original)))
+      fail('OWNER_UNCERTAIN','owned replacement launch is not confirmed');
+    const source=await readOwnedReview({original,reviewPrompt});
+    if(launch&&(!source||!same(launch.reviewer,{threadId:source.threadId,turnId:source.turnId,cwd:source.cwd})))
+      fail('OWNER_MISMATCH','reviewer does not match the launched replacement');
+    if(source?.state!=='independent-review-observed'||source.cwd!==original.cwd
+      ||![source.threadId,source.turnId].every(id=>typeof id==='string'&&id.length>0&&id.length<=256)
+      ||[original.parentThreadId,original.agentThreadId].includes(source.threadId)
+      ||[original.parentTurnId,original.childTurnId].includes(source.turnId)
+      ||typeof source.finalResponse!=='string'||!source.finalResponse.trim()
+      ||Buffer.byteLength(source.finalResponse)>256*1024)
+      fail('OWNER_UNCERTAIN','owned provider did not confirm a distinct concluded review');
+    const finalProof=await inspectInterruptedFormalEvidence(now,round);
+    if(!same(finalProof,proof)||!(await readOwnedFile(file('request'))).bytes.equals(request)
+      ||!(await readOwnedFile(file('origin'))).bytes.equals(origin))
+      fail('EVIDENCE_STALE','original verification changed during independent readback');
+    // Original identity here validates the original observation and request,
+    // not the author of the new verdict. The literal and its distinct native
+    // author are retained separately and never written as an original result.
+    const observation=parseCurrentJson(observed.toString('utf8'));
+    const projected=projectNativeJudgment({origin:parseCurrentJson(origin.toString('utf8')),
+      observation,requestBytes:request,agentId:fence.agentId,
+      rawText:source.finalResponse,operation:'VALIDATE_SLICE'});
+    const semantic=parseCurrentValidationResponse(projected);
+    if(semantic.error)throw semantic.error;
+    const verdict=semantic.payload.status;
+    const commands=observation.checks.map(item=>({command:verificationCommand(item.request),exit:item.exit}));
+    if(!same(semantic.payload.commands,commands))
+      fail('RUNNER_SEMANTIC_RESULT_INVALID','independent review commands/exits differ from the original observation');
+    assertRunnerVerdictConsistency('VALIDATE_SLICE',verdict,commands);
+    if(verdict==='PASS'&&!scoped)fail('EVIDENCE_INCOMPLETE','an independent PASS requires complete bound source material');
+    const value={format:'stnl-interrupted-formal-review-source-v1',draft,
+      reviewer:{threadId:source.threadId,turnId:source.turnId,cwd:source.cwd},
+      reviewPromptSha256,materialSha256:scoped?.materialSha256??null,finalResponseUtf8:source.finalResponse,
+      finalResponseSha256:sha(Buffer.from(source.finalResponse)),verdict};
+    const previous=now.record.interruptedFormalReviewSource;
+    if(previous&&!same(previous,value))fail('OWNER_MISMATCH','retained independent review source differs');
+    if(!previous) {
+      now.record.interruptedFormalReviewSource=value;
+      await persistAllocation(now.marker,now.record);
+      await syncLockParent(now.root);
+    }
+    return {state:'independent-review-retained',reviewId,reviewer:value.reviewer,
+      finalResponseSha256:value.finalResponseSha256,mayReplay:false,mayRedispatch:false,mayPublish:false};
+  });
+}
+
+async function ownedIndependentReviewTool(op,reviewId) {
+  const fence=formalReviewFence(op),draft=op.record.interruptedFormalReviewDraft;
+  const source=op.record.interruptedFormalReviewSource;
+  if(!fence||!draft||!source||source.format!=='stnl-interrupted-formal-review-source-v1'
+    ||draft.reviewId!==reviewId||!same(source.draft,draft)||!['BLOCKED','PASS'].includes(source.verdict)
+    ||source.finalResponseSha256!==sha(Buffer.from(source.finalResponseUtf8??''))
+    ||source.reviewer?.cwd!==fence.hostBinding.cwd)
+    fail('OWNER_MISMATCH','only the exact retained independent conclusion can settle');
+  const round=fence.round;
+  const file=suffix=>path.join(op.root,`round-${round}.${suffix}.json`);
+  const [request,origin,observation,verification]=await Promise.all(['request','origin','observation','verification']
+    .map(async suffix=>(await readOwnedFile(file(suffix))).bytes));
+  const scoped=op.record.interruptedFormalReviewMaterial??null;
+  checkOwnedScopedMaterial({scoped,draft,request,observed:observation,verification,origin});
+  const proof=parseCurrentJson(verification.toString('utf8'));
+  if(source.verdict==='PASS'&&(!scoped||proof.checks.some(check=>check.exit!==0)))
+    fail('EVIDENCE_INCOMPLETE','an independent PASS needs full approved material and passing original tests');
+  if(source.materialSha256!==(scoped?.materialSha256??null)
+    ||sha(Buffer.from(isolatedFormalReviewPrompt({draft,request,verification,observed:observation,scoped})))!==source.reviewPromptSha256)
+    fail('EVIDENCE_STALE','independent review no longer matches original sealed inputs');
+  const {stdout}=await run('git',['-C',op.context.productRoot,'rev-parse','HEAD'],{timeout:10000});
+  if(stdout.trim()!==parseCurrentJson(observation.toString('utf8')).binding?.head)
+    fail('EVIDENCE_STALE','independent source HEAD changed before settlement');
+  if(op.record.runner.status==='running'&&!op.record.formalCaptureIntent) {
+    const proof=await inspectInterruptedFormalEvidence(op,round);
+    if(proof.state!=='review-pending'||proof.receiptSha256!==fence.receiptSha256||proof.observationSha256!==fence.observationSha256)
+      fail('EVIDENCE_STALE','independent review cannot settle without exact current completed verification');
+  }
+  return {agentId:source.reviewer.threadId,status:'completed',finalResponse:source.finalResponseUtf8,
+    independentReview:{format:scoped?'stnl-native-independent-scoped-v1':'stnl-native-independent-blocked-v1',fence,draft,
+      reviewer:source.reviewer,reviewPromptSha256:source.reviewPromptSha256,...(scoped?{scoped}:{}),
+      verificationUtf8:verification.toString('utf8')}};
+}
+
+// Only an owning host can call this adapter. The stored original binding is
+// read off the exact official handle, not a supplied transcript or probe.
+export async function readOwnedFormalRecoveryOwner(handle) {
+  const op=await load(handle);
+  const runner=op.record.runner;
+  if(op.owner.operation!=='VALIDATE_SLICE'||!runner?.hostBinding)
+    fail('OWNER_UNCERTAIN','no owned formal host binding on this attempt');
+  const providerBinding=exactNativeHostBinding(runner.hostBinding,runner.agentId,op.context.productRoot);
+  return {providerBinding,operation:{agentId:runner.agentId,round:runner.round,
+    operationAttemptId:op.owner.operationAttemptId,dispatchId:runner.dispatchId,cwd:op.context.productRoot}};
+}
+
+// Claim one replacement launch before sending anything to the provider. A
+// lost acknowledgement leaves an explicit unknown launch and never permits
+// another spend, reviewer, or recipe on this owner.
+export async function dispatchOwnedFormalReplacement(args,launchOwnedReview) {
+  if(typeof launchOwnedReview!=='function')fail('INVALID_ARGUMENTS','owned replacement launch is required');
+  const {handle,round,reviewId}=args;
+  const op=await load(handle);
+  return withExecutionPublicationLock(op.workspace,async()=>{
+    const now=await load(handle);
+    requireInterruptedFormalOwner(now,args);
+    const fence=formalReviewFence(now),draft=now.record.interruptedFormalReviewDraft;
+    const scoped=now.record.interruptedFormalReviewMaterial;
+    if(!fence||!draft||!scoped||draft.reviewId!==reviewId||
+      draft.operationAttemptId!==now.owner.operationAttemptId||draft.dispatchId!==fence.dispatchId)
+      fail('OWNER_MISMATCH','replacement launch needs the exact sealed review request');
+    const proof=await inspectInterruptedFormalEvidence(now,round);
+    if(proof.state!=='review-pending'||proof.receiptSha256!==draft.receiptSha256
+      ||proof.observationSha256!==draft.observationSha256)
+      fail('EVIDENCE_STALE','original proof changed before the replacement launch');
+    const read=async name=>(await readOwnedFile(path.join(now.root,`round-${round}.${name}.json`))).bytes;
+    const [request,verification,observed,origin]=await Promise.all(
+      ['request','verification','observation','origin'].map(read));
+    checkOwnedScopedMaterial({scoped,draft,request,observed,verification,origin});
+    const reviewPrompt=isolatedFormalReviewPrompt({draft,request,verification,observed,scoped});
+    const claim={format:'stnl-owned-formal-replacement-dispatch-v1',reviewId,
+      operationAttemptId:draft.operationAttemptId,promptSha256:sha(Buffer.from(reviewPrompt))};
+    const prior=now.record.interruptedFormalReplacementDispatch;
+    if(prior) {
+      const {reviewer,...base}=prior;
+      if(!same(base,claim))fail('OWNER_MISMATCH','replacement dispatch does not match sealed review');
+      if(reviewer&&!validOwnedReplacement(reviewer,fence.hostBinding))
+        fail('OWNER_MISMATCH','stored replacement identity differs from the owned dispatch');
+      return reviewer?{state:'replacement-dispatched',reviewer}:{state:'replacement-dispatch-unconfirmed'};
+    }
+    now.record.interruptedFormalReplacementDispatch=claim;
+    await persistAllocation(now.marker,now.record);
+    await syncLockParent(now.root);
+    let reviewer;
+    try{reviewer=await launchOwnedReview({reviewPrompt,cwd:now.context.productRoot,original:fence.hostBinding});}
+    catch{return {state:'replacement-dispatch-unconfirmed'};}
+    if(!validOwnedReplacement(reviewer,fence.hostBinding))return {state:'replacement-dispatch-unconfirmed'};
+    now.record.interruptedFormalReplacementDispatch={...claim,reviewer};
+    await persistAllocation(now.marker,now.record);
+    await syncLockParent(now.root);
+    return {state:'replacement-dispatched',reviewer};
+  });
+}
+
+function validOwnedReplacement(reviewer,original) {
+  return reviewer&&Object.keys(reviewer).length===3&&reviewer.cwd===original.cwd
+    &&[reviewer.threadId,reviewer.turnId].every(id=>typeof id==='string'&&id.length>0&&id.length<=256)
+    &&![original.parentThreadId,original.agentThreadId].includes(reviewer.threadId)
+    &&![original.parentTurnId,original.childTurnId].includes(reviewer.turnId);
+}
+
+// This read-only host view validates producer evidence under the same lease
+// as capture. It does not accept or persist a provider assertion.
+export async function readInterruptedFormalReviewInputs({handle,agentId,round,dispatchId,operationAttemptId,cwd,providerBinding}) {
+  const op=await load(handle);
+  return withExecutionPublicationLock(op.workspace,async()=>{
+    const now=await load(handle);
+    requireInterruptedFormalOwner(now,{agentId,round,dispatchId,operationAttemptId,cwd,providerBinding});
+    const receipt=await inspectInterruptedFormalEvidence(now,round);
+    return {...receipt,agentId,round,dispatchId,operationAttemptId,cwd};
+  });
+}
+
+export async function resume(handle,{agentProbe=null}={}) {
   const op=await load(handle,{requireRegistry:false});
   const phase=op.record.phase;
   const runner=op.record.runner;
@@ -2304,8 +3039,11 @@ export async function resume(handle) {
     return {phase:'committed',nextAction:op.record.cleanup.status==='complete'?'none':'cleanup',
       activationId:current.activation.activationId};
   }
-  if(['candidate_promoted','activation_written','backup_created'].includes(phase))
-    return {phase,nextAction:'classify-publication',owner:op.owner};
+  if(phase==='activation_written')
+    return {phase,nextAction:'publish',owner:op.owner};
+  if(['candidate_promoted','backup_created'].includes(phase))
+    return {phase,nextAction:'publish',owner:op.owner,
+      reason:'Publication must first recover the exact owned trees and original activation. Do not rerun verification.'};
   if(runner?.status==='captured'&&runner.captureClass==='coverage-clarification-rejected')
     return {phase:'captured',nextAction:'blocked',captureClass:runner.captureClass,
       responseSha256:sha((await readOwnedFile(runner.responseFile)).bytes)};
@@ -2343,12 +3081,89 @@ export async function resume(handle) {
       && runner.resultStatus==='TESTS_PASS' && runner.round===runner.productDrift.sourceRound
       ?{nextAction:'reserve-dispatch'}:{})};
   if(runner?.status==='running') {
+    const fence=formalReviewFence(op);
+    if(fence&&op.record.interruptedFormalReviewSource) {
+      try {
+        const reviewId=op.record.interruptedFormalReviewSource.draft.reviewId;
+        await ownedIndependentReviewTool(op,reviewId);
+        return {phase:op.record.formalCaptureIntent?'independent-review-capture-pending':'independent-review-ready',
+          nextAction:'settle-retained-review',reviewId,mayReplay:false};
+      } catch(error) {
+        return {phase:'review-interrupted',nextAction:'stop-and-diagnose',agentId:runner.agentId,
+          round:runner.round,mayReplay:false,reason:error.message};
+      }
+    }
+    if(fence)return {phase:'review-interrupted',nextAction:'stop-and-diagnose',agentId:runner.agentId,round:runner.round,
+      evidence:await inspectInterruptedFormalEvidence(op,runner.round),
+      reason:'The original formal reviewer is fenced. Preserve its proof and do not replay or use it as a verdict.'};
     // Presence is a routing hint, not verification. Capture authenticates the full source.
     const has=name=>maybe(path.join(op.root,`round-${runner.round}.${name}.json`));
     const captureSource=await has('divergence')?'divergence':await has('observation')?'observation':null;
-    return {phase:'running',nextAction:'await-same-agent',agentId:runner.agentId,captureSource,...clarificationSource};
+    const intent=op.record.formalCaptureIntent;
+    if(intent) {
+      if(intent.format!=='stnl-formal-capture-intent-v1'||intent.operationId!==op.binding.operationId
+        ||intent.round!==runner.round||intent.dispatchId!==runner.dispatchId||intent.agentId!==runner.agentId)
+        fail('OWNER_MISMATCH','pending formal capture intent differs from current owner');
+      const retained=path.join(op.root,`round-${runner.round}.tool-result.json`);
+      const hasRetained=await maybe(retained);
+      if(hasRetained&&sha((await readOwnedFile(retained)).bytes)!==intent.outputs?.[1])
+        fail('OWNER_MISMATCH','retained formal tool result differs from capture intent');
+      return {phase:'capture-pending',nextAction:'capture-native',
+        agentId:runner.agentId,round:runner.round,captureSource,...(hasRetained?{toolResultFile:retained}:{}),
+        reason:'Repeat capture with the same official result after the write obstruction is resolved. Do not run another recipe or reviewer.'};
+    }
+    if(agentProbe!==null) {
+      // The caller's bounded host lookup is advisory. It cannot terminate the
+      // owner, authenticate command outputs, or grant another invocation.
+      if(!agentProbe || typeof agentProbe!=='object' || Array.isArray(agentProbe)
+        || Object.keys(agentProbe).length!==3 || !Object.hasOwn(agentProbe,'agentId')
+        || !Object.hasOwn(agentProbe,'status') || !Number.isInteger(agentProbe.round) || !['live','unreachable','ended-without-verdict','verdict-available'].includes(agentProbe.status))
+        fail('INVALID_ARGUMENTS','resume requires a bounded lookup of the exact native agent');
+      if(agentProbe.agentId!==runner.agentId || agentProbe.round!==runner.round)
+        fail('OWNER_MISMATCH','host lookup differs from the current bound agent or round');
+      const nextAction={live:'await-same-agent',unreachable:'stop-and-diagnose',
+        'ended-without-verdict':'stop-and-diagnose','verdict-available':'capture-native'}[agentProbe.status];
+      const reason={
+        unreachable:'The bound agent could not be located. Recover its original host context or official result; do not rerun the recipe.',
+        'ended-without-verdict':'The host reported no verdict for the bound agent. Recover its authenticated terminal state or official result. Preserve this attempt and its evidence; no replay or PASS is authorized.',
+      }[agentProbe.status];
+      const evidence=reason&&op.owner.operation==='VALIDATE_SLICE'
+        ?await inspectInterruptedFormalEvidence(op,runner.round):null;
+      // Pausing the controller is not proof that the worker stopped. Keep
+      // ownership and command evidence untouched, even in repeated diagnostics.
+      return {phase:reason?'native-diagnosis-required':'running',nextAction,agentId:runner.agentId,round:runner.round,captureSource,
+        agentProbeStatus:agentProbe.status,...(reason?{reason,mayReplay:false}:{}),...(evidence?{evidence}:{}),...clarificationSource};
+    }
+    if(op.owner.operation==='VALIDATE_SLICE'&&await has('verification')) {
+      const evidence=await inspectInterruptedFormalEvidence(op,runner.round);
+      if(evidence.state==='verification-blocked'||evidence.state==='verification-interrupted')
+        return {phase:'verification-stopped',nextAction:'stop-and-diagnose',agentId:runner.agentId,round:runner.round,
+          evidence,reason:'The local checks stopped without a complete result. Preserve partial evidence and inspect the exact interruption; do not rerun this attempt.'};
+    }
+    return {phase:'running',nextAction:'await-same-agent',agentId:runner.agentId,round:runner.round,captureSource,...clarificationSource};
   }
-  if(runner?.status==='reserved') return {phase:'dispatch-reserved',nextAction:'bind-same-agent-or-block'};
+  if(runner?.status==='reserved') {
+    const file=suffix=>path.join(op.root,`round-${runner.round}.${suffix}.json`);
+    const hasAgent=await maybe(file('agent')),hasClaim=await maybe(file('claim'));
+    const state={phase:'dispatch-reserved',nextAction:'bind-same-agent-or-block'};
+    if(!hasAgent&&!hasClaim) {
+      const owned=op.record.ownedNativeLaunch;
+      if(owned?.state==='provider-not-requested')
+        return {phase:'owned-dispatch-pending',nextAction:'resume-owned-launch',mayReplay:false};
+      if(owned?.state==='provider-request-uncertain')
+        return {phase:'owned-dispatch-uncertain',nextAction:'stop-and-diagnose',mayReplay:false,
+          reason:'Provider launch intent is sealed. Recover the exact original reviewer; never dispatch again on this owner.'};
+      return state;
+    }
+    if(!hasAgent||!hasClaim) return {...state,nextAction:'stop-and-diagnose',
+      reason:'Native identity was only partially written. Preserve this dispatch; do not spawn a replacement.'};
+    const [agent,claim]=await Promise.all(['agent','claim'].map(suffix=>readJson(file(suffix))));
+    if(typeof agent.agentId!=='string'||!agent.agentId||agent.originFile!==runner.originFile
+      ||claim.agentId!==agent.agentId||claim.originFile!==agent.originFile||!same(claim.owner,op.owner))
+      return {...state,nextAction:'stop-and-diagnose',reason:'Native identity and claim disagree; preserve this dispatch.'};
+    return {...state,agentId:agent.agentId,round:runner.round,
+      reason:'Finish the interrupted bind only for the recorded agent; do not spawn or rerun checks.'};
+  }
   if(runner?.status==='uncertain') return {phase:'uncertain',nextAction:'stop-and-diagnose'};
   return {phase,nextAction:'reserve-dispatch'};
 }
@@ -3213,8 +4028,9 @@ function commandArguments(argv) {
     'reserve-dispatch':[['--handle'],['--response-variant','--terminal']],
     'bind-native':[['--handle','--agent-id'],[]],'verify-native':[['--origin-file'],['--bind-wait-until']],
     'validate-native-response':[['--origin-file','--response-json'],[]],
-    'capture-native':[['--handle','--tool-result-file'],['--review-triage-file']],abort:[['--handle'],['--tool-result-file']],
-    publish:[['--handle'],['--historical-evidence-file']],cleanup:[['--handle'],[]],resume:[['--handle'],[]],
+    'capture-native':[['--handle','--tool-result-file'],['--review-triage-file']],
+    'settle-retained-review':[['--handle','--review-id'],[]],abort:[['--handle'],['--tool-result-file']],
+    publish:[['--handle'],['--historical-evidence-file']],cleanup:[['--handle'],[]],resume:[[],['--handle','--agent-probe-file','--spec-path','--slice','--operation']],
     normalize:[[],['--handle','--spec-path','--slice','--expected-activation-id']]};
   const reject=reason=>fail('INVALID_ARGUMENTS',reason),rule=Object.hasOwn(rules,argv[0])?rules[argv[0]]:null;
   if(!rule) reject('Unknown current-operation command');
@@ -3228,7 +4044,14 @@ function commandArguments(argv) {
     options[key]=value;
   }
   if(required.some(key=>!Object.hasOwn(options,key)))reject('Missing required current-operation arguments');
+  if(argv[0]==='settle-retained-review'&&!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(options['--review-id']))
+    reject('settle-retained-review requires the current retained review ID');
   if(argv[0]==='inspect-evidence' && (Boolean(options['--spec-path'])===Boolean(options['--origin-file']) || options['--record-id'] && options['--object-id'])) reject('inspect-evidence requires one spec/origin and at most one record/object selector');
+  if(argv[0]==='resume') {
+    const selection=['--spec-path','--slice','--operation'];
+    if(options['--handle']?selection.some(key=>options[key]):options['--agent-probe-file']||selection.some(key=>!options[key]))
+      reject('resume requires a handle (optionally with an agent probe), or the complete local spec/slice/operation selection');
+  }
   if(argv[0]==='normalize') {
     const keys=Object.keys(options);
     if(options['--handle']?keys.length!==1:!['--spec-path','--slice','--expected-activation-id'].every(key=>options[key]))
@@ -3277,14 +4100,25 @@ export async function main(argv=process.argv.slice(2)) {
     }
     else if(command==='validate-native-response') result=await validateNativeResponse(flag('--origin-file'),flag('--response-json'));
     else if(command==='capture-native') result=await captureNative(handle,flag('--tool-result-file'),{reviewTriageFile:flag('--review-triage-file')});
+    else if(command==='settle-retained-review') result=await settleInterruptedFormalReview(handle,flag('--review-id'));
     else if(command==='normalize' && handle) result=await normalize(handle);
     else if(command==='normalize') result=await normalizeSuccessor({specPath:flag('--spec-path'),
       slice:flag('--slice'),expectedActivationId:flag('--expected-activation-id')});
     else if(command==='publish') result=await publish(handle,{historicalEvidenceFile:flag('--historical-evidence-file')});
     else if(command==='abort') result=await abort(handle,flag('--tool-result-file'));
     else if(command==='cleanup') result=await cleanup(handle);
-    else if(command==='resume') result=await resume(handle);
-    else {process.stderr.write('Usage: execution-current-operation.mjs inspect|begin|reserve-dispatch|bind-native|verify-native|validate-native-response|capture-native|normalize|publish|abort|cleanup|resume ...\n');return 2;}
+    else if(command==='resume'&&!handleFile) {
+      // A new checkout has no authority to name or settle a previous host's
+      // owner. Explicit local selection only classifies approved sources.
+      result=await inspectRequestedOperation({specPath:flag('--spec-path'),slice:flag('--slice'),operation:flag('--operation')});
+    }
+    else if(command==='resume') {
+      const probeFile=flag('--agent-probe-file');
+      const agentProbe=probeFile?await readJson(probeFile):null;
+      if(probeFile&&agentProbe===null)fail('INVALID_ARGUMENTS','agent probe must be a JSON object');
+      result=await resume(handle,{agentProbe});
+    }
+    else {process.stderr.write('Usage: execution-current-operation.mjs inspect|begin|reserve-dispatch|bind-native|verify-native|validate-native-response|capture-native|settle-retained-review|normalize|publish|abort|cleanup|resume ...\n');return 2;}
     process.stdout.write(JSON.stringify(result)+'\n');return 0;
   } catch(error) {
     process.stdout.write(JSON.stringify({code:error.code??'CURRENT_OPERATION_BLOCKED',reason:error.message})+'\n');

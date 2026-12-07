@@ -79,6 +79,7 @@
     "scripts/test-lifecycle-terminal-retirement.mjs",
     "scripts/test-lifecycle-validator-adversarial.mjs",
     "scripts/test-native-auxiliary-policy.mjs",
+    "scripts/test-native-interruption-readback.mjs",
     "scripts/test-native-plan-handoff.mjs",
     "scripts/test-native-terminal-evidence.mjs",
     "scripts/test-offline-fixture-lifecycle.mjs",
