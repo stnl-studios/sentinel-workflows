@@ -13,9 +13,17 @@ other endpoints, retry in a less restricted context or change network policy.
 - Copy the [helper](external-sql-check.py) into the workspace and bind the copy
   and assertion file as typed inputs in both Plan and Task. Use approved
   Python with pyodbc and Microsoft ODBC Driver 18 already present. Inject
-  SQLCMDPASSWORD through the authorized verifier secret channel, never as an
-  argument or in Plan/Task, transcript or report. This profile rejects a
-  closing brace or control characters in passwords. Disable driver tracing.
+  only the absolute path of a verifier-owned private file as
+  STNL_EXTERNAL_SQL_SECRET_FILE; don't export the password in the shared recipe
+  environment. The approved secret provider writes the raw UTF-8 secret (no
+  line ending) to a fresh regular file with mode 0600 or 0400 outside the
+  workspace, in a verifier-only directory. It removes the file after the
+  authorized attempt; do not rotate it in place or reuse its path for a new
+  attempt. Do not put the value in Plan, Task, command arguments, transcript or
+  report. This prevents accidental leaks via environment dumps, but does not
+  isolate other commands running as the same verifier identity: use only
+  approved, trusted check commands. This profile rejects a closing brace or
+  control characters in passwords. Disable driver tracing.
 - Use a least-privileged login. Review a single UTF-8 T-SQL batch limited to
   assertions in the approved database. It must return exactly one integer
   row with value 1. No provisioning, explicit commits, database switching,

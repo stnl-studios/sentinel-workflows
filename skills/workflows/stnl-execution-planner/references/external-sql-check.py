@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 HOST = re.compile(r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
@@ -14,9 +15,12 @@ PROBE = """SELECT CONVERT(nvarchar(128),SERVERPROPERTY(N'ServerName')),
     CASE WHEN CAST(? AS nvarchar(257)) = N'' THEN 1
     ELSE HAS_PERMS_BY_NAME(CAST(? AS nvarchar(257)), N'OBJECT', N'SELECT') END"""
 LIMIT = 1024 * 1024
+SECRET_LIMIT = 4096
+SECRET_FILE = "STNL_EXTERNAL_SQL_SECRET_FILE"
 MESSAGES = {
     "configuration": "Use the reviewed endpoint, SQL identity and UTF-8 assertion file.",
-    "credential-missing": "Supply SQLCMDPASSWORD through the approved verifier secret channel.",
+    "credential-missing": "Supply a private verifier secret file through STNL_EXTERNAL_SQL_SECRET_FILE.",
+    "credential-inaccessible": "Use a verifier-owned regular secret file with no group or other access.",
     "credential-unsupported": "The secret cannot be represented by this ODBC profile.",
     "client-unavailable": "Provide pyodbc and Microsoft ODBC Driver 18 in the verifier.",
     "endpoint-unreachable": "Check reachability and certificate trust for the approved endpoint.",
@@ -51,6 +55,31 @@ def approved_arguments(argv):
             and (not args.require_select or TABLE.fullmatch(args.require_select))):
         raise Failure("configuration")
     return args
+
+
+def read_secret():
+    filename = os.environ.get(SECRET_FILE)
+    if not filename:
+        raise Failure("credential-missing")
+    if not Path(filename).is_absolute():
+        raise Failure("credential-inaccessible")
+    try:
+        with os.fdopen(os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            meta = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                    or meta.st_mode & 0o077 or meta.st_nlink != 1):
+                raise Failure("credential-inaccessible")
+            raw = handle.read(SECRET_LIMIT + 1)
+    except OSError:
+        raise Failure("credential-inaccessible") from None
+    if not raw:
+        raise Failure("credential-missing")
+    if len(raw) > SECRET_LIMIT:
+        raise Failure("credential-unsupported")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError:
+        raise Failure("credential-unsupported") from None
 
 
 def connection_string(args, password):
@@ -138,10 +167,7 @@ def main(argv=None):
     try:
         args = approved_arguments(sys.argv[1:] if argv is None else argv)
         statement = assertion_bytes(args.check)
-        password = os.environ.get("SQLCMDPASSWORD")
-        if not password:
-            raise Failure("credential-missing")
-        dsn = connection_string(args, password)
+        dsn = connection_string(args, read_secret())
         stage = "client-unavailable"
         import pyodbc
         stage = "probe-failed"

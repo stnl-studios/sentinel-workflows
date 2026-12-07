@@ -1,4 +1,7 @@
 import importlib.util
+import os
+from pathlib import Path
+import tempfile
 import sys
 import types
 from unittest.mock import Mock
@@ -53,3 +56,29 @@ check(("Fixture","TestDB","reader",1,0),expected="permission-denied")
 check(connect_error=("08001",secret),expected="endpoint-unreachable")
 check(connect_error=("28000",secret),expected="permission-denied")
 check(connect_error=("IM002",secret),expected="client-unavailable")
+
+with tempfile.TemporaryDirectory() as folder:
+    base=Path(folder)
+    secure=base/"credential"
+    secure.write_text(secret)
+    secure.chmod(0o600)
+    os.environ["STNL_EXTERNAL_SQL_SECRET_FILE"]=str(secure)
+    assert m.read_secret()==secret
+    for candidate in (base/"absent", base, base/"symlink"):
+        if candidate.name=="symlink":
+            candidate.symlink_to(secure)
+        os.environ["STNL_EXTERNAL_SQL_SECRET_FILE"]=str(candidate)
+        try:
+            m.read_secret()
+        except m.Failure as err:
+            assert str(err)=="credential-inaccessible"
+        else:
+            raise AssertionError("unsafe credential file accepted")
+    os.environ["STNL_EXTERNAL_SQL_SECRET_FILE"]=str(secure)
+    secure.chmod(0o644)
+    try:
+        m.read_secret()
+    except m.Failure as err:
+        assert str(err)=="credential-inaccessible"
+    else:
+        raise AssertionError("broad credential permissions accepted")
