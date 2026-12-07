@@ -45,6 +45,7 @@ const PLATFORMS = {
       "runtime/native-interruption-readback.mjs",
       "runtime/optional-formal-recovery-mode.mjs",
       "runtime/optional-formal-validation.mjs",
+      "runtime/review-target.mjs",
       "runtime/native-provider.mjs",
       "runtime/offline-provider-context.mjs",
       "runtime/usage-accounting.mjs",

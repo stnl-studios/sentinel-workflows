@@ -374,3 +374,17 @@ test('installed reader closure runs outside the checkout without development stu
  const code=`import assert from 'node:assert/strict';import {pathToFileURL} from 'node:url';for(const file of JSON.parse(process.argv[2])){const module=await import(pathToFileURL(file));const result=await module.inspectCurrentExecution(process.argv[1]);assert.equal(result.state,'SPEC_CLOSED');assert.equal(result.normalHandoff,null);}console.log('installed closed readers passed');`;
  const result=await promisify(execFile)(process.execPath,['--input-type=module','-e',code,target,JSON.stringify(readers)],{cwd:home,timeout:30000});assert.match(result.stdout,/installed closed readers passed/u);
 });
+
+test('both installations carry the same structured review and report-only CLOSE handoff',async t=>{
+  const home=await fs.realpath(await isolatedHome(t));
+  await install(home,['codex','claude']);
+  const files=['stnl-spec-test-runbook/runtime/review-runbook.mjs',
+    'stnl-spec-test-runbook/runtime/lib/review-target.mjs','stnl-spec-test-runbook/runtime/lib/structured-review.mjs',
+    'stnl-spec-test-runbook/runtime/lib/structured-review-host.mjs','stnl-spec-lifecycle-manager/runtime/lib/publisher.mjs'];
+  for(const file of files)assert.deepEqual(await fs.readFile(path.join(home,'.codex/skills',file)),await fs.readFile(path.join(home,'.claude/skills',file)),file);
+  for(const platform of ['.codex','.claude']){
+    const review=path.join(home,platform,'skills',files[0]);
+    const code=`import {pathToFileURL} from 'node:url';const {runRunbookReview}=await import(pathToFileURL(process.argv[2]));const result=await runRunbookReview({specPath:'absent',manifestPath:'absent',finalReportPath:'absent',reportOnly:true});if(result.state!=='NATIVE_REVIEW_PENDING')process.exit(1);`;
+    await promisify(execFile)(process.execPath,['--input-type=module','-e',code,'fixture',review],{cwd:home,timeout:10000});
+  }
+});

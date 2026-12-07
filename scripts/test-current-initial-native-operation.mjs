@@ -4443,6 +4443,9 @@ test('invalid import is rejected without changing earlier data',async()=>{
   assert.equal(await fs.readFile(dataPath,'utf8'),before);
 });
 `);
+  await fs.writeFile(path.join(f.root,'AGENTS.md'),'When reviewing the import, preserve previously saved data.\n');
+  await run('git',['-C',f.root,'add','AGENTS.md']);
+  await run('git',['-C',f.root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Bind review instructions']);
   await installCurrentInitial(f);
   assert.equal((await finalQa()).reason,'FINAL_PASS_REQUIRED');
   await assert.rejects(fs.stat(counts),{code:'ENOENT'});
@@ -4505,8 +4508,11 @@ export async function importBatch(file,records){
     await fs.writeFile(manifestFile,JSON.stringify(manifest));
     return render();
   };
+  const {readRunbookReviewEvidence}=await import(pathToFileURL(path.join(runbook,'generate-runbook.mjs')));
+  const readReview=()=>readRunbookReviewEvidence(f.specPath,manifestFile,{},reportFile);
   const unresolved=await generate();
   assert.equal(unresolved.final_qa,'unresolved');
+  assert.equal(await readReview(),null,'a skipped required case cannot admit review');
   assert.match(await fs.readFile(unresolved.output,'utf8'),/data-final-qa-verdict="unresolved"/u);
   await fs.mkdir(path.dirname(path.join(inspection.source_root,evidenceRel)),{recursive:true});
   await fs.writeFile(path.join(inspection.source_root,evidenceRel),JSON.stringify({
@@ -4518,15 +4524,90 @@ export async function importBatch(file,records){
   manifest.scenarios[1].final_result={outcome:'passed',reason:'Reviewed fixture attestation',source:evidenceRel};
   const passed=await generate();
   assert.equal(passed.final_qa,'passed');
-  assert.match(await fs.readFile(passed.output,'utf8'),/data-final-qa-verdict="passed"/u);
+  const greenHtml=await fs.readFile(passed.output,'utf8');
+  assert.match(greenHtml,/data-final-qa-verdict="passed"/u);
+  const review=await readReview();
+  assert.equal(review?.finalQa,'passed');
+  assert.deepEqual(review.testedWork,readback.checks[0].testedWork);
+  assert.deepEqual(review.reviewWitness.map(entry=>entry.path),['src/pay.mjs'],
+    'only attested product changes, not the test or SPEC files, enter native review');
+  const [changed]=review.reviewWitness;
+  assert.equal(changed.after.sha256,digest(await fs.readFile(path.join(f.root,'src/pay.mjs'))));
+  assert.notEqual(changed.before.sha256,changed.after.sha256);
+  assert.match(review.runbookSha256,/^sha256:[0-9a-f]{64}$/u);
+  assert.deepEqual(await readReview(),review);
+  const {reviewCurrentRunbook}=await import(pathToFileURL(path.join(runbook,'lib/native-review.mjs')));
+  const directory=path.join(f.root,'tmp','native-review');
+  await fs.mkdir(directory);
+  const work=review.testedWork[0];
+  const describe=async({changes})=>({repositoryId:work.repository,base:work.revision,
+    head:work.revision,diffSha256:digest(JSON.stringify(changes)),instructionsSha256:digest('instructions')});
+  let dispatched=0;
+  const coordinate=descriptorProvider=>reviewCurrentRunbook({specPath:f.specPath,manifestPath:manifestFile,
+    finalReportPath:reportFile,directory,describe:descriptorProvider,adapter:{
+      available:async()=>true,
+      async review({targetSha256}){
+        dispatched++;
+        return {targetSha256,host:'codex',invocationId:'fixture-result',
+          terminal:'completed',verdict:'clean',outputSha256:digest('fixture review')};
+      },
+    }});
+  assert.equal((await coordinate(async input=>({...await describe(input),head:'2'.repeat(40)}))).reason,
+    'CURRENT_RUNBOOK_PASS_REQUIRED','a foreign Git revision cannot dispatch from a real QA receipt');
+  assert.equal(dispatched,0);
+  assert.equal((await coordinate(describe)).state,'AWAITING_HUMAN_CLOSE');
+  assert.equal((await coordinate(describe)).reviews[0].reused,true);
+  assert.equal(dispatched,1);
+  const publisher=path.join(repo,'skills/workflows/stnl-spec-lifecycle-manager/runtime/publish-spec-lifecycle.mjs');
+  const publishClose=(extra=[])=>run(process.execPath,[publisher,'CLOSE',path.dirname(f.specPath),...extra],{env:{...process.env,...desktopSitesGit}});
+  const reviewArgs=['--review-manifest',manifestFile,'--review-qa-report',reportFile];
+  await assert.rejects(publishClose(),/CLOSE requires fresh Final QA and structured-review readback/u);
+  await assert.rejects(publishClose(reviewArgs),/CLOSE structured review blocked/u);
+  const host=path.join(f.root,'tmp','fixture-codex.mjs');
+  const hostHome=path.join(f.root,'tmp','fixture-codex-home');
+  const calls=path.join(f.root,'tmp','structured-calls');
+  await fs.mkdir(hostHome);
+  await fs.writeFile(host,String.raw`#!${process.execPath}
+const fs=await import('node:fs');
+if(process.argv.slice(2).join(' ')==='login status')process.exit(0);
+const request=JSON.parse(fs.readFileSync(0,'utf8').split('\n').at(-1));
+if(!request.patch.includes('importBatch')||!request.instructions.some(row=>row.path==='AGENTS.md'
+  &&row.text.includes('preserve previously saved data')))process.exit(2);
+if(!process.argv.includes('--ignore-user-config')||!process.argv.includes('shell_tool'))process.exit(3);
+fs.appendFileSync(${JSON.stringify(calls)},'review\n');
+const response={targetSha256:request.targetSha256,verdict:'clean',summary:'Preserves stored data.',findings:[]};
+for(const event of [{type:'thread.started',thread_id:'fixture'},
+  {type:'turn.started'},{type:'item.completed',item:{id:'item_1',type:'agent_message',text:JSON.stringify(response)}},
+  {type:'turn.completed'}])console.log(JSON.stringify(event));
+`,{mode:0o700});
+  // The executable is a controlled process fixture, not live model acceptance.
+  const reviewCli=path.join(runbook,'review-runbook.mjs');
+  const reviewExec=(extra)=>run(process.execPath,[reviewCli,f.specPath,manifestFile,reportFile,...extra],{env:{...process.env,...desktopSitesGit}});
+  const actualReview=JSON.parse((await reviewExec(['--host','codex','--executable',host,'--home',hostHome])).stdout);
+  assert.equal(actualReview.state,'AWAITING_HUMAN_CLOSE');
+  assert.equal(actualReview.reviews[0].reused,false);
+  const sameReview=JSON.parse((await reviewExec(['--report-only'])).stdout);
+  assert.equal(sameReview.reviews[0].reused,true);
+  assert.equal(await fs.readFile(calls,'utf8'),'review\n');
+  assert.equal(actualReview.reviews[0].summary,'Preserves stored data.');
+  const manualFile=path.join(inspection.source_root,evidenceRel);
+  const attestation=JSON.parse(await fs.readFile(manualFile,'utf8'));
+  await fs.writeFile(manualFile,JSON.stringify({...attestation,observed:'A new manual observation'}));
+  assert.notEqual((await readReview()).runbookSha256,review.runbookSha256);
+  assert.equal(await fs.readFile(passed.output,'utf8'),greenHtml,'readback cannot publish or modify HTML');
   assert.equal(await fs.readFile(counts,'utf8'),'check\ncheck\ncheck\n');
   await fs.writeFile(receipt,JSON.stringify({...stored,status:'started'})+'\n');
+  assert.equal(await readReview(),null,'green HTML is not proof of a current PASS');
+  assert.equal((await coordinate(describe)).reason,'CURRENT_RUNBOOK_PASS_REQUIRED',
+    'neither green HTML nor a settled review can override a canceled QA receipt');
+  assert.equal(dispatched,1);
   assert.equal((await render()).final_qa,'unresolved','an old green report cannot override the interrupted receipt');
   await fs.writeFile(receipt,JSON.stringify(stored)+'\n');
   const testedHead=(await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim();
   await run('git',['-C',f.root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
     'commit','--allow-empty','-m','Advance HEAD without changing approved inputs']);
   assert.notEqual((await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim(),testedHead);
+  assert.equal(await readReview(),null);
   assert.equal((await render()).final_qa,'unresolved','same approved file bytes cannot make an old Git revision current');
   await fs.writeFile(receipt,JSON.stringify({...stored,status:'started'})+'\n');
   const interrupted=await finalQa();
@@ -4536,6 +4617,16 @@ export async function importBatch(file,records){
   const after=await captureCurrentExecution(f.specPath);
   assert.deepEqual(after.activationBytes,completed.image.activationBytes);
   assert.deepEqual(after.files,completed.image.files);
+  await run('git',['-C',f.root,'reset','--soft',testedHead]);
+  await fs.writeFile(receipt,JSON.stringify(stored)+'\n');
+  const closed=JSON.parse((await publishClose(reviewArgs)).stdout);
+  assert.equal(closed.publication,'confirmed');
+  assert.equal(closed.cleanup,'complete');
+  assert.equal(await fs.readFile(calls,'utf8'),'review\n','explicit CLOSE does not launch a second review');
+  const archive=JSON.parse(await fs.readFile(closed.historicalArchive,'utf8'));
+  assert.ok(archive.entries.some(entry=>entry.role.path.startsWith('structured-review-v1/')&&entry.role.path.endsWith('.completed.json')));
+  assert.ok(archive.entries.some(entry=>entry.role.path==='final-qa-v1/TR-001.json'));
+
 });
 
 for(const interruption of ['before','after'])

@@ -2,9 +2,10 @@
 
 import * as fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-import { assertNoSymlinkComponents, inspectWorkspace, lstatOrNull, parseStrictJson } from "./lib/core.mjs";
+import { assertNoSymlinkComponents, canonicalJson, inspectWorkspace, lstatOrNull, parseStrictJson } from "./lib/core.mjs";
 import { requireBoundedEvidenceFile, validateManifest, validateManifestEvidence } from "./lib/manifest.mjs";
 import { publishRunbook } from "./lib/publish.mjs";
 import { renderRunbook } from "./lib/render.mjs";
@@ -24,7 +25,7 @@ async function readManifest(manifestPath) {
   return parseStrictJson(await fs.readFile(requested, "utf8"), "manifest");
 }
 
-export async function generateRunbook(specPath, manifestPath, optionsValue = {}, finalReportPath = null) {
+async function inspectRunbookEvidence(specPath, manifestPath, optionsValue, finalReportPath, includeReviewWitness = false) {
   const requestedManifest = path.resolve(String(manifestPath));
   const raw = await readManifest(manifestPath);
   if (raw === null || typeof raw !== "object" || Array.isArray(raw) || raw.scope === null || typeof raw.scope !== "object") {
@@ -47,23 +48,60 @@ export async function generateRunbook(specPath, manifestPath, optionsValue = {},
   await validateManifestEvidence(manifest, inspection);
   // Standalone Runbooks stay usable without activating the workflow. Only the
   // coordinator's explicit final-results projection reads existing QA receipts.
+  const manualEvidence = new Map();
+  let reviewWitness = null;
+  let reviewMaterialRoot = null;
   let finalQa = { verdict: "unresolved", rows: [] };
   if (finalReportPath !== null) {
     await requireEphemeral(finalReportPath, "final QA report");
     const report = await readManifest(finalReportPath);
     finalQa = await projectFinalQa(manifest,
-      () => readCurrentFinalQaReport(inspection.authority_path, report),
+      async () => {
+        const current = await readCurrentFinalQaReport(inspection.authority_path, report, { includeReviewWitness });
+        reviewWitness = current.reviewWitness ?? null;
+        reviewMaterialRoot = current.reviewMaterialRoot ?? null;
+        return current;
+      },
       async source => {
         if (!manifest.sources.some(item => item.path === source)) return null;
         try {
           const { candidate, metadata } = await requireBoundedEvidenceFile(inspection.source_root, source, "manual QA evidence");
           if (metadata.size > 64 * 1024) return null;
-          return parseStrictJson(await fs.readFile(candidate, "utf8"), "manual QA evidence");
+          const manual = parseStrictJson(await fs.readFile(candidate, "utf8"), "manual QA evidence");
+          manualEvidence.set(source, manual);
+          return manual;
         } catch {
           return null;
         }
       });
   }
+  return { inspection, manifest, finalQa, manualEvidence, reviewWitness, reviewMaterialRoot };
+}
+
+// Read the same evidence again from its authoritative sources. This neither
+// renders nor publishes a Runbook and never accepts a browser/HTML verdict.
+export async function readRunbookReviewEvidence(specPath, manifestPath, optionsValue = {}, finalReportPath = null) {
+  const { inspection, manifest, finalQa, manualEvidence, reviewWitness, reviewMaterialRoot } =
+    await inspectRunbookEvidence(specPath, manifestPath, optionsValue, finalReportPath, true);
+  if (inspection.scope.kind !== "SPEC" || finalQa.verdict !== "passed") return null;
+  const work = finalQa.rows.filter(row => row.required).map(row => row.testedWork);
+  const canonicalWork = canonicalJson(work[0]);
+  if (work.some(row => canonicalJson(row) !== canonicalWork)) return null;
+  return {
+    finalQa: "passed",
+    testedWork: work[0],
+    reviewWitness,
+    reviewMaterialRoot,
+    runbookSha256: "sha256:" + createHash("sha256").update(canonicalJson({
+      format: "stnl-runbook-review-evidence-v1",
+      manifest, finalQa, reviewWitness, manual: [...manualEvidence.entries()],
+    })).digest("hex"),
+  };
+}
+
+export async function generateRunbook(specPath, manifestPath, optionsValue = {}, finalReportPath = null) {
+  const { inspection, manifest, finalQa } =
+    await inspectRunbookEvidence(specPath, manifestPath, optionsValue, finalReportPath);
   const rendered = renderRunbook(manifest, finalQa);
   const output = await publishRunbook(inspection.output_root, rendered.html);
   return {

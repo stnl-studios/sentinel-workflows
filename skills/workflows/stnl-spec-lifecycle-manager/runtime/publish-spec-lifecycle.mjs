@@ -16,7 +16,7 @@ import {
 const USAGE =
   "usage: publish-spec-lifecycle.mjs [-h] [--manifest MANIFEST] " +
   "[--readiness-attestation auto|READINESS_ATTESTATION] " +
-  "[--product-root ROOT --temporary-root ROOT --excluded-root ROOT] {CLOSE,INIT,RESUME} target [candidate]";
+  "[--product-root ROOT --temporary-root ROOT --excluded-root ROOT] [--review-manifest JSON --review-qa-report JSON] {CLOSE,INIT,RESUME} target [candidate]";
 
 function argumentFailure(message) {
   process.stderr.write(`${USAGE}\npublish-spec-lifecycle.mjs: error: ${message}\n`);
@@ -29,6 +29,8 @@ function parseArguments(arguments_) {
   let readinessAttestation = null;
   let optionsEnabled = true;
   const roots = new Map();
+  const review = new Map();
+  const reviewOptions = ["--review-manifest", "--review-qa-report", "--review-base", "--review-options"];
   const rootOptions = ["--product-root", "--temporary-root", "--excluded-root"];
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
@@ -45,7 +47,8 @@ function parseArguments(arguments_) {
     if (optionsEnabled && (
       argument === "--manifest" || argument === "--readiness-attestation" ||
       equalsOption === "--manifest" || equalsOption === "--readiness-attestation" ||
-      rootOptions.includes(argument) || rootOptions.includes(equalsOption)
+      rootOptions.includes(argument) || rootOptions.includes(equalsOption) ||
+      reviewOptions.includes(argument) || reviewOptions.includes(equalsOption)
     )) {
       const option = equalsOption ?? argument;
       const inlineValue = equalsOption === null ? null : argument.slice(argument.indexOf("=") + 1);
@@ -57,7 +60,10 @@ function parseArguments(arguments_) {
         value = arguments_[index + 1];
         index += 1;
       }
-      if (rootOptions.includes(option)) {
+      if (reviewOptions.includes(option)) {
+        if (!value || review.has(option)) return { error: `argument ${option}: requires one nonempty value, once` };
+        review.set(option,value);
+      } else if (rootOptions.includes(option)) {
         if (!value || roots.has(option)) return { error: `argument ${option}: requires one nonempty value, once` };
         roots.set(option, value);
       } else if (option === "--manifest") {
@@ -86,7 +92,15 @@ function parseArguments(arguments_) {
     productRoot: roots.get('--product-root'), temporaryRoot: roots.get('--temporary-root'),
     excludedRoots: [roots.get('--excluded-root')],
   };
-  return { mode, target, candidate, manifestPath, readinessAttestation, filesystemContext };
+  if (review.size && (mode !== 'CLOSE' || !review.has('--review-manifest') || !review.has('--review-qa-report')))
+    return { error: 'CLOSE structured review requires both --review-manifest and --review-qa-report' };
+  let structuredReview=null;
+  if(review.size){
+    try{structuredReview={manifestPath:review.get('--review-manifest'),finalReportPath:review.get('--review-qa-report'),
+      base:review.get('--review-base'),options:JSON.parse(review.get('--review-options')??'{}')};}
+    catch{return {error:'--review-options must contain the original Runbook options JSON'};}
+  }
+  return { mode, target, candidate, manifestPath, readinessAttestation, filesystemContext, ...(structuredReview?{structuredReview}:{}) };
 }
 
 export async function main(arguments_ = process.argv.slice(2)) {
@@ -103,6 +117,7 @@ export async function main(arguments_ = process.argv.slice(2)) {
       manifestPath: parsed.manifestPath,
       readinessAttestation: parsed.readinessAttestation,
       filesystemContext: parsed.filesystemContext,
+      structuredReview: parsed.structuredReview,
     });
     if(parsed.mode==='CLOSE')process.stdout.write(JSON.stringify(published)+'\n');
     else process.stdout.write(`PASS: ${parsed.mode} published validated candidate at ${published}\n`);

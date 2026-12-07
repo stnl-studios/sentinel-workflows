@@ -779,7 +779,7 @@ function milestoneMetadata(facts) {
 // Every changed entry must have an exact authenticated before/after chain. In
 // particular broad directory permission, overlap prose, or matching final bytes
 // without a recorded change cannot explain unrelated or out-of-operation drift.
-export function markHistoricalSliceMilestones(items,deliveries=[],archivalIds=new Set()) {
+export function markHistoricalSliceMilestones(items,deliveries=[],archivalIds=new Set(),observeSteps=null) {
   const metadata=new Map(items.map(item=>[item.deliveryId,milestoneMetadata(item.facts)]));
   // Independent retired deliveries lose their serial array position. Native
   // admission sequences recover that order without guessing from UUIDs/labels.
@@ -885,7 +885,30 @@ export function markHistoricalSliceMilestones(items,deliveries=[],archivalIds=ne
       });
     });
   }
+  if(observeSteps!==null)observeSteps(items,steps);
   return items;
+}
+
+// Project only exact, authenticated product deltas. A current observation
+// is a separate check from the before/after witnesses that admit the path.
+function nativeReviewWitness(items,steps) {
+  const net=new Map(), observed=new Map();
+  for(const [index,item] of items.entries()) {
+    const step=steps[index];
+    if(!item.milestoneSatisfied || !step)return null;
+    const current=new Map(item.observation.manifest.entries.map(entry=>[entry.path,entry]));
+    for(const name of step.changes) {
+      const before=milestoneEntry(step.before,name),after=milestoneEntry(step.after,name),now=milestoneEntry(current,name);
+      if(![before,after,now].every(entry=>entry?.kind==='file'||entry?.kind==='absent'))return null;
+      const prior=net.get(name);
+      if(prior&&(!isDeepStrictEqual(prior.after,before)||!isDeepStrictEqual(observed.get(name),now)))return null;
+      net.set(name,{path:name,before:prior?.before??before,after});
+      observed.set(name,now);
+    }
+  }
+  if([...net].some(([name,entry])=>!isDeepStrictEqual(entry.after,observed.get(name))))return null;
+  return [...net.values()].filter(entry=>!isDeepStrictEqual(entry.before,entry.after))
+    .sort((a,b)=>ordinal(a.path,b.path));
 }
 
 // Completion reuses authenticated criterion coverage; current-slice evidence
@@ -911,7 +934,7 @@ function terminalCertification(snapshot,activation,items) {
   return {complete:false,reason:'EVIDENCE_INCOMPLETE: approved criteria lack current or historical proof'};
 }
 
-async function readCurrentExecution(specPath,withCapture=false,expectedOwner=null,reviewFiles=null,revalidateCompletedIds=null,requestedSlice=null) {
+async function readCurrentExecution(specPath,withCapture=false,expectedOwner=null,reviewFiles=null,revalidateCompletedIds=null,requestedSlice=null,includeReviewWitness=false) {
   const {workspace,context}=await resolveCurrentExecutionContext(specPath);
   const boundaries=await physicalBoundaries(context);
   const documents=await capturedDocuments(workspace);
@@ -1159,9 +1182,11 @@ async function readCurrentExecution(specPath,withCapture=false,expectedOwner=nul
   if (!a.bytes.equals(b.bytes) || !equal(a.identity,b.identity) || !equal(identity(rootBefore),identity(await realDirectoryMetadata(root))))
     fail('STALE_BASE','activation or official root changed between A and B','integrity','activation.json');
   const allOutputs=[...outputs,...completedOutputs];
+  let reviewWitness=null;
   markHistoricalSliceMilestones([...completedOutputs,...outputs],
     [...snapshot.normativeProjection.completed,...snapshot.normativeProjection.deliveries],
-    new Set(completedOutputs.map(item=>item.deliveryId)));
+    new Set(completedOutputs.map(item=>item.deliveryId)),
+    includeReviewWitness?(items,steps)=>{reviewWitness=nativeReviewWitness(items,steps);}:null);
   const milestoneDeliveryIds=allOutputs.filter(item=>item.milestoneSatisfied).map(item=>item.deliveryId);
   for(const item of completedOutputs)if(!item.milestoneSatisfied
     && !revalidateCompletedIds?.includes(item.deliveryId))
@@ -1349,11 +1374,14 @@ async function readCurrentExecution(specPath,withCapture=false,expectedOwner=nul
     completed:completedOutputs.map(({milestoneSatisfied,facts,targets,observation,initialObservation,retainedAuthority,...publicItem})=>publicItem),state,normalHandoff,diagnostics};
   return withCapture?{inspection:structuredClone(inspection),context:structuredClone(context),requirementsAuthority:projected.requirementsAuthority,
     activationBytes:Uint8Array.from(a.bytes),files:new Map([...image.files].map(([name,bytes])=>[name,Uint8Array.from(bytes)])),
-    milestoneDeliveryIds,observedByDelivery}:inspection;
+    milestoneDeliveryIds,observedByDelivery,
+    ...(includeReviewWitness&&state==='COMPLETE'?{reviewWitness}:{})}:inspection;
 }
 
 export async function inspectCurrentExecution(specPath) { return readCurrentExecution(specPath); }
-export async function captureCurrentExecution(specPath,{requestedSlice=null}={}) { return readCurrentExecution(specPath,true,null,null,null,requestedSlice); }
+export async function captureCurrentExecution(specPath,{requestedSlice=null,includeReviewWitness=false}={}) {
+  return readCurrentExecution(specPath,true,null,null,null,requestedSlice,includeReviewWitness);
+}
 // Preparation-only historical authentication. Persisted PASS remains historical;
 // observed validity is stale, with no handoff and no revived operation owner.
 export async function captureCompletedRevalidationSource(specPath,revalidateCompletedIds) {
