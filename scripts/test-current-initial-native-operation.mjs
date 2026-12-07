@@ -40,7 +40,7 @@ const run=promisify(execFile);
 const repo=path.resolve('.');
 const operationCli=path.join(repo,'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
 const digest=bytes=>`sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
+async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,finalQaDistinct=false,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
   const root=await fs.mkdtemp(path.join(scratchRoot,'stnl Initial test '));
   await run('git',['-C',root,'init','-q']);
   await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
@@ -124,12 +124,17 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       content=content.replaceAll('- directory: `../../../../src`','- directory: `../../../../src`\n- file: `../../../../optional.mjs`');
       if(name==='plan.md')content=content.replaceAll('directory: `../../../src`','directory: `../../../src`; file: `../../../optional.mjs`');
     }
-    if(productRefs || inputTest)content=content.split('\n').map(line=>{
+    if(productRefs || inputTest || finalQaDistinct)content=content.split('\n').map(line=>{
       if(!line.startsWith('- Recipe: '))return line;
       const recipe=JSON.parse(line.slice('- Recipe: '.length));
       if(productRefs)recipe.checks[0].inputs=[{kind:'product',path:
         finalQaSecond&&name.includes('slice-02')?'../../../../other/pay.mjs':'../../../../src/pay.mjs'}];
       if(inputTest)recipe.checks[0].args[1].file.kind='input';
+      if(finalQaDistinct) {
+        const first=recipe.checks[0];
+        const select=(id,title)=>({...first,id,args:[first.args[0],{literal:'--test-name-pattern='+title},...first.args.slice(1)]});
+        recipe.checks=[select('verification-01','rejects_invalid_import'),select('verification-02','accepts_valid_import')];
+      }
       return '- Recipe: '+JSON.stringify(recipe);
     }).join('\n');
     if((inputTest||blockedInput) && /^(plans|tasks)\/slice-/u.test(name))content=content.replace('## Existing Inputs\n\n- none\n\n','## Existing Inputs\n\n'+[...(inputTest?['- `../../../../src/pay.test.mjs`']:[]),...(blockedInput?['- `../../../../docs/qa.html`']:[])].join('\n')+'\n\n');
@@ -152,7 +157,9 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
         :'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01"}\n')
       +(finalQaSecond
         ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-02","check":"verification-01"}\n'
-        :'- Final QA: {"scenario":"TR-002","criterion":"AC-001","manual":true}\n');
+        :finalQaDistinct
+         ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","check":"verification-02"}\n'
+         :'- Final QA: {"scenario":"TR-002","criterion":"AC-001","manual":true}\n');
     return [name,Buffer.from(content)];
   }));
   const projected=projectInitialPreparation({context,requirementsAuthority:before.requirementsAuthority,artifacts});
@@ -4420,6 +4427,135 @@ test('fresh SPEC approved EXECUTE and VALIDATE handoff chain permits CLOSE witho
   await closeFreshProofAndCheckArchive(f);
 });
 
+
+test('Final QA duplicate selection cannot capture a digest; correcting the editable Plan admits review',async t=>{
+  const f=await fixture({kind:'lifecycle',single:true,productRefs:true,closeReady:true,finalQa:true});
+  t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  const {candidateExecutionRoot}=await preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'});
+  await fs.cp(f.preparationRoot,candidateExecutionRoot,{recursive:true});
+  for(const sub of ['plans','tasks']){
+    const file=path.join(candidateExecutionRoot,sub,'slice-01.md');
+    const bytes=await fs.readFile(file,'utf8');
+    await fs.writeFile(file,bytes.replace(/^- Delivery ID: [a-f0-9-]{36}$/mu,'- Delivery ID: runtime'));
+  }
+  const planner=path.join(repo,'skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs');
+  const reviewer=path.join(repo,'skills/workflows/stnl-plan-reviewer/runtime/publish-task-candidate.mjs');
+  const flags=['--spec-path',f.specPath,'--candidate-execution-root',candidateExecutionRoot];
+  const cli=async (op,args=[])=>JSON.parse((await run(process.execPath,[planner,op,...flags,...args])).stdout);
+  const {draftRoot}=await cli('create');
+  const plan=path.join(draftRoot,'plan.md');
+  const manual='"scenario":"TR-002","criterion":"AC-001","manual":true';
+  const duplicate='"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","check":"verification-01"';
+  const original=await fs.readFile(plan,'utf8');
+  assert.ok(original.includes(manual));
+  const malformed=original.replace(manual,duplicate);
+  await fs.writeFile(plan,malformed);
+  await assert.rejects(cli('capture'),/TR-001.*TR-002.*slice-01\/verification-01/u);
+  const paths=await preparationDraftPaths({specPath:f.specPath,candidateExecutionRoot});
+  await assert.rejects(fs.stat(paths.capture),{code:'ENOENT'});
+  await assert.rejects(fs.stat(paths.approval),{code:'ENOENT'});
+  assert.equal(await fs.readFile(plan,'utf8'),malformed,'rejected capture never rewrites editable draft');
+  assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
+  await fs.writeFile(plan,original);
+  const capture=await cli('capture');assert.equal(capture.status,'AWAITING_USER_APPROVAL');
+  assert.equal((await cli('approve',['--approved-capture-sha256',capture.captureSha256])).status,'AWAITING_INDEPENDENT_REVIEW');
+  const result=JSON.parse((await run(process.execPath,[reviewer,...flags])).stdout);
+  assert.equal(result.status,'AWAITING_REVIEW');
+  assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
+});
+
+test('Final QA distinct selectors run a synthetic import and produce separately bound Runbook cards',async t=>{
+  const f=await fixture({kind:'lifecycle',single:true,productRefs:true,closeReady:true,finalQa:true,finalQaDistinct:true});
+  t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  const testPath=path.join(f.root,'src/pay.test.mjs');
+  await fs.appendFile(testPath,String.raw`
+import fs from 'node:fs/promises';
+import {importBatch} from './pay.mjs';
+test('rejects_invalid_import',async()=>{
+  const p=new URL('../tmp/inventory-reject.json',import.meta.url);
+  try{
+    await fs.writeFile(p,'[{"id":"kept"}]\n');
+    await assert.rejects(importBatch(p,[{id:'new'},{id:3}]),/invalid batch/);
+    assert.equal(await fs.readFile(p,'utf8'),'[{"id":"kept"}]\n');
+  } finally { await fs.rm(p,{force:true}); }
+});
+test('accepts_valid_import',async()=>{
+  const p=new URL('../tmp/inventory-accept.json',import.meta.url);
+  try{
+    await fs.writeFile(p,'[{"id":"kept"}]\n');
+    await importBatch(p,[{id:'new'}]);
+    assert.deepEqual(JSON.parse(await fs.readFile(p,'utf8')),[{id:'kept'},{id:'new'}]);
+  } finally { await fs.rm(p,{force:true}); }
+});
+`);
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),`
+import fs from 'node:fs/promises';
+export const pay=()=>'paid';
+export async function importBatch(file, input){
+  if(input.some(record=>typeof record.id!=='string'))throw new TypeError('invalid batch');
+  const existing=JSON.parse(await fs.readFile(file,'utf8'));
+  await fs.writeFile(file,JSON.stringify([...existing,...input]));
+}
+`)});
+  const completed=await bConclude(f,'VALIDATE_SLICE');
+  assert.equal(completed.image.inspection.state,'COMPLETE');
+  const env={...process.env,...desktopSitesGit};
+  const helper=path.join(repo,'skills/workflows/stnl-slice-quality-manager/runtime/execution-current-operation.mjs');
+  const args=[helper,'final-qa','--spec-path',f.specPath];
+  const issued=JSON.parse((await run(process.execPath,args,{env})).stdout);
+  assert.deepEqual(issued.checks.map(row=>[row.scenario,row.status]),[['TR-001','observed'],['TR-002','observed']]);
+  const report=JSON.parse((await run(process.execPath,[...args,'--report-only'],{env})).stdout);
+  assert.deepEqual(report.checks.map(row=>[row.scenario,row.status]),[['TR-001','observed'],['TR-002','observed']]);
+  assert.equal(new Set(report.checks.map(row=>row.receiptSha256)).size,2);
+  for(const [index,row] of issued.checks.entries()){
+    const result=JSON.parse(await fs.readFile(row.receipt,'utf8'));
+    assert.equal(result.executionContext.invocation.binding.scenario,row.scenario);
+    assert.equal(result.checks[0].exit,0);
+    assert.match(result.checks[0].stdout,index===0?/rejects_invalid_import/u:/accepts_valid_import/u);
+    assert.doesNotMatch(result.checks[0].stdout,index===0?/accepts_valid_import/u:/rejects_invalid_import/u);
+  }
+  const runtime=path.join(repo,'skills/workflows/stnl-spec-test-runbook/runtime');
+  const {inspectWorkspace}=await import(pathToFileURL(path.join(runtime,'lib/core.mjs')));
+  const inspection=await inspectWorkspace(f.specPath,'SPEC',{});
+  const manifest={contract_version:1,title:'Synthetic inventory import',summary:'Independent accepted and rejected import checks.',
+    scope:inspection.scope,configuration:inspection.configuration,
+    sources:inspection.mandatory_sources.map(file=>({path:path.relative(inspection.source_root,file).split(path.sep).join('/'),
+      role:'spec',ids:file.endsWith('/acceptance-criteria.md')?['AC-001']:[]})),
+    scenarios:report.checks.map(({scenario,receiptSha256},index)=>({
+      id:scenario,title:index?'Import valid records':'Reject invalid batch',objective:'Validate an inventory import',domain:'Import',
+      types:['acceptance'],criticality:'high',initial_status:'not_run',origins:[{kind:'acceptance',ref:'AC-001'}],
+      preconditions:['Previously saved inventory'],steps:[{action:'Import the selected batch',expected:'Existing records are preserved'}],
+      evidence:['Scenario receipt'],approval_criteria:['Previously stored values are preserved'],
+      final_result:{outcome:'passed',reason:'Observed and checked against the approved scenario',receipt_sha256:receiptSha256},
+    })),
+  };
+  const manifestFile=path.join(f.root,'tmp','pilot-manifest.json'),reportFile=path.join(f.root,'tmp','pilot-report.json');
+  await fs.writeFile(manifestFile,JSON.stringify(manifest));await fs.writeFile(reportFile,JSON.stringify(report));
+  const generated=JSON.parse((await run(process.execPath,[path.join(runtime,'generate-runbook.mjs'),f.specPath,manifestFile,'{}',reportFile],{env})).stdout);
+  assert.equal(generated.final_qa,'passed');
+  const html=await fs.readFile(generated.output,'utf8');
+  assert.equal([...html.matchAll(/data-scenario-id="TR-00[12]"/gu)].length,2);
+  assert.match(html,/data-final-qa-verdict="passed"/u);
+  if(process.env.STNL_FINAL_QA_PILOT_CODEX){
+    const result=JSON.parse((await run(process.execPath,[path.join(runtime,'review-runbook.mjs'),
+      f.specPath,manifestFile,reportFile,'--host','codex','--executable',process.env.STNL_FINAL_QA_PILOT_CODEX,
+      '--home',process.env.STNL_FINAL_QA_PILOT_HOME],{env})).stdout);
+    assert.equal(result.state,'AWAITING_HUMAN_CLOSE');
+    assert.deepEqual(result.reviews.map(row=>[row.host,row.terminal,row.verdict]),[['codex','completed','clean']]);
+    const readback=JSON.parse((await run(process.execPath,[path.join(runtime,'review-runbook.mjs'),
+      f.specPath,manifestFile,reportFile,'--report-only'],{env})).stdout);
+    assert.equal(readback.reviews[0].reused,true);
+    assert.equal(readback.reviews[0].outputSha256,result.reviews[0].outputSha256);
+    t.diagnostic(JSON.stringify({state:result.state,host:result.reviews[0].host,
+      invocationId:result.reviews[0].invocationId,reviewResultSha256:result.reviews[0].outputSha256}));
+  }
+  if(process.env.STNL_FINAL_QA_PILOT_OUTPUT){
+    const out=process.env.STNL_FINAL_QA_PILOT_OUTPUT;
+    await fs.copyFile(generated.output,path.join(out,'index.html'),fs.constants.COPYFILE_EXCL);
+    await fs.copyFile(reportFile,path.join(out,'report.json'),fs.constants.COPYFILE_EXCL);
+  }
+});
 
 test('final QA from a fresh CLI invocation requires COMPLETE and reuses the exact reviewed receipt',async t=>{
   const f=await fixture({kind:'lifecycle',single:true,productRefs:true,closeReady:true,finalQa:true});

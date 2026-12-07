@@ -9,6 +9,7 @@ import {resolveCurrentExecutionContext} from './execution-workspace.mjs';
 import {inspectCurrentExecution,validateCurrentReviewCandidate,preflightCurrentPreparationPaths} from './execution-current-reader.mjs';
 import {projectInitialPreparation,prepareCurrentSetReplacement} from './execution-preparation-current.mjs';
 import {captureExecutionTree,readOwnedFile} from './execution-publication.mjs';
+import {resolveFinalQaSelectors} from './final-qa-selectors.mjs';
 export async function serializePlanPathClaims({specPath,candidateExecutionRoot,filesystemContext=null}) {
  const owned=await assertPreparationCandidate(candidateExecutionRoot,specPath,{filesystemContext}),{context}=await resolveCurrentExecutionContext(specPath,{filesystemContext});
  if(owned.marker.operation==='REPLAN') {
@@ -32,6 +33,7 @@ export async function serializePlanPathClaims({specPath,candidateExecutionRoot,f
   if(carriers.has('approved-preparation.json'))await validateCurrentReviewCandidate({specPath,
    files:new Map([...proposal.files,['approved-preparation.json',carriers.get('approved-preparation.json')]])});
   await capturePreparationSource(await assertPreparationCandidate(owned.root,specPath,{filesystemContext}));
+  resolveFinalQaSelectors(proposal.authority);
   await preflightCurrentPreparationPaths({context,authority:proposal.authority,artifacts:new Map([...proposal.files].filter(([name])=>name.endsWith('.md')))});
   return {status:'PASS',artifacts,authority:proposal.authority,proposal};
  }
@@ -44,6 +46,7 @@ export async function serializePlanPathClaims({specPath,candidateExecutionRoot,f
   artifacts.set(entry.path,(await readOwnedFile(path.join(owned.root,entry.path))).bytes);
  }
  const authority=projectInitialPreparation({context,requirementsAuthority:image.requirementsAuthority,artifacts});
+ resolveFinalQaSelectors(authority);
  await preflightCurrentPreparationPaths({context,authority,artifacts});
  return {status:'PASS',artifacts,authority};
 }

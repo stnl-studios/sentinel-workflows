@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {resolveFinalQaSelectors} from './final-qa-selectors.mjs';
 
 // EC-1 native/manual S2 controller. The current-image, evidence and publication
 // modules own their respective parsers and validators; this file only binds
@@ -3510,28 +3511,8 @@ function validFinalQaRepairPath(file) {
 }
 function approvedFinalQaCases(image) {
   const preparation=parseCurrentJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
-  const projection=preparation.normativeProjection;
-  const rows=projection.global.risks.split(/\r?\n/u).filter(line=>line.startsWith('- Final QA: '));
-  if(rows.length>32)fail('INVALID_ARGUMENTS','too many final QA checks');
-  const members=[...preparation.deliveries,...preparation.completed];
-  const leaves=[...projection.deliveries,...projection.completed];
-  const scenarios=new Set(),selectedChecks=new Set();
-  return rows.map(line=>{
-    const item=parseCurrentJson(line.slice('- Final QA: '.length));
-    if(!item||typeof item!=='object'||!/^TR-[0-9]{3,}$/u.test(item.scenario)
-      ||typeof item.criterion!=='string'||!item.criterion||scenarios.has(item.scenario))
-      fail('INVALID_ARGUMENTS','invalid or duplicate final QA scenario');
-    scenarios.add(item.scenario);
-    if(same(Object.keys(item).sort(),['criterion','manual','scenario'])&&item.manual===true)
-      return {scenario:item.scenario,criterion:item.criterion,manual:true};
-    const repairDeclared=Object.hasOwn(item,'repairFiles');
-    const keys=repairDeclared?['check','criterion','repairFiles','scenario','slice']:['check','criterion','scenario','slice'];
-    if(!same(Object.keys(item).sort(),keys))
-      fail('INVALID_ARGUMENTS','invalid final QA approved selector');
-    const member=members.find(row=>row.slice===item.slice);
-    const delivery=leaves.find(row=>row.deliveryId===member?.deliveryId);
-    if(!delivery?.obligations.some(row=>row.requirement===item.criterion))
-      fail('INVALID_ARGUMENTS','final QA criterion is not owned by the selected approved slice');
+  return resolveFinalQaSelectors(preparation).map(({item,member,delivery,repairDeclared,manual})=>{
+    if(manual)return {scenario:item.scenario,criterion:item.criterion,manual:true};
     const {resolved,areas,inputs}=verifyWorkObservation('initial-implementation',{context:image.context,delivery,slice:member.slice});
     const observed=image.observedByDelivery.get(member.deliveryId)?.manifest.entries??[];
     const approvedInputs=new Set(inputs.map(ref=>ref.path));
@@ -3549,9 +3530,7 @@ function approvedFinalQaCases(image) {
         ||recipePaths.has(file)
         ||!observed.some(entry=>entry.path===file&&entry.kind==='file')))
       fail('INVALID_ARGUMENTS','final QA repair paths must identify existing approved output files, not test entry points or protected inputs');
-    const key=member.deliveryId+':'+item.check;
-    if(!check||selectedChecks.has(key))fail('INVALID_ARGUMENTS','unknown or duplicate approved check');
-    selectedChecks.add(key);
+    if(!check)fail('INVALID_ARGUMENTS','Final QA check is missing from the resolved recipe');
     return {scenario:item.scenario,criterion:item.criterion,deliveryId:member.deliveryId,repairFiles,verification:{...resolved,checks:[check]}};
   });
 }

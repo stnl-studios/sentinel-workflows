@@ -1,0 +1,43 @@
+// Pure selection over a normalized Plan; no receipt, product file or tool is
+// needed at this point. Call from new candidate admission, not old readback.
+import {parseCurrentJson} from './execution-current.mjs';
+
+const prefix='- Final QA: ';
+const id=/^TR-[0-9]{3,}$/u;
+const keys=(item,expected)=>Object.keys(item).sort().join(',')===expected;
+function invalid(reasonCode,message){
+  throw Object.assign(new Error(message),{code:'INVALID_ARGUMENTS',reasonCode});
+}
+export function resolveFinalQaSelectors({normativeProjection:projection,deliveries,completed=[]}){
+  const rows=projection.global.risks.split(/\r?\n/u).filter(line=>line.startsWith(prefix));
+  if(rows.length>32)invalid('FINAL_QA_SELECTOR_LIMIT','too many final QA checks');
+  if(!rows.length)return [];
+  const members=new Map([...deliveries,...completed].map(row=>[row.slice,row]));
+  const leaves=new Map([...projection.deliveries,...projection.completed].map(row=>[row.deliveryId,row]));
+  const scenarios=new Set(),selected=new Map();
+  return rows.map(line=>{
+    let item;
+    try{item=parseCurrentJson(line.slice(prefix.length));}
+    catch{invalid('FINAL_QA_SELECTOR_INVALID','invalid JSON in an approved Final QA selector');}
+    if(!item||typeof item!=='object'||Array.isArray(item)||!id.test(item.scenario??'')
+      ||typeof item.scenario!=='string'||typeof item.criterion!=='string'||!item.criterion.trim())
+      invalid('FINAL_QA_SELECTOR_INVALID','invalid Final QA scenario or criterion');
+    if(scenarios.has(item.scenario))invalid('FINAL_QA_SCENARIO_DUPLICATE','duplicate Final QA scenario '+item.scenario);
+    scenarios.add(item.scenario);
+    if(keys(item,'criterion,manual,scenario')&&item.manual===true)return {item,manual:true};
+    const repairDeclared=Object.hasOwn(item,'repairFiles');
+    if(!keys(item,repairDeclared?'check,criterion,repairFiles,scenario,slice':'check,criterion,scenario,slice')
+      ||typeof item.slice!=='string'||typeof item.check!=='string')
+      invalid('FINAL_QA_SELECTOR_INVALID',item.scenario+': invalid Final QA check selector');
+    const member=members.get(item.slice),delivery=leaves.get(member?.deliveryId);
+    const check=delivery?.verificationRecipe?.checks.find(entry=>entry.id===item.check);
+    if(!check)invalid('FINAL_QA_SELECTOR_UNKNOWN',item.scenario+': unknown Final QA check '+item.slice+'/'+item.check);
+    if(!delivery.obligations.some(row=>row.requirement===item.criterion))
+      invalid('FINAL_QA_CRITERION_UNOWNED',item.scenario+': Final QA criterion '+item.criterion+' is not owned by '+item.slice);
+    const key=JSON.stringify([member.deliveryId,item.check]),prior=selected.get(key);
+    if(prior)invalid('FINAL_QA_SELECTOR_DUPLICATE',
+      'Final QA scenarios '+prior+' and '+item.scenario+' select the same check '+item.slice+'/'+item.check);
+    selected.set(key,item.scenario);
+    return {item,member,delivery,repairDeclared,manual:false};
+  });
+}
