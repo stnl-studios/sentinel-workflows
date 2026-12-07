@@ -93,6 +93,7 @@
     "scripts/test-repository-contract.mjs",
     "scripts/test-runbook-completed.mjs",
     "scripts/test-runbook-presentation.mjs",
+    "scripts/test-runbook-result-transfer.mjs",
     "scripts/test-runner-command-events.mjs",
     "scripts/test-runner-protocol-rejection.mjs",
     "scripts/test-runner-reading-examples.mjs",
