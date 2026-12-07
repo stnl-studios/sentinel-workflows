@@ -65,7 +65,7 @@ async function namespaceFor(context,{create=false,filesystemContext=null}={}) {
   if(roots.productRoot!==context.productRoot)fail('TEMP_ROOT_UNPROVEN','operation product root differs from official context');
   if(create&&roots.exclusion.kind==='git-ignore-unverified') {
     if(hasUntrustedGitAuthorityOverride(process.env))
-      fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted');
+      fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted. Retry this same worktree from a fresh trusted project terminal that does not inject Git overrides; if the host adds them again, contact its operator. Do not change global Git settings.');
     try {await run('git',['-C',roots.productRoot,'check-ignore','-q','--',roots.temporaryRoot+path.sep],
       {shell:false,timeout:10000,maxBuffer:16384,encoding:'utf8',windowsHide:true});}
     catch {fail('TEMP_ROOT_UNPROVEN',`operation namespace is not Git-ignored: ${roots.temporaryRoot}`);}
@@ -3566,7 +3566,7 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
   if(!cases.length)return {state:'NOT_PLANNED',checks:[]};
   const repairSources=cases.filter(item=>item.repairFiles?.length);
   if(hasUntrustedGitAuthorityOverride(process.env))
-    fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted');
+    fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted. Retry this same worktree from a fresh trusted project terminal that does not inject Git overrides; if the host adds them again, contact its operator. Do not change global Git settings.');
   const location=await namespaceFor(image.context,{create:!readOnly});
   const workspace=executionWorkspaceFromContext(image.context,{filesystemContext:location.filesystemContext});
   await assertNoPendingExecutionPublication(workspace);

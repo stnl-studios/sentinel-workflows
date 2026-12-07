@@ -4905,7 +4905,7 @@ async function proveLifecycleTemporaryExclusion(workspace, filesystemContext) {
   if (roots.exclusion.kind === 'git-ignore-unverified') {
     // -C cannot neutralize inherited repository/index selectors or unsafe config.
     if (hasUntrustedGitAuthorityOverride(process.env))
-      fail('TEMP_ROOT_UNPROVEN: Git repository/index/configuration overrides are not accepted');
+      fail('TEMP_ROOT_UNPROVEN: Git repository/index/configuration overrides are not accepted. Retry this same worktree from a fresh trusted project terminal that does not inject Git overrides; if the host adds them again, contact its operator. Do not change global Git settings.');
     try {
       // A directory query also proves a not-yet-created ignored namespace.
       await queryLifecycleGitIgnore(roots.productRoot, roots.temporaryRoot + path.sep);
@@ -5006,7 +5006,7 @@ async function lifecycleRoots(target,filesystemContext,{allocate=false}={}) {
   // The method is read-only until the primitive allocates its proved roles.
   if(roots.exclusion.kind==='git-ignore-unverified') {
     if(hasUntrustedGitAuthorityOverride(process.env))
-      fail('TEMP_ROOT_UNPROVEN: Git repository/index/configuration overrides are not accepted');
+      fail('TEMP_ROOT_UNPROVEN: Git repository/index/configuration overrides are not accepted. Retry this same worktree from a fresh trusted project terminal that does not inject Git overrides; if the host adds them again, contact its operator. Do not change global Git settings.');
     try{await queryLifecycleGitIgnore(roots.productRoot,roots.temporaryRoot+path.sep);}
     catch{fail('TEMP_ROOT_UNPROVEN: Git exclusion query failed; publication blocked before writing');}
   }
