@@ -13,9 +13,10 @@ import {READY_FIXTURE,copyTree} from '../skills/workflows/stnl-spec-lifecycle-ma
 import {capturePlan,recoverUncapturedDraft} from '../benchmarks/sentinel/bench/workflow.mjs';
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 async function fixture(t,{lifecycle=false}={}){
+ await fs.mkdir(path.join(repo,'benchmark-temp'),{recursive:true});
  const root=await fs.mkdtemp(path.join(repo,'benchmark-temp/draft-input-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  execFileSync('git',['-C',root,'init','-q']);await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
- const specPath=path.join(root,lifecycle?'specs/pay/feature_spec.md':'specs/pay/requirements.md');await fs.mkdir(path.dirname(specPath),{recursive:true});if(lifecycle)await copyTree(READY_FIXTURE,path.dirname(specPath));else await fs.writeFile(specPath,'# Pay\n\nAC-001: Export pay.\n');
+ const specPath=path.join(root,lifecycle?'specs/pay/feature_spec.md':'specs/pay/requirements.md');if(lifecycle)await copyTree(READY_FIXTURE,path.dirname(specPath));else{await fs.mkdir(path.dirname(specPath),{recursive:true});await fs.writeFile(specPath,'# Pay\n\nAC-001: Export pay.\n');}
  await fs.mkdir(path.join(root,'src'));await fs.writeFile(path.join(root,'src/pay.test.mjs'),'import assert from "node:assert/strict";import {pay} from "./pay.mjs";assert.equal(pay(),"paid");\n');
  const allocated=await preparePreparationCandidate({specPath,operation:'PLAN'}),candidateExecutionRoot=allocated.candidateExecutionRoot;
  for(const [name,bytes] of initialArtifacts({form:lifecycle?'lifecycle':'standalone'})){

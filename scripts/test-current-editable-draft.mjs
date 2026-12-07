@@ -13,10 +13,10 @@ import {inspectCurrentExecution} from '../skills/workflows/stnl-slice-executor/r
 import {createPreparationDraft,capturePreparationDraft,revisePreparationDraft,approvePreparationDraft,assertPreparationDraftApproval,preparationDraftPaths} from '../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs';
 import {READY_FIXTURE,copyTree} from '../skills/workflows/stnl-spec-lifecycle-manager/runtime/test/publisher-fixtures.mjs';
 const run=promisify(execFile);
-async function fixture(t,{form='standalone',single=false}={}){
+async function fixture(t,{form='standalone',single=false,specName='requirements.md'}={}){
  const root=await fs.mkdtemp(path.resolve('tmp/public current preparation '));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  await run('git',['-C',root,'init','-q']);await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
- const specPath=path.join(root,form==='lifecycle'?'docs/spec/feature_spec.md':'specs/pay/requirements.md');
+ const specPath=path.join(root,form==='lifecycle'?'docs/spec/feature_spec.md':'specs/pay/'+specName);
  if(form==='lifecycle')await copyTree(READY_FIXTURE,path.dirname(specPath));
  else{await fs.mkdir(path.dirname(specPath),{recursive:true});await fs.writeFile(specPath,'# Pay\n\nAC-001: Export pay.\n');}
  await fs.mkdir(path.join(root,'src'));await fs.writeFile(path.join(root,'src/pay.test.mjs'),'import assert from "node:assert/strict";import {pay} from "./pay.mjs";assert.equal(pay(),"paid");\n');
@@ -39,11 +39,12 @@ function reviewFor(authority){
 
 test('editable Plan and Tasks beside SPEC stay non-authoritative through approval and independent review consumes exact snapshot',async t=>{
  const f=await fixture(t),draft=await createPreparationDraft(f);
- assert.equal(path.dirname(path.dirname(draft.draftRoot)),path.dirname(f.specPath));
+ assert.equal(draft.draftRoot,path.dirname(f.specPath));
  const controls=await preparationDraftPaths(f);
  for(const file of Object.values(controls))assert.equal(path.dirname(file),path.dirname(f.candidateExecutionRoot)+'-drafts');
- assert.deepEqual((await fs.readdir(path.dirname(f.specPath))).sort(),[path.basename(f.specPath),path.parse(f.specPath).name+'-planning'].sort());
+ assert.deepEqual((await fs.readdir(path.dirname(f.specPath))).sort(),[path.basename(f.specPath),'plan.md','tasks.md','plans','tasks'].sort());
  const plan=path.join(draft.draftRoot,'plan.md');await fs.appendFile(plan,'\n');
+ const authored=await fs.readFile(plan);
  const captured=await capturePreparationDraft(f);
  assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
  const {authority}=await serializePlanPathClaims(f);
@@ -70,7 +71,7 @@ test('editable Plan and Tasks beside SPEC stay non-authoritative through approva
  const result=await publishPreparationCandidate({...f,reviewDecision:reviewFor(authority)});
  assert.equal(result.publication,'confirmed');
  assert.equal((await inspectCurrentExecution(f.specPath)).state,'MATERIALIZED_PRISTINE');
- assert.equal(await fs.readFile(plan,'utf8'),reviewed.artifacts.find(item=>item.path==='plan.md').utf8);
+ assert.deepEqual(await fs.readFile(plan),authored);
 });
 for(const target of ['draft','snapshot'])test('changes to '+target+' after capture reject review and activation',async t=>{
  const f=await fixture(t),draft=await createPreparationDraft(f),captured=await capturePreparationDraft(f);
@@ -101,7 +102,7 @@ test('repeated PLAN reuses its registered draft without creating extra directori
  const second=await preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'});
  const next=await createPreparationDraft({specPath:f.specPath,candidateExecutionRoot:second.candidateExecutionRoot});
  assert.equal(second.reused,true);assert.equal(next.reused,true);assert.equal(first.draftRoot,next.draftRoot);
- assert.equal((await fs.readdir(path.dirname(first.draftRoot))).length,1);assert.equal((await fs.stat(first.draftRoot)).isDirectory(),true);
+ assert.deepEqual((await fs.readdir(first.draftRoot)).sort(),[path.basename(f.specPath),'plan.md','plans','tasks','tasks.md'].sort());assert.equal((await fs.stat(first.draftRoot)).isDirectory(),true);
 });
 test('mutable association cannot redirect draft capture to an unrelated directory',async t=>{
  const f=await fixture(t),draft=await createPreparationDraft(f),outside=path.join(f.root,'unrelated');
@@ -118,18 +119,132 @@ test('draft symlink targets are rejected without modifying the referent',async t
 });
 
 
-test('legacy draft controls remain readable without moving or renewing approval',async t=>{
+for(const layout of ['legacy','planning'])test(`${layout} draft and approval remain readable in place`,async t=>{
  const f=await fixture(t),draft=await createPreparationDraft(f);
  const modern=await preparationDraftPaths(f);
- const legacyRoot=path.join(path.dirname(f.specPath),path.parse(f.specPath).name+'-planning-draft-'+path.basename(f.candidateExecutionRoot));
- await fs.rename(draft.draftRoot,legacyRoot);
- const binding=JSON.parse(await fs.readFile(modern.binding));binding.draftRoot=legacyRoot;
- await fs.writeFile(legacyRoot+'.owner.json',JSON.stringify(binding)+'\n');await fs.unlink(modern.binding);
+ const name=path.parse(f.specPath).name,allocation=path.basename(f.candidateExecutionRoot);
+ const oldRoot=layout==='legacy'?path.join(draft.draftRoot,name+'-planning-draft-'+allocation):
+  path.join(draft.draftRoot,name+'-planning',allocation);
+ await fs.mkdir(oldRoot,{recursive:true});
+ for(const entry of ['plan.md','tasks.md','plans','tasks'])await fs.rename(path.join(draft.draftRoot,entry),path.join(oldRoot,entry));
+ const binding=JSON.parse(await fs.readFile(modern.binding));binding.draftRoot=oldRoot;delete binding.layout;
+ const st=await fs.lstat(oldRoot);binding.draftIdentity={dev:String(st.dev),ino:String(st.ino)};
+ if(layout==='legacy'){await fs.writeFile(oldRoot+'.owner.json',JSON.stringify(binding)+'\n');await fs.unlink(modern.binding);}
+ else await fs.writeFile(modern.binding,JSON.stringify(binding)+'\n');
  const captured=await capturePreparationDraft(f);
- assert.equal(captured.draftRoot,legacyRoot);
+ assert.equal(captured.draftRoot,oldRoot);
  await approvePreparationDraft({...f,approvedCaptureSha256:captured.captureSha256});
+ assert.equal((await createPreparationDraft(f)).draftRoot,oldRoot);
  assert.equal((await assertPreparationDraftApproval(f,{required:true})).captureSha256,captured.captureSha256);
- assert.equal((await preparationDraftPaths(f)).capture,legacyRoot+'.capture.json');
+ assert.equal((await preparationDraftPaths(f)).capture,layout==='legacy'?oldRoot+'.capture.json':modern.capture);
+ assert.equal(await fs.stat(path.join(draft.draftRoot,'plan.md')).catch(()=>null),null);
+});
+test('SPEC draft preserves unrelated documents and refuses unregistered Plan or shared SPEC directory',async t=>{
+ const f=await fixture(t),root=path.dirname(f.specPath);
+ const conflict=path.join(root,'plan.md');await fs.writeFile(conflict,'user-owned plan');
+ await assert.rejects(createPreparationDraft(f),/Reserved Plan or Tasks/);
+ assert.equal(await fs.readFile(conflict,'utf8'),'user-owned plan');
+ await fs.unlink(conflict);
+ const other=path.join(root,'spec.md');await fs.writeFile(other,'other SPEC');
+ await assert.rejects(createPreparationDraft(f),/Multiple SPEC documents/);await fs.unlink(other);
+ const unrelated=path.join(root,'notes.md');await fs.writeFile(unrelated,'user notes');
+ await fs.writeFile(path.join(root,'release-planning'),'unrelated user file');
+ assert.equal((await createPreparationDraft(f)).draftRoot,root);
+ assert.equal((await capturePreparationDraft(f)).status,'AWAITING_USER_APPROVAL');
+ assert.equal(await fs.readFile(unrelated,'utf8'),'user notes');
+});
+
+test('two independently registered SPEC paths cannot both claim one editable directory',async t=>{
+ const f=await fixture(t,{specName:'first-document.md'}),root=path.dirname(f.specPath),other=path.join(root,'second-document.md');
+ await fs.writeFile(other,'# Other\n\nAC-001: Other scope.\n');
+ const second=await preparePreparationCandidate({specPath:other,operation:'PLAN'});
+ await createPreparationDraft(f);
+ const bytes=await fs.readFile(path.join(root,'plan.md'));
+ await assert.rejects(createPreparationDraft({specPath:other,candidateExecutionRoot:second.candidateExecutionRoot}),/another SPEC/);
+ assert.deepEqual(await fs.readFile(path.join(root,'plan.md')),bytes);
+});
+test('an interrupted capture removes its own staging and can retry without new documentary files',async t=>{
+ const f=await fixture(t),draft=await createPreparationDraft(f),controls=await preparationDraftPaths(f);
+ const rename=fs.rename;let injected=false;
+ fs.rename=async function(from,to,...rest){
+  if(!injected&&String(from).includes('.draft-write-')&&String(to)===path.join(f.candidateExecutionRoot,'plan.md')){
+   injected=true;throw Object.assign(new Error('Controlled capture write interruption'),{code:'EACCES'});
+  }
+  return rename.call(this,from,to,...rest);
+ };
+ try{await assert.rejects(capturePreparationDraft(f),{code:'EACCES'});}finally{fs.rename=rename;}
+ assert.equal(injected,true);
+ assert.ok(!(await fs.readdir(path.dirname(controls.binding))).some(name=>name.includes('.draft-write-')));
+ assert.deepEqual((await fs.readdir(draft.draftRoot)).sort(),[path.basename(f.specPath),'plan.md','plans','tasks','tasks.md'].sort());
+ await assert.rejects(assertPreparationDraftApproval(f,{required:true}),{code:'ENOENT'});
+ assert.equal((await capturePreparationDraft(f)).status,'AWAITING_USER_APPROVAL');
+});
+
+test('capture preserves an editor save while preparing the technical copy',async t=>{
+ const f=await fixture(t),draft=await createPreparationDraft(f);
+ const plan=path.join(f.candidateExecutionRoot,'plan.md'),tasks=path.join(draft.draftRoot,'tasks.md');
+ const changed=Buffer.concat([await fs.readFile(tasks),Buffer.from('\nLate user edit\n')]);
+ const rename=fs.rename;let injected=false;
+ fs.rename=async function(from,to,...rest){
+  if(!injected&&String(to)===plan){injected=true;await fs.writeFile(tasks,changed);}
+  return rename.call(this,from,to,...rest);
+ };
+ try{await assert.rejects(capturePreparationDraft(f),/Draft changed during capture/u);}
+ finally{fs.rename=rename;}
+ assert.equal(injected,true);assert.deepEqual(await fs.readFile(tasks),changed);
+ await assert.rejects(fs.lstat((await preparationDraftPaths(f)).capture),{code:'ENOENT'});
+});
+test('capture retries after a partial staging write without leaving scratch in the SPEC',async t=>{
+ const f=await fixture(t),draft=await createPreparationDraft(f),controls=await preparationDraftPaths(f);
+ const open=fs.open;let injected=false;
+ fs.open=async function(file,flags,...args){
+  const handle=await open.call(this,file,flags,...args);
+  if(!injected&&String(file).includes('.draft-write-')){
+   injected=true;const write=handle.writeFile.bind(handle);
+   handle.writeFile=async bytes=>{await write(Buffer.from(bytes).subarray(0,9));
+    throw Object.assign(new Error('Controlled partial staging write'),{code:'EIO'});};
+  }
+  return handle;
+ };
+ try{await assert.rejects(capturePreparationDraft(f),{code:'EIO'});}finally{fs.open=open;}
+ assert.equal(injected,true);
+ assert.equal((await capturePreparationDraft(f)).status,'AWAITING_USER_APPROVAL');
+ assert.ok(!(await fs.readdir(path.dirname(controls.binding))).some(name=>name.includes('.draft-write-')));
+ assert.ok(!(await fs.readdir(draft.draftRoot)).some(name=>name.includes('.draft-write-')));
+});
+
+test('a partial directory-claim write cannot leave a corrupt reservation or prevent retry',async t=>{
+ const f=await fixture(t),open=fs.open;let injected=false;
+ fs.open=async function(file,flags,...args){
+  const handle=await open.call(this,file,flags,...args);
+  if(!injected&&String(file).includes('.claim-stage-')){
+   injected=true;const write=handle.writeFile.bind(handle);
+   handle.writeFile=async bytes=>{await write(Buffer.from(bytes).subarray(0,11));throw Object.assign(Error('Partial claim'),{code:'EIO'});};
+  }
+  return handle;
+ };
+ try{await assert.rejects(createPreparationDraft(f),{code:'EIO'});}finally{fs.open=open;}
+ assert.equal(injected,true);
+ assert.deepEqual(await fs.readdir(path.dirname(f.specPath)),[path.basename(f.specPath)]);
+ assert.equal((await createPreparationDraft(f)).draftRoot,path.dirname(f.specPath));
+});
+
+test('partial editable initialization stages no truncated file in the SPEC and retries',async t=>{
+ const f=await fixture(t),open=fs.open;let injected=false;
+ fs.open=async function(file,flags,...args){
+  const handle=await open.call(this,file,flags,...args);
+  if(!injected&&String(file).includes('.init-write-')){
+   injected=true;const write=handle.writeFile.bind(handle);
+   handle.writeFile=async bytes=>{await write(Buffer.from(bytes).subarray(0,11));throw Object.assign(Error('Partial initialization'),{code:'EIO'});};
+  }
+  return handle;
+ };
+ try{await assert.rejects(createPreparationDraft(f),{code:'EIO'});}finally{fs.open=open;}
+ assert.equal(injected,true);
+ assert.deepEqual(await fs.readdir(path.dirname(f.specPath)),[path.basename(f.specPath)]);
+ const resumed=await createPreparationDraft(f);
+ assert.equal(resumed.draftRoot,path.dirname(f.specPath));assert.equal(resumed.reused,true);
+ assert.equal((await capturePreparationDraft(f)).status,'AWAITING_USER_APPROVAL');
 });
 
 test('planning container cannot redirect draft writes through a symlink',async t=>{
@@ -158,7 +273,7 @@ test('explicit revision archives capture and approval and reuses the editable wo
  await assert.rejects(approvePreparationDraft({...f,approvedCaptureSha256:first.captureSha256}));
  await approvePreparationDraft({...f,approvedCaptureSha256:second.captureSha256});
  assert.equal((await assertPreparationDraftApproval(f,{required:true})).captureSha256,second.captureSha256);
- assert.equal((await fs.readdir(path.dirname(draft.draftRoot))).length,1);
+ assert.deepEqual((await fs.readdir(draft.draftRoot)).sort(),[path.basename(f.specPath),'plan.md','plans','tasks','tasks.md'].sort());
 });
 
 test('revision retry is harmless after capture invalidation',async t=>{
@@ -283,17 +398,17 @@ test('repeated PLAN and create preserve captured bytes and explicit approval',as
 });
 
 for(const changed of [false,true])test(`interrupted draft create cannot authorize partial capture; changed partial=${changed}`,async t=>{
- const f=await fixture(t),originalOpen=fs.open;
+ const f=await fixture(t),originalLink=fs.link;
  const source=new Map();
  for(const name of ['plan.md','tasks.md','plans/slice-01.md','plans/slice-02.md','tasks/slice-01.md','tasks/slice-02.md'])source.set(name,await fs.readFile(path.join(f.candidateExecutionRoot,name)));
  let injected=false;
- fs.open=async function(file,...args){
-  if(String(file).includes('-planning'+path.sep)&&String(file).endsWith(path.sep+'tasks.md')){
+ fs.link=async function(from,to,...args){
+  if(String(to)===path.join(path.dirname(f.specPath),'tasks.md')){
    injected=true;throw Object.assign(new Error('Controlled incomplete draft copy'),{code:'EACCES'});
   }
-  return originalOpen.call(this,file,...args);
+  return originalLink.call(this,from,to,...args);
  };
- try{await assert.rejects(createPreparationDraft(f),{code:'EACCES'});}finally{fs.open=originalOpen;}
+ try{await assert.rejects(createPreparationDraft(f),{code:'EACCES'});}finally{fs.link=originalLink;}
  assert.equal(injected,true);
  const controls=await preparationDraftPaths(f),pending=JSON.parse(await fs.readFile(controls.binding));
  assert.equal(pending.initializing,true);

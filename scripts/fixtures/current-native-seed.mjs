@@ -15,14 +15,14 @@ const run=promisify(execFile),json=x=>Buffer.from(JSON.stringify(x)+'\n');
 const raw=x=>`sha256:${createHash('sha256').update(x).digest('hex')}`;
 const section=(text,name,body)=>text.replace(new RegExp(`(^## ${name}\\n\\n)[\\s\\S]*?(?=^## |$(?![\\s\\S]))`,'mu'),(_,head)=>head+body+'\n\n');
 
-export async function currentImage(test,{kind='native-s1',sharedInput=false,sharedInputAll=false,behaviorCheck=false,spaces=false,independent=false,documentarySource=null,pristineLast=false,recipeTransform=()=>{}}={}) {
+export async function currentImage(test,{kind='native-s1',sharedInput=false,sharedInputAll=false,behaviorCheck=false,spaces=false,independent=false,documentarySource=null,nestedSpec=false,pristineLast=false,recipeTransform=()=>{}}={}) {
   if(!['native-s1','managed-s1','managed-s2','two-s2','three-s2','s0','disjoint-s0'].includes(kind))throw new Error('unknown current seed profile');
   if(pristineLast&&kind!=='three-s2')throw new Error('pristine last delivery requires the three-s2 fixture');
   if(independent&&kind!=='two-s2')throw new Error('independent source setup requires the two-s2 fixture');
   const parent=path.resolve(spaces?'tmp/current seeds with spaces':'tmp/current-seeds');await fs.mkdir(parent,{recursive:true});
   const root=await fs.realpath(await fs.mkdtemp(path.join(parent,'ec1-')));
   test?.after(()=>fs.rm(root,{recursive:true,force:true}));
-  const specPath=path.join(root,documentarySource?'spec/feature_spec.md':spaces?'docs/área Ω/requirements.md':'requirements.md');
+  const specPath=path.join(root,documentarySource?'spec/feature_spec.md':spaces?'docs/área Ω/requirements.md':nestedSpec?'specs/current/requirements.md':'requirements.md');
   await fs.mkdir(path.dirname(specPath),{recursive:true});
   if(documentarySource)await fs.cp(documentarySource,path.dirname(specPath),{recursive:true});
   else await fs.writeFile(specPath,independent
