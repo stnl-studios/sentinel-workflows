@@ -39,7 +39,7 @@ export async function preparePreparationCandidate({specPath,operation,candidateE
  const roots=await resolveExecutionFilesystemContext(workspace);
  if(roots.exclusion.kind==='git-ignore-unverified') {
   if(hasUntrustedGitAuthorityOverride(process.env))
-   fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted');
+   fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted. Retry this same worktree from a fresh trusted project terminal that does not inject Git overrides; if the host adds them again, contact its operator. Do not change global Git settings.');
   try{await promisify(execFile)('git',['-C',roots.productRoot,'check-ignore','-q','--',roots.temporaryRoot+path.sep],
    {shell:false,timeout:10000,maxBuffer:16384,encoding:'utf8',windowsHide:true});}
   catch{fail('TEMP_ROOT_UNPROVEN','Preparation temporary root must be ignored before allocation');}

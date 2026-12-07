@@ -14,13 +14,26 @@ import {assertPreparationCandidate} from '../skills/workflows/stnl-execution-pla
 import {allocateCurrentLocalReviewCandidate} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
 
 const run=promisify(execFile),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+const withoutGitOverrides=env=>Object.fromEntries(Object.entries(env).filter(([key])=>!/^GIT_/iu.test(key)));
 const selectors=['GIT_DIR','GIT_WORK_TREE','GIT_COMMON_DIR','GIT_INDEX_FILE','GIT_CONFIG_COUNT','GIT_CONFIG_PARAMETERS'];
-async function fixture(t,{ignored=true,git=true}={}) {
+async function fixture(t,{ignored=true,git=true,linked=false}={}) {
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'filesystem-producer-')));
  t.after(()=>fs.rm(root,{recursive:true,force:true}));
- const product=path.join(root,'product with spaces');await fs.mkdir(path.join(product,'specs'),{recursive:true});
- if(git){await run('git',['init','-q',product]);await fs.writeFile(path.join(product,'.gitignore'),ignored?'/tmp/sentinel/\n':'!/tmp/\n!/tmp/sentinel/\n');}
- const specPath=path.join(product,'specs','requirements.md');await fs.writeFile(specPath,'# Requirements\n\nAC-001: normal preparation.\n');
+ const product=path.join(root,'product with spaces'),seed=linked?path.join(root,'primary fixture'):product;
+ await fs.mkdir(path.join(seed,'specs'),{recursive:true});
+ // Git writes below only assemble the fixture. The Sentinel calls under test
+ // still inherit the real/test process environment and exercise the guard.
+ const setupEnv=withoutGitOverrides(process.env);
+ Object.assign(setupEnv,{GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:os.devNull});
+ const setupGit=args=>run('git',args,{env:setupEnv});
+ if(git){await setupGit(['init','-q',seed]);await fs.writeFile(path.join(seed,'.gitignore'),ignored?'/tmp/sentinel/\n':'!/tmp/\n!/tmp/sentinel/\n');}
+ await fs.writeFile(path.join(seed,'specs','requirements.md'),'# Requirements\n\nAC-001: normal preparation.\n');
+ if(linked) {
+  await setupGit(['-C',seed,'add','.gitignore','specs/requirements.md']);
+  await setupGit(['-C',seed,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--no-gpg-sign','-qm','Synthetic worktree baseline']);
+  await setupGit(['-C',seed,'worktree','add','--detach','-q',product]);
+ }
+ const specPath=path.join(product,'specs','requirements.md');
  const temporaryRoot=path.join(root,'excluded operations'),extra=path.join(root,'other excluded');
  const filesystemContext=git?null:{productRoot:product,temporaryRoot,excludedRoots:[extra,temporaryRoot]};
  const resolved=await resolveCurrentExecutionContext(specPath,{filesystemContext});
@@ -75,6 +88,41 @@ for(const [name,allocate] of Object.entries(actors)) {
    process.env.GIT_CONFIG_KEY_0='core.excludesFile';
    await unchanged(unignored,()=>assert.rejects(allocate(unignored),e=>e.code==='TEMP_ROOT_UNPROVEN'&&/overrides/u.test(e.message)));
   }finally{for(const [key,value] of old){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+ });
+ test(`${name}: linked worktree has an actionable, redacted refusal and clean retry`,async t=>{
+  const f=await fixture(t,{linked:true});
+  const redacted='fixture-value-do-not-echo';
+  const supplied={GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'http.userAgent',GIT_CONFIG_VALUE_0:redacted};
+  const before=new Map(Object.keys(supplied).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,supplied);
+  try{
+   await unchanged(f,()=>assert.rejects(allocate(f),e=>{
+    assert.equal(e.code,'TEMP_ROOT_UNPROVEN');
+    assert.match(e.message,/same worktree from a fresh trusted project terminal/u);
+    assert.match(e.message,/Do not change global Git settings/u);
+    assert.ok(!e.message.includes(redacted)&&!e.message.includes(supplied.GIT_CONFIG_KEY_0));
+    return true;
+   }));
+   assert.equal(await fs.stat(path.join(f.product,'tmp')).catch(()=>null),null);
+  }finally{
+   for(const [key,value] of before) {
+    if(value===undefined)delete process.env[key];
+    else process.env[key]=value;
+   }
+  }
+  const retryScript=`
+    import {preparePreparationCandidate} from ${JSON.stringify(new URL('../skills/workflows/stnl-execution-planner/runtime/prepare-task-candidate.mjs',import.meta.url).href)};
+    import {resolveCurrentExecutionContext} from ${JSON.stringify(new URL('../skills/workflows/stnl-execution-planner/runtime/execution-workspace.mjs',import.meta.url).href)};
+    import {allocateCurrentLocalReviewCandidate} from ${JSON.stringify(new URL('../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs',import.meta.url).href)};
+    const [actor,specPath]=process.argv.slice(1);
+    const result=actor==='preparation'
+      ? await preparePreparationCandidate({specPath,operation:'PLAN'})
+      : await allocateCurrentLocalReviewCandidate((await resolveCurrentExecutionContext(specPath)).context);
+    process.stdout.write(JSON.stringify(typeof result==='string'?result:result.candidateExecutionRoot));
+  `;
+  const retry=await run(process.execPath,['--input-type=module','--eval',retryScript,name,f.specPath],
+   {env:withoutGitOverrides(process.env)});
+  assert.equal(path.dirname(JSON.parse(retry.stdout)),(await resolveExecutionFilesystemRoots(f.workspace)).materialRoot);
  });
  test(`${name}: inherited Git authority selectors block with zero allocation`,async t=>{
   const f=await fixture(t);
