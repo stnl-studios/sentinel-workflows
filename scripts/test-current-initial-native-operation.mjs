@@ -4471,6 +4471,7 @@ test('Final QA distinct selectors run a synthetic import and produce separately 
   await fs.appendFile(testPath,String.raw`
 import fs from 'node:fs/promises';
 import {importBatch} from './pay.mjs';
+import {fileURLToPath} from 'node:url';
 test('rejects_invalid_import',async()=>{
   const p=new URL('../tmp/inventory-reject.json',import.meta.url);
   try{
@@ -4483,7 +4484,7 @@ test('accepts_valid_import',async()=>{
   const p=new URL('../tmp/inventory-accept.json',import.meta.url);
   try{
     await fs.writeFile(p,'[{"id":"kept"}]\n');
-    await Promise.all([importBatch(p,[{id:'new'}]),importBatch(p,[{id:'simultaneous'}])]);
+    await Promise.all([importBatch(p,[{id:'new'}]),importBatch(fileURLToPath(p),[{id:'simultaneous'}])]);
     assert.deepEqual(JSON.parse(await fs.readFile(p,'utf8')),[{id:'kept'},{id:'new'},{id:'simultaneous'}]);
   } finally { await fs.rm(p,{force:true}); }
 });
@@ -4499,13 +4500,14 @@ let tail=Promise.resolve();
 export function importBatch(file,input){
   const rows=structuredClone(input);
   if(rows.some(record=>typeof record?.id!=='string'))return Promise.reject(new TypeError('invalid batch'));
+  const inventory=typeof file==='string'?path.resolve(file):fileURLToPath(file);
   const write=tail.then(async()=>{
-    const existing=JSON.parse(await fs.readFile(file,'utf8'));
-    const directory=await fs.mkdtemp(path.join(path.dirname(fileURLToPath(file)),'inventory-stage-'));
+    const existing=JSON.parse(await fs.readFile(inventory,'utf8'));
+    const directory=await fs.mkdtemp(path.join(path.dirname(inventory),'inventory-stage-'));
     const next=path.join(directory,'inventory.json');
     try {
       await fs.writeFile(next,JSON.stringify([...existing,...rows]),{flag:'wx'});
-      await fs.rename(next,file);
+      await fs.rename(next,inventory);
     } finally {
       await fs.rm(directory,{recursive:true,force:true});
     }
