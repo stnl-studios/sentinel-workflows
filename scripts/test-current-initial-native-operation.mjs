@@ -4483,19 +4483,35 @@ test('accepts_valid_import',async()=>{
   const p=new URL('../tmp/inventory-accept.json',import.meta.url);
   try{
     await fs.writeFile(p,'[{"id":"kept"}]\n');
-    await importBatch(p,[{id:'new'}]);
-    assert.deepEqual(JSON.parse(await fs.readFile(p,'utf8')),[{id:'kept'},{id:'new'}]);
+    await Promise.all([importBatch(p,[{id:'new'}]),importBatch(p,[{id:'simultaneous'}])]);
+    assert.deepEqual(JSON.parse(await fs.readFile(p,'utf8')),[{id:'kept'},{id:'new'},{id:'simultaneous'}]);
   } finally { await fs.rm(p,{force:true}); }
 });
 `);
   await installCurrentInitial(f);
   await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),`
 import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 export const pay=()=>'paid';
-export async function importBatch(file, input){
-  if(input.some(record=>typeof record.id!=='string'))throw new TypeError('invalid batch');
-  const existing=JSON.parse(await fs.readFile(file,'utf8'));
-  await fs.writeFile(file,JSON.stringify([...existing,...input]));
+// The synthetic CLI has one process and owns the inventory file.
+let tail=Promise.resolve();
+export function importBatch(file,input){
+  const rows=structuredClone(input);
+  if(rows.some(record=>typeof record?.id!=='string'))return Promise.reject(new TypeError('invalid batch'));
+  const write=tail.then(async()=>{
+    const existing=JSON.parse(await fs.readFile(file,'utf8'));
+    const directory=await fs.mkdtemp(path.join(path.dirname(fileURLToPath(file)),'inventory-stage-'));
+    const next=path.join(directory,'inventory.json');
+    try {
+      await fs.writeFile(next,JSON.stringify([...existing,...rows]),{flag:'wx'});
+      await fs.rename(next,file);
+    } finally {
+      await fs.rm(directory,{recursive:true,force:true});
+    }
+  });
+  tail=write.catch(()=>{});
+  return write;
 }
 `)});
   const completed=await bConclude(f,'VALIDATE_SLICE');
