@@ -1,3 +1,15 @@
+# File Purpose Header
+
+```yaml
+purpose: Define the optional check for one approved, already-provisioned SQL Server.
+status: not_applicable
+read_when: A reviewed verification recipe needs to check an existing SQL Server endpoint.
+do_not_read_when: Verification does not depend on an external SQL Server.
+contains: Endpoint and identity binding, TLS, least-privilege access, and secret-file handling.
+owner: stnl-execution-planner
+update_policy: Keep the guide aligned with the external SQL helper and verifier contract.
+```
+
 # Verify an already-provisioned SQL Server
 
 This optional recipe targets one approved, already provisioned server from the
