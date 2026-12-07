@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {resolveFinalQaSelectors} from './final-qa-selectors.mjs';
 
 // First EC-1 Initial installation. The reviewed preparation is external to the
 // absent official execution; the existing publisher owns the common lock/swap.
@@ -60,6 +61,7 @@ export async function installCurrentInitial({specPath,preparationRoot,review,che
   if(!same(sourceTree,await captureExecutionTree(root))) fail('STALE_APPROVAL','reviewed source changed during capture');
   const approved=approveInitialPreparation({context,requirementsAuthority:initial.requirementsAuthority,artifacts,review});
   const snapshot=approved.snapshot;
+  resolveFinalQaSelectors(snapshot);
   const prepared=validateCurrentPreparation({context,requirementsAuthority:initial.requirementsAuthority,
     snapshotBytes:approved.bytes,artifacts});
   const baselines=[];

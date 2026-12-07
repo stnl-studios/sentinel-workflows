@@ -82,6 +82,7 @@
     "scripts/test-native-interruption-readback.mjs",
     "scripts/test-native-review-continuation.mjs",
     "scripts/test-structured-code-review.mjs",
+    "scripts/test-final-qa-selector-contract.mjs",
     "scripts/test-bound-code-review-files.mjs",
     "scripts/test-native-plan-handoff.mjs",
     "scripts/test-native-terminal-evidence.mjs",
