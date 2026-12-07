@@ -10,11 +10,11 @@ import path from 'node:path';
 import { readTestedRevision } from './tested-revision.mjs';
 import { deriveFinalQaSuccessor } from '../final-qa-successor.mjs';
 
-export async function readCurrentFinalQaReport(specPath, report) {
+export async function readCurrentFinalQaReport(specPath, report, { includeReviewWitness = false } = {}) {
   // This is a projection of evidence at the reported revision, not a CLOSE
   // authority. Check it against the active plan and current observed inputs.
   if (report?.format !== 'stnl-final-qa-report-v1' || !Array.isArray(report.checks)) return { checks: [] };
-  const image = await captureCurrentExecution(specPath);
+  const image = await captureCurrentExecution(specPath, { includeReviewWitness });
   if (image.inspection.state !== 'COMPLETE') return { checks: [] };
   const activation = parseCurrentJson(Buffer.from(image.activationBytes).toString('utf8'));
   const preparation = parseCurrentJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
@@ -63,7 +63,9 @@ export async function readCurrentFinalQaReport(specPath, report) {
         reason: item.manual === true ? 'MANUAL_QA_REQUIRED' : row.reason === 'FINAL_QA_NOT_RUN' ? row.reason : 'FINAL_QA_RECEIPT_UNRESOLVED' });
     }
   }
-  return await readTestedRevision(roots.productRoot) === revision ? { checks } : { checks: [] };
+  return await readTestedRevision(roots.productRoot) === revision
+    ? { checks, ...(includeReviewWitness ? { reviewWitness: image.reviewWitness, reviewMaterialRoot: roots.materialRoot } : {}) }
+    : { checks: [] };
 }
 
 const outcomes = new Set(['passed', 'failed', 'skipped', 'blocked', 'not_run']);

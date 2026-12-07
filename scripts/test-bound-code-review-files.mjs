@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { materializeBoundReviewTarget, recheckMaterializedReviewTarget, verifyBoundReviewFiles } from '../agents/codex/runtime/review-target.mjs';
+
+const run=promisify(execFile);
+const sha=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
+test('proves an explicit base and admitted committed, deleted and untracked bytes but not unrelated dirt',async t=>{
+  const repository=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'stnl-review-target-')));
+  t.after(()=>fs.rm(repository,{recursive:true,force:true}));
+  const git=async(...args)=>(await run('/usr/bin/git',['-C',repository,...args])).stdout.trim();
+  await git('init','-q');
+  await git('config','user.name','Fixture');
+  await git('config','user.email','fixture@example.invalid');
+  async function file(name,contents){
+    const filename=path.join(repository,name);
+    await fs.writeFile(filename,contents);
+    return {path:name,kind:'file',sha256:sha(contents),mode:(await fs.stat(filename)).mode&0o777};
+  }
+  const before=await file('tracked.mjs','before');
+  const toDelete=await file('delete.txt','delete');
+  await file('keep.txt','unchanged base');
+  await file('AGENTS.md','Inspect the bound scope.\n');
+  await git('add','--all');
+  await git('commit','-qm','Base');
+  const base=await git('rev-parse','HEAD');
+  const after=await file('tracked.mjs','after commit');
+  await git('add','tracked.mjs');
+  await git('commit','-qm','Change tracked');
+  const head=await git('rev-parse','HEAD');
+  await file('new[1].txt','local admitted addition');
+  await fs.chmod(path.join(repository,'new[1].txt'),0o755);
+  const added={path:'new[1].txt',kind:'file',sha256:sha('local admitted addition'),mode:0o755};
+  await file('unrelated.txt','exclude this');
+  await file('keep.txt','unrelated tracked edit');
+  await fs.unlink(path.join(repository,'delete.txt'));
+  const changes=[{path:'tracked.mjs',before,after},
+    {path:'new[1].txt',before:{path:'new[1].txt',kind:'absent'},after:added},
+    {path:'delete.txt',before:toDelete,after:{path:'delete.txt',kind:'absent'}}];
+  const options={repository,base,head,changes};
+  const verified=await verifyBoundReviewFiles(options);
+  assert.deepEqual(verified.files.map(item=>item.path),['delete.txt','new[1].txt','tracked.mjs']);
+  assert.match(verified.diffSha256,/^sha256:[\da-f]{64}$/u);
+  assert.equal((await verifyBoundReviewFiles({...options,changes:[...changes].reverse()})).diffSha256,verified.diffSha256);
+  await assert.rejects(verifyBoundReviewFiles({...options,base:head}),{code:'REVIEW_TARGET_UNPROVEN'});
+  await assert.rejects(verifyBoundReviewFiles({...options,head:base}),{code:'REVIEW_TARGET_UNPROVEN'});
+  await assert.rejects(verifyBoundReviewFiles({...options,changes:[{...changes[0],path:'../tracked.mjs'}]}),
+    {code:'REVIEW_TARGET_UNPROVEN'});
+  assert.equal((await verifyBoundReviewFiles({...options,changes:[]})).diffSha256,null);
+  const scratchRoot=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'stnl-review-scratch-')));
+  t.after(()=>fs.rm(scratchRoot,{recursive:true,force:true}));
+  const snapshot=await materializeBoundReviewTarget({...options,scratchRoot});
+  const snapGit=async(...args)=>(await run('/usr/bin/git',['-C',snapshot.root,...args])).stdout.trim();
+  assert.equal(snapshot.base,base);
+  assert.equal(snapshot.diffSha256,verified.diffSha256);
+  assert.equal(await snapGit('rev-parse','HEAD^'),base);
+  assert.equal(await snapGit('rev-parse','HEAD'),snapshot.tip);
+  assert.equal(await snapGit('status','--porcelain'), '');
+  assert.deepEqual(snapshot.paths,['delete.txt','new[1].txt','tracked.mjs']);
+  assert.equal(await fs.readFile(path.join(snapshot.root,'keep.txt'),'utf8'),'unchanged base');
+  assert.equal(await fs.readFile(path.join(snapshot.root,'AGENTS.md'),'utf8'),'Inspect the bound scope.\n');
+  assert.deepEqual(snapshot.instructions,[{path:'AGENTS.md',sha256:sha('Inspect the bound scope.\n')}]);
+  assert.equal(snapshot.instructionsSha256,sha(JSON.stringify(snapshot.instructions)));
+  assert.equal(await recheckMaterializedReviewTarget(snapshot),true);
+  await assert.rejects(recheckMaterializedReviewTarget({...snapshot,tip:base}),{code:'REVIEW_TARGET_UNPROVEN'});
+  await assert.rejects(recheckMaterializedReviewTarget({...snapshot,instructions:[]}),{code:'REVIEW_TARGET_UNPROVEN'});
+  await fs.writeFile(path.join(snapshot.root,'AGENTS.md'),'Edited after dispatch.');
+  await assert.rejects(recheckMaterializedReviewTarget(snapshot),{code:'REVIEW_TARGET_UNPROVEN'});
+  await fs.writeFile(path.join(snapshot.root,'AGENTS.md'),'Inspect the bound scope.\n');
+  assert.equal(await recheckMaterializedReviewTarget(snapshot),true);
+  assert.equal(await fs.readFile(path.join(snapshot.root,'new[1].txt'),'utf8'),'local admitted addition');
+  assert.equal((await fs.stat(path.join(snapshot.root,'new[1].txt'))).mode&0o111,0o111);
+  await assert.rejects(fs.lstat(path.join(snapshot.root,'unrelated.txt')),{code:'ENOENT'});
+  await assert.rejects(fs.lstat(path.join(snapshot.root,'delete.txt')),{code:'ENOENT'});
+  assert.equal(await fs.readFile(path.join(repository,'keep.txt'),'utf8'),'unrelated tracked edit');
+  assert.equal(await git('rev-parse','HEAD'),head);
+  await assert.rejects(materializeBoundReviewTarget({...options,scratchRoot:repository}),{code:'REVIEW_TARGET_UNPROVEN'});
+
+  await file('new[1].txt','drift');
+  await assert.rejects(verifyBoundReviewFiles(options),{code:'REVIEW_TARGET_UNPROVEN'});
+  await assert.rejects(materializeBoundReviewTarget({...options,scratchRoot}),{code:'REVIEW_TARGET_UNPROVEN'});
+  assert.deepEqual(await fs.readdir(scratchRoot),[path.basename(snapshot.root)]);
+  await fs.unlink(path.join(repository,'new[1].txt'));
+  await fs.symlink('unrelated.txt',path.join(repository,'new[1].txt'));
+  await assert.rejects(verifyBoundReviewFiles(options),{code:'REVIEW_TARGET_UNPROVEN'});
+});

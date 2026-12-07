@@ -2279,6 +2279,65 @@ function validateCloseBinding(binding,filePath,{nullable=false}={}) {
 
 async function captureRetirementRoles(root,options={}){return sortedJsonValue(await captureLifecycleRetirementRoles(root,options));}
 
+async function verifyRequiredStructuredReview(target, input) {
+  const specPath=path.join(target,'feature_spec.md');
+  if(!await lexists(path.join(target,'execution')))return null; // Documentary CLOSE.
+  const current=await captureCurrentExecution(specPath);
+  if(current.inspection.state!=='COMPLETE')fail('CLOSE requires current integral COMPLETE',target);
+  const preparation=parseStrictJson(Buffer.from(current.files.get('approved-preparation.json')).toString('utf8'));
+  const qa=requiredCloseQaScenarios(preparation);
+  if(!qa.size)return null;
+  if(!input?.manifestPath||!input?.finalReportPath)fail('CLOSE requires fresh Final QA and structured-review readback',target);
+  const {runRunbookReview}=await import('../../../stnl-spec-test-runbook/runtime/review-runbook.mjs');
+  const state=await runRunbookReview({...input,specPath,reportOnly:true});
+  if(state.state!=='AWAITING_HUMAN_CLOSE')fail('CLOSE structured review blocked: '+state.reason,target);
+  return {runbookSha256:state.runbookSha256,reviews:state.reviews};
+}
+
+function requiredCloseQaScenarios(preparation){
+  const ids=new Set();
+  for(const line of preparation.normativeProjection.global.risks.split(/\r?\n/u)){
+    if(!line.startsWith('- Final QA: '))continue;
+    const item=parseStrictJson(line.slice('- Final QA: '.length));
+    if(!/^TR-[0-9]{3,}$/u.test(item?.scenario??'')||ids.has(item.scenario))fail('invalid approved Final QA case at CLOSE');
+    ids.add(item.scenario);
+  }
+  return ids;
+}
+
+async function inspectCloseQaMaterial(file, role, approved) {
+  const metadata=await fs.lstat(file);
+  if(!approved.size||!metadata.isDirectory()||await fs.realpath(file)!==file)
+    fail('CLOSE preserves unproven review or QA material',file);
+  const names=await fs.readdir(file);
+  if(names.length>256)fail('CLOSE review or QA inventory exceeds bound',file);
+  const seen=new Map();
+  for(const name of names){
+    const child=path.join(file,name);
+    const meta=await fs.lstat(child);
+    if(!meta.isFile()||meta.nlink!==1||meta.size>8*1024*1024)fail('invalid CLOSE review or QA receipt',child);
+    const record=parseStrictJson((await readOwnedFile(child)).bytes.toString('utf8'));
+    if(role==='final-qa-v1'){
+      const id=/^(TR-[0-9]{3,})(?:\.(?:from|after)-[a-f0-9]{64})?\.json$/u.exec(name)?.[1];
+      const invocation=record.executionContext?.invocation;
+      if(!approved.has(id)||record.status!=='completed'||record.format!=='stnl-runner-execution-v2'
+        ||invocation?.outputFile!==child||invocation.binding?.purpose!=='approved-final-qa'||invocation.binding.scenario!==id)
+        fail('CLOSE preserves foreign or unsettled Final QA material',child);
+    }else{
+      const match=/^([a-f0-9]{64})\.(started|completed)\.json$/u.exec(name);
+      if(!match||record.format!=='stnl-native-review-'+(match[2]==='started'?'start':'completed')+'-v1')
+        fail('CLOSE preserves foreign structured review material',child);
+      const pair=seen.get(match[1])??{};pair[match[2]]=record;seen.set(match[1],pair);
+    }
+  }
+  for(const [id,{started,completed}] of seen){
+    const hash=value=>'sha256:'+createHash('sha256').update(JSON.stringify(value)+'\n').digest('hex');
+    if(!started||!completed||started.targetSha256!=='sha256:'+id||hash(started.binding)!==started.targetSha256
+      ||completed.intentSha256!==hash(started)||completed.native?.targetSha256!==started.targetSha256
+      ||completed.native.terminal!=='completed')fail('CLOSE preserves unsettled or unproven review history',file);
+  }
+}
+
 async function captureCloseOperationalInventory(target,transactionId,{historicalNames=[]}={}){
   await assertPhysicalRoles();
   const names=(await fs.readdir(materialParent(target))).sort(compareCodePoints);
@@ -2304,6 +2363,12 @@ async function captureCloseOperationalInventory(target,transactionId,{historical
     if(file===roots.preparationRegistry){const registry=validatePreparationRegistry(await json(file),workspace);if(registry.allocations.length)fail('CLOSE retirement has pending preparation allocations',file);continue;}
     if(file===roots.operationRegistry){const registry=await json(file);exactKeys(registry,['format','executionRoot','operations'],'CLOSE operation registry',file);if(registry.format!=='stnl-current-operation-registry-v1'||registry.executionRoot!==roots.executionRoot||!Array.isArray(registry.operations)||registry.operations.length)fail('CLOSE retirement has an active or uncertain operation registry',file);continue;}
     if(file===roots.readinessAttestation){await validateReadinessAttestation(target,file);continue;}
+    if(name==='structured-review-v1'||name==='final-qa-v1'){
+      if(image===null)fail('CLOSE preserves review material without official execution',file);
+      const preparation=parseStrictJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
+      await inspectCloseQaMaterial(file,name,requiredCloseQaScenarios(preparation));
+      continue;
+    }
     const metadata=await fs.lstat(file,{bigint:true});
     if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(name)||!metadata.isDirectory()||metadata.isSymbolicLink())fail('CLOSE retirement preserves foreign or unproven material',file);
     const record=await json(path.join(file,'owner.json'));
@@ -4305,6 +4370,7 @@ async function publishCandidateLocked(mode, target, candidate, {
   manifestPath = null,
   readinessAttestation = null,
   beforePublish = null,
+  structuredReview = null,
   afterJournalPrepared = null,
   afterBackupVerified = null,
   afterCandidateValidated = null,
@@ -4356,6 +4422,7 @@ async function publishCandidateLocked(mode, target, candidate, {
     }
 
     const closeDisposition=mode==='CLOSE'?await deriveCloseExecutionDisposition(targetPath):null;
+    const provedReview=mode==='CLOSE'?await verifyRequiredStructuredReview(targetPath,structuredReview):null;
     const manifestIdentity = manifest === null
       ? null
       : await captureEphemeralFileIdentity(manifest, "RESUME manifest");
@@ -4566,6 +4633,7 @@ async function publishCandidateLocked(mode, target, candidate, {
           await verifyLifecycleCloseArchive(roots,transactionId,transaction.closeBinding.historicalArchive,transaction.closeBinding.operationalInventory);
           if(compactAsciiJson(await deriveCloseExecutionDisposition(targetPath))!==compactAsciiJson(closeDisposition))fail('CLOSE execution disposition changed at publication barrier');
           if(compactAsciiJson(await captureCloseOperationalInventory(targetPath,transactionId))!==compactAsciiJson(transaction.closeBinding.operationalInventory))fail('CLOSE operational inventory changed at publication barrier');
+          if(compactAsciiJson(await verifyRequiredStructuredReview(targetPath,structuredReview))!==compactAsciiJson(provedReview))fail('CLOSE Final QA or structured review changed at publication barrier');
         }
         await durableReplace(targetPath, backup);
         await validateOwnedDirectory(

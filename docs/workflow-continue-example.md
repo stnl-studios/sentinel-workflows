@@ -30,3 +30,7 @@ No QA final, o resumo **Aceite com evidência** é separado das marcações loca
 Os [prompts de operação](../templates/prompts/) são formulários curtos: substitua os campos obrigatórios pelos dados reais e remova o contexto opcional se não usar. Para retomar execução aprovada, use o exemplo acima, não o formulário documental `MODE=RESUME`.
 
 No HTML do Runbook, **Import results JSON** importa resultados para os cenários da mesma versão do HTML. Quando a geração incluir resultados atuais do QA final, **Download results JSON** exporta esse arquivo. Se o HTML rejeitar um arquivo de outra versão, use o par HTML/JSON da mesma geração. A importação não executa testes nem altera o aceite com evidência.
+
+### Revisão depois do QA final
+
+Quando o fluxo aprovado exigir Runbook, não ofereça CLOSE só porque o HTML foi gerado. Com os cenários obrigatórios comprovados, use a etapa de revisão estruturada da skill do Runbook: um parecer independente e somente leitura por repo alterado, no diff exato. Não rode `/review` em paralelo e não repita uma revisão válida. Se a revisão ou o ambiente não puder ser comprovado, mostre o bloqueio. Com tudo pronto, peça a decisão explícita de CLOSE, sem fechar automaticamente.

@@ -1,6 +1,6 @@
 import {isDistributedSkillResource} from './skill-registry.mjs';
 import { isBuiltin } from "node:module";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const FORBIDDEN_EXECUTABLE_EXTENSIONS = new Set([
@@ -43,6 +43,10 @@ export const EXECUTION_DISTRIBUTION_POLICY = Object.freeze({
 export const LIFECYCLE_DISTRIBUTION_POLICY = Object.freeze({
   gitIgnoreRuntime: "runtime/lib/publisher.mjs",
   symlinkHardlinkRuntime: "runtime/lib/closed-spec.mjs",
+  requiredSiblingEvidenceReader: Object.freeze({
+    caller: "runtime/lib/publisher.mjs",
+    specifier: "../../../stnl-spec-test-runbook/runtime/review-runbook.mjs",
+  }),
   allowedRuntimeExtensions: [".mjs", ".json"],
   requiredEntrypoints: [
     "validate-spec-lifecycle.mjs",
@@ -76,7 +80,11 @@ export const LIFECYCLE_DISTRIBUTION_POLICY = Object.freeze({
 
 export const RUNBOOK_DISTRIBUTION_POLICY = Object.freeze({
   allowedRuntimeExtensions: [".mjs", ".md", ".json"],
-  requiredEntrypoints: ["inspect-workspace.mjs", "generate-runbook.mjs"],
+  requiredEntrypoints: ["inspect-workspace.mjs", "generate-runbook.mjs", "review-runbook.mjs"],
+  reviewCommandRuntimes: Object.freeze({
+    "runtime/lib/review-target.mjs": "snapshot",
+    "runtime/lib/structured-review-host.mjs": "host",
+  }),
   forbiddenOperationalPatterns: [
     [/(?:^|[^A-Za-z])python3?(?:[^A-Za-z]|$)/iu, "Python runtime reference"],
     [/\.py(?:\b|$)/iu, "Python script reference"],
@@ -486,6 +494,26 @@ function restrictedSymlinkHardlinkProducer(source, specifiers) {
   return commandProjection(source.slice(start,end+1))===commandProjection(approved);
 }
 
+// Only the exact Git snapshot and isolated host modules may start processes.
+// Rendering and verdict parsing remain pure. Guard the total number and shape
+// of process calls as well as effort/IO bounds; no shell or inherited config.
+function restrictedReviewProducer(source,capability) {
+  const code=executableCode(source);
+  if ((source.match(/import \{ execFile \} from 'node:child_process';/gu)??[]).length!==1
+    ||(code.match(/\bexecFile\b/gu)??[]).length!==2
+    ||/\b(?:execSync|execFileSync|spawn|spawnSync|fork)\s*\(/u.test(code)
+    ||/\bshell\s*:/u.test(code))return false;
+  if(capability==='snapshot')return /run\('\/usr\/bin\/git',\['--no-optional-locks','--literal-pathspecs',/u.test(source)
+    &&(code.match(/\brun\(/gu)??[]).length===1
+    &&source.includes("GIT_CONFIG_GLOBAL:'/dev/null'") && source.includes("timeout:localFetch?15000:3000");
+  return (code.match(/\bexec\(/gu)??[]).length===2
+    &&source.includes("exec(config.executable,[host==='codex'?'login':'auth','status']")
+    &&source.includes("exec(config.executable,args,{cwd,encoding:'utf8',maxBuffer:1024*1024,timeout:180_000")
+    &&source.includes("const args=structuredReviewArgs(host,schemaFile);")
+    &&source.includes("'--sandbox','read-only'") && source.includes("'--tools',''")
+    &&source.includes("env:isolatedEnv(config.home)") && !source.includes("...process.env");
+}
+
 export async function checkDistributableSkill(skillRoot, policy = {}) {
   const root = resolve(skillRoot);
   const findings = [];
@@ -566,7 +594,15 @@ export async function checkDistributableSkill(skillRoot, policy = {}) {
       const importedPath = resolve(dirname(path), specifier);
       const escaped = relative(root, importedPath);
       if (escaped === ".." || escaped.startsWith(`..${sep}`) || isAbsolute(escaped)) {
-        findings.push(`import escapes the distributed skill in ${relativePath}: ${specifier}`);
+        const reader=policy.requiredSiblingEvidenceReader;
+        if (relativePath===reader?.caller && specifier===reader.specifier) {
+          const imported=await lstat(importedPath).catch(()=>null);
+          if(imported && (!imported.isFile() || await realpath(importedPath)!==importedPath)
+            || !/await runRunbookReview\(\{\.\.\.input,specPath,reportOnly:true\}\)/u.test(source))
+            findings.push(`CLOSE must invoke its installed evidence reader in report-only mode: ${specifier}`);
+        } else {
+          findings.push(`import escapes the distributed skill in ${relativePath}: ${specifier}`);
+        }
         continue;
       }
       const importedMetadata = await stat(importedPath).catch(() => null);
@@ -580,7 +616,11 @@ export async function checkDistributableSkill(skillRoot, policy = {}) {
       specifiers.includes("node:child_process") &&
       !(policy.externalCommandRuntimes ?? []).includes(relativePath)
     ) {
-      if(relativePath===policy.symlinkHardlinkRuntime){
+      const reviewCapability=policy.reviewCommandRuntimes?.[relativePath];
+      if(reviewCapability){
+        if(!restrictedReviewProducer(source,reviewCapability))
+          findings.push(`structured review capability must retain its fixed bounded call: ${relativePath}`);
+      } else if(relativePath===policy.symlinkHardlinkRuntime){
         if(!restrictedSymlinkHardlinkProducer(source,specifiers))findings.push(`lifecycle symlink hardlink capability must retain its fixed bounded call: ${relativePath}`);
       } else if (relativePath !== policy.gitIgnoreRuntime) {
         findings.push(`operational runtime must not execute external commands: ${relativePath}`);

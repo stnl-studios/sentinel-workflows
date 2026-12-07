@@ -450,6 +450,7 @@ function checkSubagents(root, platform = null) {
     "codex/runtime/native-interruption-readback.mjs",
     "codex/runtime/optional-formal-recovery-mode.mjs",
     "codex/runtime/optional-formal-validation.mjs",
+    "codex/runtime/review-target.mjs",
     "codex/runtime/native-provider.mjs",
     "codex/runtime/offline-provider-context.mjs",
     "codex/runtime/usage-accounting.mjs",

@@ -82,3 +82,15 @@ A user may request generation directly or include it in an approved workflow. Th
 ## Output
 
 Return `GENERATED` or `BLOCKED`, the normalized scope/selection, `index.html` and helper paths, sources and canonical IDs used, gaps/blockers, security and browser/print checks, and reexecution behavior. Do not claim test execution, acceptance, validation, or closure merely because the runbook was generated.
+
+## Review after approved final QA
+
+An approved workflow that requires a final Runbook hands off to one structured, read-only review per changed repository. Ordinary `GENERATE_RUNBOOK` does not start a reviewer. Once all required QA cases have current evidence, use the same ephemeral SPEC manifest and freshly read QA report:
+
+```text
+node "<SKILL_ROOT>/runtime/review-runbook.mjs" SPEC_PATH MANIFEST_JSON FINAL_QA_REPORT_JSON --host codex --executable ABSOLUTE_CODEX_PATH --home ISOLATED_REVIEW_HOME
+```
+
+Supply the same `--options JSON` used to generate the Runbook. For committed work supply the approved pre-change commit via `--base SHA`; otherwise the tested HEAD is the base and every before/after byte must match the QA witness. Do not guess a base. On Claude Code use `--host claude-code` with its explicitly approved isolated host. No configuration, login or installation changes are authorized by this command. If no such host is available, report the blocker. Do not invoke `/review`, another reviewer, or a command from the reviewed diff.
+
+Only `AWAITING_HUMAN_CLOSE` after a current verified result permits asking for explicit CLOSE. On later turns use `--report-only` instead of host arguments to recheck without launching another reviewer. Show findings and stop; apply authorized scoped fixes and revalidate the affected scope before re-review. Missing, malformed, stale or interrupted results never waive review. Keep the receipts with execution evidence, never in Plan/Tasks, the HTML or results JSON.
