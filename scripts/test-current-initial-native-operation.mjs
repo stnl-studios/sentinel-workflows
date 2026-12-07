@@ -5,7 +5,7 @@ import {nativeReceiptScope} from '../benchmarks/sentinel/bench/native-operation-
 import {readApplyFindings} from '../benchmarks/sentinel/bench/apply-findings-read.mjs';
 import {readPriorProof} from '../benchmarks/sentinel/bench/prior-proof.mjs';
 import {beginWithReceipt,readNativeReceipt,readNativeSuccessor} from '../benchmarks/sentinel/bench/native-operation-receipt.mjs';
-import {preparationDraftPaths} from '../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs';
+import {preparationDraftPaths,createPreparationDraft,capturePreparationDraft,approvePreparationDraft,assertPreparationDraftApproval} from '../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs';
 import {installCurrentInitial,publishPreparationCandidate,approveSyntheticPreparation} from './fixtures/synthetic-preparation-approval.mjs';
 import test from 'node:test';
 import {desktopSitesGit} from './fixtures/desktop-sites-git.mjs';
@@ -2842,11 +2842,49 @@ test('Initial interruption restores absence; explicit own recovery precedes a fr
   assert.ok(interrupted.allocation);const source=await captureExecutionTree(f.preparationRoot);
   await assert.rejects(installCurrentInitial(f),/prior preparation publication or cleanup remains pending/u);
   assert.deepEqual(await captureExecutionTree(f.preparationRoot),source);
+  const {workspace}=await resolveCurrentExecutionContext(f.specPath);
+  const drafts=(await resolveExecutionFilesystemRoots(workspace)).materialRoot+'-drafts';
+  const previous=(await fs.readdir(drafts)).find(file=>file.endsWith('.draft.approval.json'));
+  const priorDigest=JSON.parse(await fs.readFile(path.join(drafts,previous),'utf8')).captureSha256;
   const recovered=await recoverCurrentInitialPublication({specPath:f.specPath,allocation:interrupted.allocation});
   assert.equal(recovered.publication,'aborted');assert.equal(recovered.cleanup,'complete');assert.deepEqual(await captureExecutionTree(f.preparationRoot),source);
-  const installed=await installCurrentInitial(f);
+  const fresh=await preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'});
+  const options={specPath:f.specPath,candidateExecutionRoot:fresh.candidateExecutionRoot};
+  const plan=path.join(path.dirname(f.specPath),'plan.md'), authored=await fs.readFile(plan);
+  await fs.appendFile(plan,'\nForeign edit after recovery.\n');
+  await assert.rejects(createPreparationDraft(options),{code:'STALE_APPROVAL'});
+  await fs.writeFile(plan,authored);
+  assert.equal((await createPreparationDraft(options)).draftRoot,path.dirname(f.specPath));
+  assert.deepEqual(await fs.readFile(plan),authored);
+  const captured=await capturePreparationDraft(options);
+  assert.notEqual(captured.captureSha256,priorDigest);
+  await assert.rejects(assertPreparationDraftApproval(options,{required:true}),{code:'STALE_APPROVAL',message:/approval is absent/u});
+  await assert.rejects(approvePreparationDraft({...options,approvedCaptureSha256:priorDigest}),{code:'STALE_APPROVAL',message:/different capture/u});
+  await approvePreparationDraft({...options,approvedCaptureSha256:captured.captureSha256});
+  const installed=await installCurrentInitial({...f,preparationRoot:fresh.candidateExecutionRoot});
   assert.equal(installed.publication,'confirmed');
   assert.equal((await inspectCurrentExecution(f.specPath)).state,'MATERIALIZED_PRISTINE');
+  // The original rollback is consumed by the successor binding. Even if
+  // the confirmed execution goes missing, do not treat it as a fresh retry.
+  const held=workspace.executionRoot+'.held-test';await fs.rename(workspace.executionRoot,held);
+  try{
+    const later=await preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'});
+    await assert.rejects(createPreparationDraft({specPath:f.specPath,candidateExecutionRoot:later.candidateExecutionRoot}),
+      {code:'STALE_APPROVAL',message:/without a reusable registered draft/u});
+  }finally{await fs.rename(held,workspace.executionRoot);}
+});
+
+test('a missing confirmed Initial is not a retired rollback',async t=>{
+  const f=await fixture();t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  assert.equal((await installCurrentInitial(f)).publication,'confirmed');
+  const {workspace}=await resolveCurrentExecutionContext(f.specPath);
+  const held=workspace.executionRoot+'.held-test';
+  await fs.rename(workspace.executionRoot,held);
+  try {
+    const fresh=await preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'});
+    await assert.rejects(createPreparationDraft({specPath:f.specPath,candidateExecutionRoot:fresh.candidateExecutionRoot}),
+      {code:'STALE_APPROVAL',message:/without a reusable registered draft/u});
+  } finally {await fs.rename(held,workspace.executionRoot);}
 });
 
 for(const sourceKind of ['draft','capture'])test(`Initial rejects approved ${sourceKind} changed at before-backup under the publication lock`,async()=>{

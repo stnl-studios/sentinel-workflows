@@ -41,7 +41,7 @@ export async function legacyQ20Proof(t){
  import {publishPreparationCandidate} from './scripts/fixtures/synthetic-preparation-approval.mjs';
  import {normalizedFormal} from './scripts/fixtures/current-native-normalization.mjs';
  const decode=bytes=>JSON.parse(Buffer.from(bytes));
- const f=await completedNativeCase({after(){}},{drift:false,independent:true,retire:false});
+ const f=await completedNativeCase({after(){}},{drift:false,independent:true,retire:false,nestedSpec:true});
  const image=await captureCurrentExecution(f.specPath),snapshot=decode(image.files.get('approved-preparation.json'));
  await retireActive({project:f.root,execution:f.image.f.execution,specPath:f.specPath,source:f.specPath,spec:path.dirname(f.specPath),authority:image.requirementsAuthority,activation:decode(image.activationBytes),snapshot,continuity:decode(image.files.get('continuity.json')),files:new Map([...image.files].map(([name,bytes])=>[name,Buffer.from(bytes)])),artifacts:new Map(snapshot.reviewedArtifacts.map(x=>[x.path,Buffer.from(x.utf8)]))});
  const source=await captureCurrentExecution(f.specPath),input=reopeningInput(source,f.delivery.deliveryId,{terminalValidation:true});

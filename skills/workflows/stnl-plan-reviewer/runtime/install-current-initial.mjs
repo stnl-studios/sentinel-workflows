@@ -45,13 +45,14 @@ async function readActivated(specPath) {
   return {activation:JSON.parse(Buffer.from(image.activationBytes).toString('utf8'))};
 }
 
-export async function installCurrentInitial({specPath,preparationRoot,review,checkpoint=null,filesystemContext=null}) {
+export async function installCurrentInitial({specPath,preparationRoot,review,checkpoint=null,filesystemContext=null,expectedDraftCaptureSha256=null}) {
   const {workspace,context}=await resolveCurrentExecutionContext(specPath,{filesystemContext});
   const initial=await inspectCurrentExecution(specPath);
   if(initial.state!=='NO_EXECUTION' || initial.activationId!==null)
     fail('STALE_BASE','Initial installation requires an absent official execution');
   const root=await fs.realpath(preparationRoot);
   const initialApproval=await assertPreparationDraftApproval({specPath,candidateExecutionRoot:root,filesystemContext},{required:true});
+  if(expectedDraftCaptureSha256!==null&&initialApproval.captureSha256!==expectedDraftCaptureSha256)fail('STALE_APPROVAL','reviewed draft capture changed');
   const ownerPresent=await fs.lstat(`${root}.owner.json`).then(()=>true,error=>{if(error.code==='ENOENT')return false;throw error;});
   const ownSource=ownerPresent?await assertPreparationCandidate(root,specPath,{filesystemContext}):null;
   if(ownSource&&(ownSource.marker.operation!=='PLAN'||ownSource.marker.source!==null))
@@ -127,9 +128,11 @@ export async function installCurrentInitial({specPath,preparationRoot,review,che
   };
   const result=await publishExecutionUpdate({workspace:currentWorkspace,candidateExecutionRoot:candidate,
     expectedTree:null,expectedActivationId:null,currentInitial:true,preparationRecord:owned.marker,checkpoint,
+    preparationDraftCaptureSha256:initialApproval.captureSha256,
     readActivated:()=>readActivated(specPath),
     authorizeDiff:async()=>{
-      await assertPreparationDraftApproval({specPath,candidateExecutionRoot:root,filesystemContext},{required:true});
+      const currentApproval=await assertPreparationDraftApproval({specPath,candidateExecutionRoot:root,filesystemContext},{required:true});
+      if(currentApproval.captureSha256!==initialApproval.captureSha256)fail('STALE_APPROVAL','reviewed draft capture changed');
       const now=await inspectCurrentExecution(specPath);
       if(now.state!=='NO_EXECUTION' || now.requirementsAuthority!==initial.requirementsAuthority
         || !await sourceStillApproved())
@@ -167,7 +170,7 @@ if(import.meta.url===pathToFileURL(process.argv[1]??'').href) {
   if(args.length!==6 || args[0]!=='--spec-path' || args[2]!=='--preparation-root'
     || args[4]!=='--review-file') throw new Error('usage: install-current-initial.mjs --spec-path SPEC --preparation-root DIR --review-file JSON | --spec-path SPEC --recover-allocation MARKER');
   const review=JSON.parse(await fs.readFile(args[5],'utf8'));
-  await assertPreparationDraftApproval({specPath:args[1],candidateExecutionRoot:args[3]},{required:true});
-  process.stdout.write(JSON.stringify(await installCurrentInitial({specPath:args[1],preparationRoot:args[3],review}))+'\n');
+  const entry=await assertPreparationDraftApproval({specPath:args[1],candidateExecutionRoot:args[3]},{required:true});
+  process.stdout.write(JSON.stringify(await installCurrentInitial({specPath:args[1],preparationRoot:args[3],review,expectedDraftCaptureSha256:entry.captureSha256}))+'\n');
   }
 }

@@ -62,7 +62,7 @@ async function publishReviewedReplan({specPath,completedDeliveryIds,artifacts}) 
 }
 
 async function publicQ18Q19Fixture(t,{extraOutput=true}={}) {
-  const f=await completedNativeCase(t,{drift:false,extraOutput,retire:false});
+  const f=await completedNativeCase(t,{drift:false,extraOutput,retire:false,nestedSpec:true});
   let image=await captureCurrentExecution(f.specPath);
   let continuity=JSON.parse(Buffer.from(image.files.get('continuity.json')));
   const active=continuity.deliveries;
@@ -190,7 +190,7 @@ test('public Q18 then Q19 APPLY refusal successor retains a removed output throu
 });
 
 test('public Q18 completed set cannot be used to create a pristine Q19 execution',async t=>{
-  const f=await completedNativeCase(t,{drift:false,retire:false});
+  const f=await completedNativeCase(t,{drift:false,retire:false,nestedSpec:true});
   const image=await captureCurrentExecution(f.specPath),continuity=JSON.parse(Buffer.from(image.files.get('continuity.json')));
   const active=continuity.deliveries;
   const q18Artifacts=new Map(['plan.md','tasks.md'].map(name=>[name,Buffer.from(Buffer.from(image.files.get(name)).toString('utf8')

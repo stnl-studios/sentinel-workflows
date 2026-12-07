@@ -1696,8 +1696,10 @@ export async function copyCurrentCandidateTree(source,target) { await copyTree(s
 export async function publishExecutionUpdate({ workspace, candidateExecutionRoot, expectedTree, expectedActivationId,
   owner = null, terminal = false, draft = false, readActivated, validateCandidate, authorizeDiff, checkpoint = null,
   prepareRetention = null, currentInitial = false, currentReplacement = false, currentResumption = false, assertResumptionQuiet = null,
-  recheckRequirements = null, recheckProducts = null, preparationRecord = null }) {
+  recheckRequirements = null, recheckProducts = null, preparationRecord = null, preparationDraftCaptureSha256 = null }) {
   if(!currentInitial&&!currentReplacement&&!currentResumption)fail('Only current Initial installation or local review publication is supported');
+  if(preparationDraftCaptureSha256!==null&&(!preparationRecord||typeof preparationDraftCaptureSha256!=='string'||!/^sha256:[a-f0-9]{64}$/u.test(preparationDraftCaptureSha256)))
+    fail('registered publication approval digest is invalid');
   if(preparationRecord?.revalidateCompletedIds && typeof recheckProducts!=='function')
     fail('Completed revalidation publication requires its fixed product observation guard');
   if(owner!==null||terminal||draft||prepareRetention!==null)fail('Operational publication uses the current operation controller');
@@ -1733,6 +1735,7 @@ export async function publishExecutionUpdate({ workspace, candidateExecutionRoot
     filesystemContext:{productRoot:roots.productRoot,temporaryRoot:roots.temporaryRoot,excludedRoots:roots.excludedRoots},
     filesystemBinding:preparationFilesystemBinding(roots),
     candidate, stage, backup, retentionRoot, expectedActivationId, expectedTree, owner,
+    ...(preparationDraftCaptureSha256!==null?{preparationDraftCaptureSha256}:{}),
     ...(currentResumption ? {currentResumption:true,candidateTree} : currentReplacement ? {currentReplacement:true,candidateTree} : {currentInitial:true,candidateTree}) };
   const syncReplacement=async(...parents)=>{
     try{for(const parent of new Set(parents))await syncLockParent(parent);}
@@ -2065,6 +2068,66 @@ async function replacementPreparation(workspace,record,{targetRevision,registere
   return {file,captured,registry,binding,ownerFile,owner};
 }
 
+// Keep one compact receipt only for an explicitly recovered, approved
+// canonical draft. Never issue it on confirmed publication or generic cleanup.
+async function preserveCanonicalDraftRollback(association,record) {
+  const binding=association.binding;
+  if(!binding||!record.preparationDraftCaptureSha256)return;
+  const base=path.join(path.dirname(binding.candidate)+'-drafts',path.basename(binding.candidate)+'.draft');
+  const optional=async file=>{
+    try{return await readOwnedFile(file);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+  };
+  const editable=await optional(base+'.owner.json');
+  if(!editable)return;
+  const draft=parseStrictJson(editable.bytes.toString('utf8'));
+  if(draft.layout!=='spec-root-v1'||draft.format!=='stnl-editable-draft-v1'||draft.initializing||
+     draft.specPath!==binding.specPath||draft.candidateExecutionRoot!==binding.candidate||
+     draft.draftRoot!==path.dirname(binding.specPath))return;
+  const captured=await optional(base+'.capture.json'),approved=await optional(base+'.approval.json');
+  if(!captured||!approved)return;
+  const snapshot=parseStrictJson(captured.bytes.toString('utf8'));
+  const captureSha256=digest(captured.bytes);
+  if(captureSha256!==record.preparationDraftCaptureSha256)return;
+  if(snapshot.format!=='stnl-draft-capture-v1'||snapshot.layout!==draft.layout||
+     snapshot.specPath!==draft.specPath||snapshot.candidateExecutionRoot!==draft.candidateExecutionRoot||
+     snapshot.draftRoot!==draft.draftRoot||!equal(snapshot.draftIdentity,draft.draftIdentity)||
+     !Array.isArray(snapshot.sourceArtifacts)||!Array.isArray(snapshot.artifacts)||
+     !equal(parseStrictJson(approved.bytes.toString('utf8')),{format:'stnl-user-draft-approval-v1',captureSha256}))return;
+  const receipt={format:'stnl-canonical-draft-rollback-v1',candidate:binding.candidate,
+    specPath:binding.specPath,operation:binding.operation,activation:binding.expectedActivationId,
+    sourceSha256:digest(JSON.stringify(binding.source)),revalidationBasisSha256:binding.revalidationBasisSha256??null,
+    captureSha256};
+  const dest=base+'.rollback.json',stage=dest+'.pending',bytes=Buffer.from(JSON.stringify(receipt)+'\n');
+  const unlinkExact=async (file,seen)=>{
+    const current=await fs.lstat(file);
+    if(!equal(identity(current),identity(seen))||current.nlink!==seen.nlink)fail('canonical draft rollback staging identity changed');
+    await fs.unlink(file);
+  };
+  const published=await stat(dest), staged=await stat(stage);
+  if(published?.nlink===2&&staged?.nlink===2&&published.isFile()&&staged.isFile()&&equal(identity(published),identity(staged)))
+    await unlinkExact(stage,staged);  // Finish a previously linked publisher.
+  const prior=await optional(dest);
+  if(prior){
+    if(!prior.bytes.equals(bytes))fail('canonical draft rollback receipt differs');
+    await syncLockParent(path.dirname(dest));return;
+  }
+  const pending=await optional(stage);
+  if(pending){
+    if(!pending.bytes.equals(bytes.subarray(0,pending.bytes.length)))fail('canonical draft rollback stage differs');
+    const again=await readOwnedFile(stage);
+    if(!again.bytes.equals(pending.bytes)||!equal(again.identity,pending.identity))fail('canonical draft rollback stage changed');
+    await fs.unlink(stage);
+  }
+  const staging=await writeNew(stage,bytes,0o444);
+  // Link creates the destination exclusively, unlike rename-over-target.
+  await fs.link(stage,dest);
+  const linked=await fs.lstat(stage);
+  if(linked.nlink!==2||!equal(staging.identity,identity(linked)))fail('canonical draft rollback link differs');
+  await unlinkExact(stage,linked);
+  await syncLockParent(path.dirname(dest));
+  if(!(await readOwnedFile(dest)).bytes.equals(bytes))fail('canonical draft rollback readback differs');
+}
+
 async function cleanupCurrentReplacement({workspace,marker,record,lease,readActivated,
   publication,registeredPreparation=false,checkpoint=null}) {
   const confirmed=publication==='confirmed';
@@ -2173,6 +2236,7 @@ async function cleanupCurrentReplacement({workspace,marker,record,lease,readActi
     if(!(await terminal()).materialGone)fail('replacement material remains before retirement');
     const tail=await criticalAssociation();
     if(association.binding&&!equal(tail.binding,association.binding))fail('preparation association changed during cleanup');
+    if(!confirmed&&registeredPreparation)await preserveCanonicalDraftRollback(tail,record);
     if(tail.owner) {
       const held=await readOwnedFile(tail.ownerFile);
       if(!held.bytes.equals(tail.owner.bytes)||!equal(held.identity,tail.owner.identity))fail('preparation owner changed before retirement');

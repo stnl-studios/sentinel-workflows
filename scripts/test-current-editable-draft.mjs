@@ -68,7 +68,8 @@ test('editable Plan and Tasks beside SPEC stay non-authoritative through approva
   assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
  }
 
- const result=await publishPreparationCandidate({...f,reviewDecision:reviewFor(authority)});
+ await assert.rejects(publishPreparationCandidate({...f,reviewDecision:reviewFor(authority),expectedDraftCaptureSha256:'sha256:'+'0'.repeat(64)}),{code:'STALE_APPROVAL',message:/reviewed draft capture changed/u});
+ const result=await publishPreparationCandidate({...f,reviewDecision:reviewFor(authority),expectedDraftCaptureSha256:captured.captureSha256});
  assert.equal(result.publication,'confirmed');
  assert.equal((await inspectCurrentExecution(f.specPath)).state,'MATERIALIZED_PRISTINE');
  assert.deepEqual(await fs.readFile(plan),authored);
@@ -227,6 +228,25 @@ test('a partial directory-claim write cannot leave a corrupt reservation or prev
  assert.equal(injected,true);
  assert.deepEqual(await fs.readdir(path.dirname(f.specPath)),[path.basename(f.specPath)]);
  assert.equal((await createPreparationDraft(f)).draftRoot,path.dirname(f.specPath));
+});
+
+for(const interruption of ['during staging','after linking'])test('canonical binding retries '+interruption+' without accepting truncated control',async t=>{
+ const f=await fixture(t),{binding}=await preparationDraftPaths(f),stage=binding+'.pending';
+ const open=fs.open,unlink=fs.unlink;let injected=0;
+ if(interruption==='during staging')fs.open=async(file,...args)=>{
+   const handle=await open(file,...args);
+   if(file===stage&&!injected){
+    const write=handle.writeFile.bind(handle);handle.writeFile=async bytes=>{injected++;await write(bytes.subarray(0,15));throw Object.assign(new Error('controlled draft binding interruption'),{code:'EIO'});};
+   }
+   return handle;
+ };
+ else fs.unlink=async file=>{if(file===stage&&!injected++){throw Object.assign(new Error('controlled draft binding interruption'),{code:'EIO'});}return unlink(file);};
+ try{await assert.rejects(createPreparationDraft(f),/controlled draft binding interruption/u);}finally{fs.open=open;fs.unlink=unlink;}
+ if(interruption==='during staging')await assert.rejects(fs.lstat(binding),{code:'ENOENT'});
+ else assert.equal((await fs.lstat(binding)).nlink,2);
+ const retry=await createPreparationDraft(f);assert.equal(retry.draftRoot,path.dirname(f.specPath));
+ assert.equal((await fs.lstat(binding)).nlink,1);await assert.rejects(fs.lstat(stage),{code:'ENOENT'});
+ assert.equal((await capturePreparationDraft(f)).status,'AWAITING_USER_APPROVAL');
 });
 
 test('partial editable initialization stages no truncated file in the SPEC and retries',async t=>{

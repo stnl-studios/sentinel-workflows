@@ -47,9 +47,10 @@ export async function recoverPreparationPublication({specPath,allocation,checkpo
   validateInstalledActivation:validateCurrentActivation,registeredPreparation:true,checkpoint});}
  catch(error){error.allocation=allocation;throw error;}
 }
-export async function publishPreparationCandidate({specPath,candidateExecutionRoot,reviewDecision=null,checkpoint=null,filesystemContext=null}) {
+export async function publishPreparationCandidate({specPath,candidateExecutionRoot,reviewDecision=null,checkpoint=null,filesystemContext=null,expectedDraftCaptureSha256=null}) {
  const owned=await assertPreparationCandidate(candidateExecutionRoot,specPath,{filesystemContext});
- if(reviewDecision!==null)await assertPreparationDraftApproval({specPath,candidateExecutionRoot:owned.root,filesystemContext},{required:true});
+ const entryDraftApproval=reviewDecision!==null?await assertPreparationDraftApproval({specPath,candidateExecutionRoot:owned.root,filesystemContext},{required:true}):null;
+ if(expectedDraftCaptureSha256!==null&&entryDraftApproval?.captureSha256!==expectedDraftCaptureSha256)fail('STALE_APPROVAL','reviewed draft capture changed');
  if(owned.marker.operation==='REPLAN') {
   await preparePlanCandidate({candidateExecutionRoot:owned.root,filesystemContext});
   const prepared=await serializePlanPathClaims({specPath,candidateExecutionRoot:owned.root,filesystemContext});
@@ -93,7 +94,8 @@ export async function publishPreparationCandidate({specPath,candidateExecutionRo
     fail('EVIDENCE_STALE','Approved source product or input changed before replacement promotion');
   };
   const authorize=async()=>{
-   await assertPreparationDraftApproval({specPath,candidateExecutionRoot:owned.root,filesystemContext},{required:true});
+   const draftApproval=await assertPreparationDraftApproval({specPath,candidateExecutionRoot:owned.root,filesystemContext},{required:true});
+   if(draftApproval.captureSha256!==entryDraftApproval.captureSha256)fail('STALE_APPROVAL','reviewed draft capture changed');
    const current=await capturePreparationSource(await assertPreparationCandidate(owned.root,specPath,{filesystemContext}));
    if(!Buffer.from(current.activationBytes).equals(Buffer.from(source.activationBytes))
      ||current.files.size!==source.files.size||[...source.files].some(([name,bytes])=>!Buffer.from(current.files.get(name)??[]).equals(Buffer.from(bytes))))
@@ -120,7 +122,7 @@ export async function publishPreparationCandidate({specPath,candidateExecutionRo
   try {
    result=await publishExecutionUpdate({workspace,candidateExecutionRoot:owned.root,
     expectedTree:owned.marker.source,expectedActivationId:owned.marker.expectedActivationId,currentReplacement:true,
-    preparationRecord:owned.marker,checkpoint,readActivated:async phase=>{
+    preparationRecord:owned.marker,preparationDraftCaptureSha256:entryDraftApproval.captureSha256,checkpoint,readActivated:async phase=>{
      if(phase?.phase==='predecessor'&&owned.marker.revalidateCompletedIds) {
       const captured=await capturePreparationSource(await assertPreparationCandidate(owned.root,specPath,{filesystemContext}));
       return {activation:parseStrictJson(Buffer.from(captured.activationBytes).toString('utf8'))};
@@ -143,7 +145,7 @@ export async function publishPreparationCandidate({specPath,candidateExecutionRo
  if(reviewDecision===null)return {status:'AWAITING_REVIEW',candidateExecutionRoot:owned.root,authority:prepared.authority,publication:'not-started'};
  // The v3 review schema is validated by the existing Initial producer. A former
  // reviewDecision object is not an equivalent authority and cannot activate it.
- const publication=await installCurrentInitial({specPath,preparationRoot:owned.root,review:reviewDecision,checkpoint,filesystemContext});
+ const publication=await installCurrentInitial({specPath,preparationRoot:owned.root,review:reviewDecision,checkpoint,filesystemContext,expectedDraftCaptureSha256:entryDraftApproval.captureSha256});
  return {...publication,candidateExecutionRoot:owned.root,preparationDisposition:publication.cleanup==='complete'?'retired':'pending'};
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const a=process.argv.slice(2);if(a.length===4&&a[0]==='--spec-path'&&a[2]==='--recover-allocation')process.stdout.write(JSON.stringify(await recoverPreparationPublication({specPath:a[1],allocation:a[3]}))+'\n');else{if(![4,6].includes(a.length)||a[0]!=='--spec-path'||a[2]!=='--candidate-execution-root'||a.length===6&&a[4]!=='--review-decision-file')throw new Error('Usage: publish-task-candidate.mjs --spec-path SPEC --candidate-execution-root ROOT [--review-decision-file FILE] | --spec-path SPEC --recover-allocation MARKER');await assertPreparationDraftApproval({specPath:a[1],candidateExecutionRoot:a[3]},{required:true});const reviewDecision=a.length===6?JSON.parse(await fs.readFile(a[5],'utf8')):null;process.stdout.write(JSON.stringify(await publishPreparationCandidate({specPath:a[1],candidateExecutionRoot:a[3],reviewDecision}))+'\n');}}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const a=process.argv.slice(2);if(a.length===4&&a[0]==='--spec-path'&&a[2]==='--recover-allocation')process.stdout.write(JSON.stringify(await recoverPreparationPublication({specPath:a[1],allocation:a[3]}))+'\n');else{if(![4,6].includes(a.length)||a[0]!=='--spec-path'||a[2]!=='--candidate-execution-root'||a.length===6&&a[4]!=='--review-decision-file')throw new Error('Usage: publish-task-candidate.mjs --spec-path SPEC --candidate-execution-root ROOT [--review-decision-file FILE] | --spec-path SPEC --recover-allocation MARKER');const cliDraftApproval=await assertPreparationDraftApproval({specPath:a[1],candidateExecutionRoot:a[3]},{required:true});const reviewDecision=a.length===6?JSON.parse(await fs.readFile(a[5],'utf8')):null;process.stdout.write(JSON.stringify(await publishPreparationCandidate({specPath:a[1],candidateExecutionRoot:a[3],reviewDecision,expectedDraftCaptureSha256:reviewDecision===null?null:cliDraftApproval.captureSha256}))+'\n');}}
