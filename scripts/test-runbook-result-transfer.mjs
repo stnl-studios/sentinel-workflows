@@ -98,7 +98,8 @@ test("real browser: six executed checks round-trip in the existing Runbook; stal
   const { createRequire } = await import("node:module");
   const { pathToFileURL } = await import("node:url");
   const { projectFinalQa } = await import("../skills/workflows/stnl-spec-test-runbook/runtime/lib/final-outcomes.mjs");
-  const require = createRequire(import.meta.url);
+  // Preserve the former runtime test’s lookup for local Playwright and relative overrides.
+  const require = createRequire(new URL("../skills/workflows/stnl-spec-test-runbook/runtime/test/render.test.mjs", import.meta.url));
   const { chromium } = require(process.env.STNL_RUNBOOK_PLAYWRIGHT_MODULE || "playwright");
   const ids = Array.from({ length: 6 }, (_, index) => "TR-00" + (index + 1));
   const testedWork = [{ revision: "a".repeat(40) }];
