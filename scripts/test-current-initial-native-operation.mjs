@@ -4477,18 +4477,34 @@ test('rejects_invalid_import',async()=>{
   try{
     await fs.writeFile(p,'[{"id":"kept"}]\n');
     await assert.rejects(importBatch(p,[{id:'new'},{id:3}]),/invalid batch/);
+    await assert.rejects(importBatch(p,new Array(1)),/invalid batch/);
+    await assert.rejects(importBatch(p,[Object.assign([],{id:'not-a-record'})]),/invalid batch/);
     assert.equal(await fs.readFile(p,'utf8'),'[{"id":"kept"}]\n');
   } finally { await fs.rm(p,{force:true}); }
 });
 test('accepts_valid_import',async()=>{
   const p=new URL('../tmp/inventory-accept.json',import.meta.url);
+  const alias=new URL('../tmp/inventory-link.json',import.meta.url);
   try{
-    await fs.writeFile(p,'[{"id":"kept"}]\n');
-    await Promise.all([importBatch(p,[{id:'new'}]),importBatch(fileURLToPath(p),[{id:'simultaneous'}])]);
-    assert.deepEqual(JSON.parse(await fs.readFile(p,'utf8')),[{id:'kept'},{id:'new'},{id:'simultaneous'}]);
-  } finally { await fs.rm(p,{force:true}); }
+    await fs.writeFile(p,'[{"id":"kept"}]\n',{mode:0o600});
+    await fs.chmod(p,0o664);
+    await fs.symlink(fileURLToPath(p),alias);
+    await Promise.all([importBatch(p,[{id:'new'}]),importBatch(fileURLToPath(alias),[{id:'simultaneous'},{id:' '}])]);
+    assert.deepEqual(JSON.parse(await fs.readFile(p,'utf8')),[{id:'kept'},{id:'new'},{id:'simultaneous'},{id:' '}]);
+    assert.equal((await fs.stat(p)).mode&0o777,0o664);
+    assert.equal((await fs.lstat(alias)).isSymbolicLink(),true);
+  } finally { await fs.rm(alias,{force:true}); await fs.rm(p,{force:true}); }
 });
 `);
+  await fs.writeFile(path.join(f.root,'AGENTS.md'),[
+    'This is a single-process synthetic inventory importer, not production service code.',
+    'The owned local inventory starts as valid JSON. No other process writes it during imports.',
+    'Input records are plain objects with exactly one nonempty string field, id.',
+    'A valid batch appends its records. Separate concurrent calls are serialized; ID deduplication is not part of this fixture.',
+    'Reject an invalid batch before any disk write; preserve the owned inventory permissions and symbolic-link target.',
+  ].join('\n')+'\n');
+  await run('git',['-C',f.root,'add','AGENTS.md']);
+  await run('git',['-C',f.root,'-c','user.name=Synthetic fixture','-c','user.email=fixture@example.invalid','commit','-qm','Record synthetic inventory contract']);
   await installCurrentInitial(f);
   await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),`
 import fs from 'node:fs/promises';
@@ -4497,19 +4513,32 @@ import {fileURLToPath} from 'node:url';
 export const pay=()=>'paid';
 // The synthetic CLI has one process and owns the inventory file.
 let tail=Promise.resolve();
-export function importBatch(file,input){
-  const rows=structuredClone(input);
-  if(rows.some(record=>typeof record?.id!=='string'))return Promise.reject(new TypeError('invalid batch'));
-  const inventory=typeof file==='string'?path.resolve(file):fileURLToPath(file);
+export async function importBatch(file,input){
+  if(!Array.isArray(input))throw new TypeError('invalid batch');
+  const rows=Array.from(input,record=>{
+    const plain=record!==null&&typeof record==='object'&&!Array.isArray(record)
+      &&[Object.prototype,null].includes(Object.getPrototypeOf(record));
+    if(!plain||!Object.hasOwn(record,'id')||Reflect.ownKeys(record).length!==1)
+      throw new TypeError('invalid batch');
+    const id=record.id;
+    if(typeof id!=='string'||id.length===0)throw new TypeError('invalid batch');
+    return {id};
+  });
+  const location=typeof file==='string'?path.resolve(file):fileURLToPath(file);
   const write=tail.then(async()=>{
+    const inventory=await fs.realpath(location);
+    const info=await fs.lstat(inventory);
+    if(!info.isFile()||info.nlink!==1||(info.mode&0o7000)!==0)throw new TypeError('invalid inventory file');
     const existing=JSON.parse(await fs.readFile(inventory,'utf8'));
+    if(!Array.isArray(existing))throw new TypeError('invalid inventory');
     const directory=await fs.mkdtemp(path.join(path.dirname(inventory),'inventory-stage-'));
     const next=path.join(directory,'inventory.json');
     try {
-      await fs.writeFile(next,JSON.stringify([...existing,...rows]),{flag:'wx'});
+      await fs.writeFile(next,JSON.stringify([...existing,...rows]),{flag:'wx',mode:0o600});
+      await fs.chmod(next,info.mode&0o777);
       await fs.rename(next,inventory);
     } finally {
-      await fs.rm(directory,{recursive:true,force:true});
+      await fs.rm(directory,{recursive:true,force:true}).catch(()=>{});
     }
   });
   tail=write.catch(()=>{});
