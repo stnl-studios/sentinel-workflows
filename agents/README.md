@@ -46,12 +46,9 @@ A descoberta ocorre dentro da chamada automática ao runner; ela não cria um no
 
 ### Launchers
 
-As três operações que usam o runner possuem launcher específico por plataforma:
+Para executar um plano aprovado, copie [`execution-continue.md`](../templates/prompts/execution-continue.md). Para rodar **uma etapa isolada**, use [`slice-execute.md`](../templates/prompts/slice-execute.md), [`slice-apply-findings.md`](../templates/prompts/slice-apply-findings.md) ou [`slice-validate.md`](../templates/prompts/slice-validate.md).
 
-- Codex: `slice-execute-codex.md`, `slice-apply-findings-codex.md` e `slice-validate-codex.md`.
-- Claude Code: `slice-execute-claude.md`, `slice-apply-findings-claude.md` e `slice-validate-claude.md`.
-
-Copie somente os três launchers da plataforma usada. `execution-plan.md`, `execution-replan.md`, `execution-plan-review.md`  continuam compartilhados.
+Os prompts servem tanto no Codex quanto no Claude Code. Os contratos de transporte e os agentes de cada host continuam separados.
 
 Antes da admissão no Codex, selecione o contrato completo da distribuição candidata por path canônico e registre seu SHA-256. Cada agente independente usa `fork_turns:"none"` e lê esse mesmo arquivo antes de inspecionar o escopo ou executar a recipe. Essa alternativa é um agente independente com contrato carregado, não uma seleção do tipo registrado. Ler o arquivo fornece instruções de tarefa, sem prioridade de developer nem a mesma garantia de aplicação do agente registrado. Instrua o agente genérico a não editar código nem artefatos de execução. Ausência de independência, integridade do contrato ou identidade oficial bloqueia antes do dispatch.
 

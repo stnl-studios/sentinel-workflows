@@ -28,30 +28,54 @@ async function change(root, name, transform) {
   await fs.writeFile(file, transform(await fs.readFile(file, 'utf8')));
 }
 
-test('every human launcher is a compact registered entry with matching platform pairs', async (t) => {
+test('every human launcher is a compact registered entry shared across hosts', async (t) => {
   const root = await fixture(t);
   const result = check(root);
   assert.equal(result.status, 0, result.stderr);
   const files = (await fs.readdir(root)).filter((name) => name.endsWith('.md'));
-  assert.equal(files.length, 17);
+  assert.equal(files.length, 15);
   for (const name of files) assert.ok((await fs.readFile(path.join(root, name), 'utf8')).split('\n').length <= 9, name);
 });
 
 for (const [label, name, transform] of [
   ['wrong skill', 'execution-plan.md', (text) => text.replace('stnl-execution-planner', 'stnl-plan-reviewer')],
   ['wrong operation', 'execution-plan.md', (text) => text.replace('OPERATION=PLAN', 'OPERATION=REPLAN')],
-  ['missing slice', 'slice-execute-codex.md', (text) => text.replace('SLICE={{SLICE}}\n', '')],
-  ['benchmark parameter', 'slice-execute-codex.md', (text) => text.replace('SLICE={{SLICE}}', 'SLICE={{SLICE}}\nBENCHMARK_SEQUENCE={{BENCHMARK_SEQUENCE}}')],
+  ['missing slice', 'slice-execute.md', (text) => text.replace('SLICE={{SLICE}}\n', '')],
+  ['benchmark parameter', 'slice-execute.md', (text) => text.replace('SLICE={{SLICE}}', 'SLICE={{SLICE}}\nBENCHMARK_SEQUENCE={{BENCHMARK_SEQUENCE}}')],
   ['helper procedure', 'execution-plan.md', (text) => text.replace('Contexto adicional (opcional):', 'node __SERIALIZER__\n\nContexto adicional (opcional):')],
   ['extra prose', 'spec-init.md', (text) => text.replace('Contexto adicional (opcional):', 'Execute o publisher.\n\nContexto adicional (opcional):')],
   ['unknown placeholder', 'execution-plan-review.md', (text) => text.replace('SPEC_PATH={{SPEC_PATH}}', 'SPEC_PATH={{UNKNOWN}}')],
-  ['platform divergence', 'slice-validate-claude.md', (text) => text.replace('SLICE={{SLICE}}', 'SLICE=01')],
+  ['invalid slice selector', 'slice-validate.md', (text) => text.replace('SLICE={{SLICE}}', 'SLICE=01')],
 ]) {
   test(`rejects ${label}`, async (t) => {
     const root = await fixture(t);
     await change(root, name, transform);
     const result = check(root);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /CONTRACT_ERROR\[L004_INPUTS\]|CONTRACT_ERROR\[L018_PLATFORM_EQUIVALENCE\]/u);
+    assert.match(result.stderr, /CONTRACT_ERROR\[L004_INPUTS\]|CONTRACT_ERROR\[L020_CONTINUATION\]/u);
   });
 }
+
+for (const [label, transform] of [
+  ['isolated operation', (text) => text.replace('SPEC_PATH=', 'OPERATION=EXECUTE_SLICE\nSPEC_PATH=')],
+  ['host-specific helper', (text) => text.replace('Leia o Plan', 'Use `stnl-slice-executor`.\nLeia o Plan')],
+  ['missing saved-handle protection', (text) => text.replace('handle pendente', 'etapa anterior')],
+  ['missing independent validation', (text) => text.replace('validação formal independente', 'check de implementação')],
+  ['missing close boundary', (text) => text.replace('Pare antes do CLOSE', 'Execute o CLOSE')],
+]) {
+  test(`continuation rejects ${label}`, async (t) => {
+    const root = await fixture(t);
+    await change(root, 'execution-continue.md', transform);
+    const result = check(root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /CONTRACT_ERROR\[L020_CONTINUATION\]/u);
+  });
+}
+
+test('retired host duplicate fails registry validation', async (t) => {
+  const root = await fixture(t);
+  await fs.copyFile(path.join(root, 'slice-execute.md'), path.join(root, 'slice-execute-codex.md'));
+  const result = check(root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /CONTRACT_ERROR\[L001_REGISTRY\]/u);
+});
