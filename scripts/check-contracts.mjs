@@ -393,7 +393,7 @@ function checkRunnerContract(contract, readmeFile, platform) {
   requirePattern(contract, /nunca o reverta automaticamente/iu, "R005_READ_ONLY", "runner may automatically revert workspace effects");
 
   const readme = read(readmeFile, "R002_REGISTRY");
-  for (const launcher of ["slice-execute-codex.md", "slice-execute-claude.md", "slice-apply-findings-codex.md", "slice-apply-findings-claude.md", "slice-validate-codex.md", "slice-validate-claude.md"]) {
+  for (const launcher of ["execution-continue.md", "slice-execute.md", "slice-apply-findings.md", "slice-validate.md"]) {
     if (!readme.includes(launcher)) reject("R012_README", `runner README omits launcher: ${launcher}`);
   }
   forbidPattern(readme, /stnl-execution-closer|OPERATION=CLOSE|EXECUTION_(?:APPROVED|BLOCKED)/u, "R012_README", "README retains the removed execution closer contract");
@@ -477,12 +477,9 @@ const launcherSpecs = {
   "execution-plan": ["stnl-execution-planner", "OPERATION", "PLAN", ["SPEC_PATH"]],
   "execution-replan": ["stnl-execution-planner", "OPERATION", "REPLAN", ["SPEC_PATH", "REPLAN_REASON"]],
   "execution-plan-review": ["stnl-plan-reviewer", "OPERATION", "REVIEW_PLAN", ["SPEC_PATH"]],
-  "slice-execute-codex": ["stnl-slice-executor", "OPERATION", "EXECUTE_SLICE", ["SPEC_PATH", "SLICE"]],
-  "slice-execute-claude": ["stnl-slice-executor", "OPERATION", "EXECUTE_SLICE", ["SPEC_PATH", "SLICE"]],
-  "slice-apply-findings-codex": ["stnl-slice-executor", "OPERATION", "APPLY_FINDINGS", ["SPEC_PATH", "SLICE"]],
-  "slice-apply-findings-claude": ["stnl-slice-executor", "OPERATION", "APPLY_FINDINGS", ["SPEC_PATH", "SLICE"]],
-  "slice-validate-codex": ["stnl-slice-quality-manager", "OPERATION", "VALIDATE_SLICE", ["SPEC_PATH", "SLICE"]],
-  "slice-validate-claude": ["stnl-slice-quality-manager", "OPERATION", "VALIDATE_SLICE", ["SPEC_PATH", "SLICE"]],
+  "slice-execute": ["stnl-slice-executor", "OPERATION", "EXECUTE_SLICE", ["SPEC_PATH", "SLICE"]],
+  "slice-apply-findings": ["stnl-slice-executor", "OPERATION", "APPLY_FINDINGS", ["SPEC_PATH", "SLICE"]],
+  "slice-validate": ["stnl-slice-quality-manager", "OPERATION", "VALIDATE_SLICE", ["SPEC_PATH", "SLICE"]],
 };
 
 function parseLauncher(file, spec) {
@@ -506,13 +503,19 @@ function checkLaunchers(root) {
   const actual = Object.fromEntries(fs.readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".md") && entry.name !== ".DS_Store" && !entry.name.startsWith("._"))
     .map((entry) => [entry.name.slice(0, -3), path.join(root, entry.name)]));
-  if (!keysEqual(actual, launcherSpecs)) reject("L001_REGISTRY", `launcher registry mismatch; actual=${JSON.stringify(Object.keys(actual).sort())}`);
+  const expected = {...launcherSpecs, "execution-continue": null};
+  if (!keysEqual(actual, expected)) reject("L001_REGISTRY", `launcher registry mismatch; actual=${JSON.stringify(Object.keys(actual).sort())}`);
   for (const [name, spec] of Object.entries(launcherSpecs)) parseLauncher(actual[name], spec);
-  for (const operation of ["execute", "apply-findings", "validate"]) {
-    const codex = read(actual[`slice-${operation}-codex`]);
-    const claude = read(actual[`slice-${operation}-claude`]);
-    if (codex !== claude) reject("L018_PLATFORM_EQUIVALENCE", `${operation}: human launchers diverge across platforms`);
-  }
+  const continuation = read(actual["execution-continue"], "L001_REGISTRY");
+  const category = "L020_CONTINUATION";
+  const placeholders = continuation.match(/\{\{[^}]+\}\}/gu) ?? [];
+  if (placeholders.length !== 1 || placeholders[0] !== "{{SPEC_PATH}}" || continuation.trimEnd().split("\n").length > 8)
+    reject(category, "continuation must stay compact with only SPEC_PATH as an input");
+  forbidPattern(continuation, /^(?:Use `stnl-|OPERATION=|SLICE=|MODE=)/mu, category, "continuation is not an isolated operation");
+  requirePattern(continuation, /^Continue a execução já aprovada[^\n]*agente principal\.\nSPEC_PATH=\{\{SPEC_PATH\}\}$/mu, category, "continuation needs the approved coordinator request");
+  requirePattern(continuation, /estado salvo[^\n]*handle pendente[^\n]*não abra outra nem repita etapas com prova válida/u, category, "continuation must preserve pending ownership and valid evidence");
+  requirePattern(continuation, /validação formal independente[^\n]*sem pedir confirmação[^\n]*não trate o check de implementação como PASS formal/u, category, "continuation must coordinate independent validation without redundant confirmation");
+  requirePattern(continuation, /Runbook[^\n]*após COMPLETE[^\n]*Pare antes do CLOSE[^\n]*bloqueio real[^\n]*Não execute RECONCILE nem merge/u, category, "continuation must preserve the QA handoff and explicit boundaries");
 }
 
 function checkRepository(root) {

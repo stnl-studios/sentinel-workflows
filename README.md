@@ -91,8 +91,8 @@ O instalador planeja e lê o pacote selecionado antes da primeira gravação. Se
 
 1. Inicie uma conversa nova no Codex ou Claude Code.
 2. Escolha a operação que corresponde ao handoff atual. Para um trabalho novo, comece com `stnl-spec-lifecycle-manager` e informe o caminho da SPEC e a fonte dos requisitos.
-3. Aprove o Plan e as Tasks finais e autorize a execução. O principal coordena uma operação por vez e segue os handoffs; os [templates de prompt por operação](templates/prompts/) continuam disponíveis para pedidos limitados a uma etapa.
-4. Para retomar após interrupção, diga “continue” ([exemplo de pedido ao principal](docs/workflow-continue-example.md)). O agente lê os documentos aprovados, inspeciona o estado atual e recupera a operação pendente sem repetir efeitos ou provas já capturadas. Se a autoridade estiver ausente ou ambígua, ele pede somente a decisão necessária. “Continue” não autoriza CLOSE.
+3. Aprove o Plan e as Tasks finais e autorize a execução. Copie [Executar plano aprovado](templates/prompts/execution-continue.md) e informe o caminho da SPEC. O agente principal segue implementação e validação formal sem pedir confirmação entre etapas autorizadas. Use os [prompts de operação](templates/prompts/) só quando quiser rodar uma etapa isolada.
+4. Para retomar após interrupção, use o mesmo prompt de continuidade ([guia](docs/workflow-continue-example.md)). O agente lê os documentos aprovados, inspeciona o estado atual e recupera a operação pendente sem repetir efeitos ou provas já capturadas. Se a autoridade estiver ausente ou ambígua, ele pede somente a decisão necessária. “Continue” não autoriza CLOSE.
 5. Nos rascunhos novos, mantenha um único `plan.md` e `tasks.md` editáveis ao lado da SPEC. Rascunhos legados registrados continuam nos caminhos retornados pelo Sentinel; não crie cópias. Os controles técnicos ficam separados, e a aprovação vale para a captura exata apresentada na revisão. Repetir PLAN retoma a única preparação registrada; repetir create não sobrescreve o rascunho. Para corrigir uma captura, revise preserva o histórico e exige nova captura e aprovação. Preparações legadas múltiplas não são apagadas nem escolhidas por inferência.
 
 Exemplo ilustrativo: para adicionar histórico de compras, primeiro defina quem pode consultar quais compras e os critérios de aceite. Conforme o repositório real, o planner pode dividir o trabalho em slices seriais, como acesso a dados e apresentação. Revise o plano completo antes de ativá-lo, execute uma slice selecionada e obtenha um resultado de validação formal separado. Esses artefatos são exemplos; nem todo produto precisa dessas slices.
@@ -113,7 +113,7 @@ O runner faz parte do handoff da operação. Não existe uma etapa manual separa
 | `skills/workflows/` | Sete skills de workflow, orientações por operação e recursos de runtime |
 | `skills/domains/` | Sete guias técnicos de qualidade por domínio |
 | `agents/` | Definições de agents nativos para Codex e Claude Code e seu guia |
-| `templates/prompts/` | Prompts curtos para operações explícitas |
+| `templates/prompts/` | Continuidade do plano aprovado e prompts para operações isoladas |
 | `scripts/sentinel-install.mjs` | Instalação global, prévia e seleção de cliente |
 | `integrations/` | Helpers de descoberta dos clientes no checkout; não são instalados como etapas de workflow |
 | `benchmarks/` | Ferramenta independente para avaliar fluxos em um workspace isolado; não é incluída nos pacotes dos clientes |

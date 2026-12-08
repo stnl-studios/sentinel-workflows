@@ -71,12 +71,16 @@ test('public instructions distinguish continuation from lifecycle RESUME and CLO
   const lifecycle = await read('skills/workflows/stnl-spec-lifecycle-manager/SKILL.md');
   assert.match(lifecycle, /“continue” does not itself authorize CLOSE/u);
   assert.match(lifecycle, /it is not MODE=RESUME/u);
-  const prompt = await read('docs/workflow-continue-example.md');
-  assert.match(prompt, /handle existente/u);
+  const prompt = await read('templates/prompts/execution-continue.md');
+  const guide = await read('docs/workflow-continue-example.md');
+  assert.match(readme, /templates\/prompts\/execution-continue\.md/u);
+  assert.match(guide, /templates\/prompts\/execution-continue\.md/u);
+  assert.match(prompt, /handle pendente/u);
+  assert.match(prompt, /validação formal independente/u);
   assert.match(prompt, /Pare antes do CLOSE/u);
-  assert.match(prompt, /não prova que ele encerrou/u);
-  assert.match(prompt, /Import results JSON/u);
-  assert.match(prompt, /A importação não executa testes nem altera o aceite com evidência/u);
+  assert.match(guide, /não prova que ele encerrou/u);
+  assert.match(guide, /Import results JSON/u);
+  assert.match(guide, /A importação não executa testes nem altera o aceite com evidência/u);
 });
 
 test('the existing producer can retain an exact final-QA observation without importing or rerunning a rejected batch', async (t) => {

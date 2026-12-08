@@ -1,11 +1,6 @@
 # Exemplo de pedido de continuidade
 
-Este é um pedido ao agente principal para coordenar operações existentes, não um launcher ou uma operação nova do runtime.
-
-Continue a execução já aprovada deste trabalho.
-SPEC_PATH={{SPEC_PATH}}
-
-Leia Plan/Tasks aprovados e inspecione o estado atual. Recupere qualquer operação pendente pelo handle existente antes de seguir o handoff. Mantenha validação independente e os limites de correção. Solicite julgamento terminal explícito somente quando exigido pelo fluxo. Pare antes do CLOSE e em decisões materiais, permissões ou bloqueios reais. Não execute RECONCILE, merge ou mudanças de escopo por inferência.
+Copie [`execution-continue.md`](../templates/prompts/execution-continue.md) no chat que coordena as slices e substitua `{{SPEC_PATH}}` pelo caminho real. É um pedido ao agente principal para continuar o plano aprovado, não uma operação nova do runtime.
 
 ## Três chats, um estado salvo
 
@@ -37,7 +32,7 @@ Quando só a SPEC e os Plan/Tasks canônicos estão disponíveis, o coordenador 
 
 **Prova portátil opcional, gerenciada pelo operador.** Se houver um emissor de aprovações configurado, `preparation-draft.mjs export-approval --spec-path SPEC_PATH --candidate-execution-root ROOT --repository-id ID` fornece o enunciado e os bytes a assinar de uma aprovação inicial canônica já registrada, antes da publicação. O emissor autorizado valida a origem da decisão e assina os bytes com Ed25519; o Sentinel não cria chaves, não assina e não publica automaticamente. O envelope tem os campos `statement` e `signature` (assinatura em base64url). Na recuperação, passe `--portable-proof-file FILE --repository-id ID --trusted-key-file FILE --trusted-key-sha256 sha256:HEX`. ID e pin de SHA-256 da chave pública SPKI DER precisam vir da política confiável local, nunca do checkout, do envelope ou da escolha autônoma do agente. O arquivo da chave pública deve estar fora do checkout. Sem uma política confiável já fornecida, não invente uma: use o caminho de nova aprovação. A assinatura sozinha não basta; os requisitos, os arquivos editáveis e os arquivos revisados da nova captura têm de coincidir. Uma aprovação recuperada não transfere PASS, estado de execução ou orçamento histórico.
 
-Os [prompts de operação](../templates/prompts/) são formulários curtos: substitua os campos obrigatórios pelos dados reais e remova o contexto opcional se não usar. Para retomar execução aprovada, use o exemplo acima, não o formulário documental `MODE=RESUME`.
+Os [prompts de operação](../templates/prompts/) são formulários curtos: substitua os campos obrigatórios pelos dados reais e remova o contexto opcional se não usar. Para retomar execução aprovada, use o prompt de continuidade acima, não o formulário documental `MODE=RESUME`.
 
 No HTML do Runbook, **Import results JSON** importa resultados para os cenários da mesma versão do HTML. Quando a geração incluir resultados atuais do QA final, **Download results JSON** exporta esse arquivo. Se o HTML rejeitar um arquivo de outra versão, use o par HTML/JSON da mesma geração. A importação não executa testes nem altera o aceite com evidência.
 
