@@ -6,8 +6,10 @@ import {createHash,randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {assertPreparationCandidate,preparePlanCandidate} from './prepare-plan-candidate.mjs';
 import {inspectCurrentExecution} from './execution-current-reader.mjs';
+import {canonicalPreparationInventory} from './execution-preparation-current.mjs';
 import {serializePlanPathClaims} from './serialize-plan-paths.mjs';
 import {resolveCurrentExecutionContext} from './execution-workspace.mjs';
+import {portablePlanApprovalBytes,verifyPortablePlanApproval,verifyPortablePlanSource} from './portable-plan-approval.mjs';
 import {captureExecutionTree,readOwnedFile,writeNew,parseStrictJson,withExecutionPublicationLock,assertNoPendingExecutionPublication,syncLockParent,preparationRegistryPath,validatePreparationRegistry,persistAllocation} from './execution-publication.mjs';
 const artifact=name=>/^(?:plan|tasks)\.md$|^(?:plans|tasks)\/slice-[0-9]{2,}\.md$/u.test(name);
 const hash=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
@@ -322,13 +324,203 @@ async function copy(files,root,scratch,{editableSource=null}={}){
 }
 async function draftBinding(owned,{allowInitializing=false}={}){
  const binding=await read(await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root}));
- const keys=['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath',...(binding.initializing===true?['initializing']:[]),...(binding.layout===specLayout?['layout',...(binding.rollbackPredecessor?['rollbackPredecessor']:[])]:[])];
+ const keys=['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath',...(binding.initializing===true?['initializing']:[]),...(binding.layout===specLayout?['layout',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])];
+ if(binding.resumeDecisionSha256!==undefined&&(!/^sha256:[a-f0-9]{64}$/u.test(binding.resumeDecisionSha256)||binding.rollbackPredecessor||binding.initializing||owned.marker.operation!=='PLAN'))fail('Invalid canonical recovery binding');
  if(binding.initializing===true&&!allowInitializing)fail('Draft initialization is incomplete; retry create before editing or capture');
  if(!equal(Object.keys(binding).sort(),keys.sort())||binding.format!=='stnl-editable-draft-v1'
   ||binding.draftRoot!==(binding.layout===specLayout?specDraftRoot(owned):((await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root})).endsWith('.draft.owner.json')?draftPath(owned):legacyDraftPath(owned)))||binding.candidateExecutionRoot!==owned.root||binding.specPath!==owned.marker.specPath
   ||!equal(binding.draftIdentity,await directoryIdentity(binding.draftRoot)))fail('Draft allocation or physical identity differs');
  if(binding.layout===specLayout)await specClaim(owned);
  return binding;
+}
+// Cross-checkout recovery deliberately starts without execution authority. It
+// identifies the canonical authored bytes, not an old PASS or a user decision.
+async function inspectCanonicalDraftRecoveryInternal({specPath,filesystemContext=null},checkLocalOwner){
+ const {workspace,context}=await resolveCurrentExecutionContext(specPath,{filesystemContext});
+ const root=path.dirname(workspace.authorityPath),relative=path.relative(context.productRoot,workspace.authorityPath);
+ if(root===context.productRoot||path.isAbsolute(relative)||relative==='..'||relative.startsWith('..'+path.sep))
+  fail('Recovery requires a dedicated SPEC directory inside the project');
+ const knownSpecNames=/^(?:feature_spec|spec|requirements)(?:[-_][0-9]+)?\.md$/iu;
+ const names=await fs.readdir(root);
+ if(names.some(name=>knownSpecNames.test(name)&&name!==path.basename(workspace.authorityPath)))
+  fail('Multiple SPEC documents share the recovery directory');
+ const current=await inspectCurrentExecution(workspace.authorityPath);
+ if(current.state!=='NO_EXECUTION'||await lstatMaybe(workspace.executionRoot))
+  fail('Existing execution requires the current continuation path');
+ if(checkLocalOwner){
+  const registryPath=await preparationRegistryPath(workspace);
+  if(await lstatMaybe(registryPath)){
+   const registry=validatePreparationRegistry(await read(registryPath),workspace);
+   if(registry.allocations.length>1)fail('Multiple local preparations exist; use their existing continuation');
+   const local=registry.allocations[0];
+   if(local){
+    const owned=await assertPreparationCandidate(local.candidate,workspace.authorityPath,{filesystemContext});
+    const options={specPath:workspace.authorityPath,candidateExecutionRoot:owned.root,filesystemContext};
+    const paths=await preparationDraftPaths(options);
+    if(await lstatMaybe(paths.binding)){
+     const binding=await draftBinding(owned,{allowInitializing:true});
+     if(!binding.resumeDecisionSha256){
+      const status=await lstatMaybe(paths.approval)?'REVIEW_EXISTING_LOCAL_DRAFT':
+        await lstatMaybe(paths.capture)?'APPROVE_EXISTING_LOCAL_CAPTURE':'CONTINUE_EXISTING_LOCAL_DRAFT';
+      return {status,candidateExecutionRoot:owned.root,executionAuthority:false};
+     }
+    }
+   }
+  }
+ }
+ const files=await canonicalArtifacts(root);
+ const expected=files.has('plan.md')?canonicalPreparationInventory(files.get('plan.md')):['plan.md','tasks.md'];
+ const missing=expected.filter(name=>!files.has(name));
+ if(missing.length)throw Object.assign(new Error('Missing canonical inputs: '+missing.join(', ')),
+  {code:'CANONICAL_INPUT_MISSING',missing});
+ if(files.size!==expected.length)fail('Canonical Plan/Task inventory does not match the serial plan');
+ const documentaryIds={};
+ for(const name of expected.filter(name=>name.startsWith('plans/'))){
+  const leaf=name.slice(6),values=[name,'tasks/'+leaf].flatMap(file=>[...files.get(file).toString('utf8').matchAll(/^- Delivery ID: ([^\r\n]+)$/gmu)].map(match=>match[1]));
+  const ids=[...new Set(values.filter(value=>value!=='runtime'))];
+  if(values.length>2||ids.length>1||ids.some(id=>!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(id))
+    ||ids.some(id=>Object.values(documentaryIds).includes(id)))fail('Canonical delivery identities disagree or are duplicated');
+  if(ids.length)documentaryIds[leaf]=ids[0];
+ }
+ const authoredArtifacts=sourceManifest(files),requirementsAuthority=current.requirementsAuthority;
+ const final=await inspectCurrentExecution(workspace.authorityPath);
+ if(final.state!=='NO_EXECUTION'||final.requirementsAuthority!==requirementsAuthority
+   ||!equal(authoredArtifacts,sourceManifest(await canonicalArtifacts(root))))
+  fail('Canonical inputs changed during inspection');
+ const basis={format:'stnl-canonical-draft-recovery-v1',specPath:relative.split(path.sep).join('/'),
+  requirementsAuthority,authoredArtifacts};
+ return {status:'CANONICAL_DRAFT_RECOVERY',...basis,documentaryIds,decisionSha256:hash(json(basis)),
+  historicalApproval:'unverified',formalStatus:'not-established',executionAuthority:false};
+}
+export const inspectCanonicalDraftRecovery=options=>inspectCanonicalDraftRecoveryInternal(options,true);
+function portabilityScope(repositoryId,source){
+ return {repositoryId,specPath:source.specPath,requirementsAuthority:source.requirementsAuthority,
+  authoredArtifacts:source.authoredArtifacts};
+}
+// Export only a reviewable statement. No key generation, signing, or upload.
+export async function exportPortableDraftApproval(options){
+ const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,options);
+ return withExecutionPublicationLock(owned.workspace,async()=>{
+  const capture=await assertPreparationDraftApproval(options,{required:true});
+  const {bytes}=await readOwnedFile(capture.snapshotPath);
+  if(hash(bytes)!==capture.captureSha256)fail('Approved capture changed during export');
+  const captured=parseStrictJson(bytes.toString('utf8'));
+  if(captured.layout!==specLayout||owned.marker.operation!=='PLAN')fail('Only the canonical Initial capture can be exported');
+  const inspected=await inspectCanonicalDraftRecoveryInternal(options,false);
+  if(!equal(captured.sourceArtifacts,inspected.authoredArtifacts)||captured.requirementsAuthority!==inspected.requirementsAuthority)
+   fail('Canonical inputs changed since the original approved capture');
+  const artifacts=new Map(captured.artifacts.map(item=>[item.path,item]));
+  const ids={};
+  for(const entry of captured.artifacts)if(entry.path.startsWith('plans/')){
+   const leaf=entry.path.slice(6),task=artifacts.get('tasks/'+leaf),idPattern=/^- Delivery ID: ([a-f0-9-]{36})$/mu;
+   const id=entry.utf8.match(idPattern)?.[1];
+   if(!id||task?.utf8.match(idPattern)?.[1]!==id||owned.marker.deliveryIds[leaf]!==id)
+    fail('Reviewed delivery identity differs from the original allocation');
+   ids[leaf]=id;
+  }
+  const statement={format:'stnl-portable-plan-approval-v1',decision:'approved',captureSha256:capture.captureSha256,
+   deliveryIds:ids,...portabilityScope(options.repositoryId,inspected),
+   reviewedArtifacts:captured.artifacts.map(({path,sha256})=>({path,sha256}))};
+  return {statement,signingBytesBase64:portablePlanApprovalBytes(statement).toString('base64'),executionAuthority:false};
+ });
+}
+async function finishCanonicalRecovery(options,inspected,capture,alreadyCaptured){
+ const paths=await preparationDraftPaths(options);
+ await finishLinkedDraftBinding(paths.approval);
+ if(await lstatMaybe(paths.approval)) {
+  await assertPreparationDraftApproval(options,{required:true});
+  return {...capture,status:'AWAITING_INDEPENDENT_REVIEW',executionAuthority:false,reused:true};
+ }
+ const proof=options.portableApproval;
+ const expectedBinding={...portabilityScope(proof?.repositoryId,inspected),
+  reviewedArtifacts:capture.artifacts.map(({path,sha256})=>({path,sha256}))};
+ let portable=verifyPortablePlanApproval({...proof,expectedBinding});
+ if(portable.status==='verified'){
+  const ids=proof.envelope.statement.deliveryIds;
+  const validIds=capture.artifacts.filter(item=>item.path.startsWith('plans/')).every(item=>
+   item.utf8.match(/^- Delivery ID: (.+)$/mu)?.[1]===ids[item.path.slice(6)]);
+  if(!validIds)portable={status:'unverified',reason:'binding-mismatch'};
+ }
+ if(portable.status==='verified'){
+  const result=await approvePreparationDraftLocked({...options,approvedCaptureSha256:capture.captureSha256});
+  return {...result,historicalApproval:'verified',originalCaptureSha256:portable.captureSha256};
+ }
+ return {...capture,status:'AWAITING_USER_APPROVAL',executionAuthority:false,
+  historicalApproval:'unverified',approvalReason:portable.reason,...(alreadyCaptured?{reused:true}:{})};
+}
+export async function captureCanonicalDraftRecovery(options){
+ if(typeof options.expectedResumeDecisionSha256!=='string')fail('Explicit recovery inspection digest is required');
+ const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,options);
+ if(owned.marker.operation!=='PLAN'||owned.marker.expectedActivationId!==null)
+  fail('Recovery requires an absent-target preparation, not a REPLAN');
+ return withExecutionPublicationLock(owned.workspace,async()=>{
+  const inspected=await inspectCanonicalDraftRecoveryInternal(options,false);
+  if(inspected.decisionSha256!==options.expectedResumeDecisionSha256)fail('Canonical recovery inputs changed since inspection');
+  const paths=await preparationDraftPaths(options),root=specDraftRoot(owned);
+  if(path.dirname(paths.binding)!==path.dirname(owned.root)+'-drafts')fail('Legacy draft must use its existing continuation');
+  await assertNoPendingExecutionPublication(owned.workspace);
+  const resumeRecord=owned.root+'.resume.json',resumeBasis={format:'stnl-canonical-recovery-owner-v1',
+   specPath:owned.marker.specPath,decisionSha256:inspected.decisionSha256,allocationId:owned.marker.allocationId,
+   candidate:owned.root,candidateIdentity:owned.marker.candidateIdentity};
+  await finishLinkedDraftBinding(resumeRecord);
+  const registered=await lstatMaybe(resumeRecord);
+  const resumeBytes=json(resumeBasis);
+  if(registered&&!(await readOwnedFile(resumeRecord)).bytes.equals(resumeBytes))
+   fail('Recovery allocation does not match the inspected inputs');
+  const retireResumeRecord=async()=>{
+   const current=await readOwnedFile(resumeRecord);
+   if(!current.bytes.equals(resumeBytes)||!equal(current.identity,identity(await fs.lstat(resumeRecord))))
+    fail('Recovery allocation changed before cleanup');
+   await fs.unlink(resumeRecord);
+   await syncLockParent(path.dirname(resumeRecord));
+  };
+  if(await lstatMaybe(paths.binding)){
+   await finishLinkedDraftBinding(paths.binding);
+   const prior=await draftBinding(owned);
+   if(prior.layout!==specLayout||prior.draftRoot!==root||prior.resumeDecisionSha256!==inspected.decisionSha256)
+    fail('Existing draft is not the canonical recovery source');
+   if(registered)await retireResumeRecord();
+   await finishLinkedDraftBinding(paths.capture);
+   if(await lstatMaybe(paths.capture)){
+    const capture=await assertDraftCapture(options);
+    return finishCanonicalRecovery(options,inspected,capture,true);
+   }
+  }else{
+   const controls=path.dirname(paths.binding);
+   if(!registered&&(await lstatMaybe(specClaimPath(owned))||await lstatMaybe(controls)))
+    fail('Existing local draft claim or history must be recovered, not replaced');
+   if((await artifactsAt(owned.root,{technical:true})).size!==0)
+    fail('Recovery cannot take over another authored preparation');
+   if(!registered)await publishDraftBinding(resumeRecord,resumeBytes);
+   const draftIdentity=await specClaim(owned,{create:true});
+   try{await fs.mkdir(controls,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
+   await directoryIdentity(controls);
+   await publishDraftBinding(paths.binding,json({format:'stnl-editable-draft-v1',layout:specLayout,
+    draftRoot:root,draftIdentity,candidateExecutionRoot:owned.root,specPath:owned.marker.specPath,
+    resumeDecisionSha256:inspected.decisionSha256}));
+   await retireResumeRecord();
+  }
+  const rechecked=await inspectCanonicalDraftRecoveryInternal(options,false);
+  if(rechecked.decisionSha256!==inspected.decisionSha256)fail('Canonical recovery inputs changed before capture');
+  const proof=options.portableApproval;
+  const source=verifyPortablePlanSource({...proof,expectedBinding:portabilityScope(proof?.repositoryId,inspected)});
+  // Documentary UUIDs preserve slice names, not authority. Signed UUIDs can
+  // fill placeholders; compare the exact normalized bytes before approval.
+  const known=owned.marker.deliveryIds,documentary=inspected.documentaryIds;
+  const unique=ids=>new Set(Object.values(ids)).size===Object.keys(ids).length;
+  for(const [name,id] of Object.entries(documentary))
+   if(known[name]!==undefined&&known[name]!==id)fail('Previously allocated delivery identity differs from the canonical pair');
+  const localIds={...known,...documentary};
+  if(!unique(localIds))fail('Local delivery identity conflicts with the canonical pair');
+  const signed=source.status==='candidate'?source.deliveryIds:{};
+  const combined={...localIds,...signed};
+  const ids=Object.entries(localIds).every(([name,id])=>combined[name]===id)&&unique(combined)?combined:localIds;
+  if(Object.keys(ids).length>Object.keys(known).length)
+   await persistAllocation(owned.root+'.owner.json',{...owned.marker,deliveryIds:ids});
+  await capturePreparationDraftLocked(options,{expectedSourceArtifacts:inspected.authoredArtifacts,
+   expectedRequirementsAuthority:inspected.requirementsAuthority});
+  return finishCanonicalRecovery(options,inspected,await assertDraftCapture(options),false);
+ });
 }
 export async function createPreparationDraft(options){
  const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,options);
@@ -344,7 +536,7 @@ async function finishLinkedDraftBinding(file){
   !equal(held,await directoryIdentity(parent))||!equal(identity(item),identity(await fs.lstat(stage))))fail('Draft binding stage conflicts with the published binding');
  await fs.unlink(stage);await syncLockParent(parent);
 }
-async function publishDraftBinding(file,bytes){
+async function publishDraftBinding(file,bytes,mode=0o600){
  const parent=path.dirname(file),held=await directoryIdentity(parent),stage=file+'.pending';
  if(await lstatMaybe(stage)){
   const previous=await readOwnedFile(stage);
@@ -352,7 +544,7 @@ async function publishDraftBinding(file,bytes){
     !equal(previous.identity,identity(await fs.lstat(stage))))fail('Draft binding staging bytes differ');
   await fs.unlink(stage);
  }
- const staged=await writeNew(stage,bytes);
+ const staged=await writeNew(stage,bytes,mode);
  if(!equal(held,await directoryIdentity(parent))||!equal(staged.identity,identity(await fs.lstat(stage))))fail('Draft binding staging identity changed');
  await fs.link(stage,file);
  await finishLinkedDraftBinding(file);
@@ -442,14 +634,17 @@ async function assertUncapturedInitialDraft(owned,options){
  if((await inspectCurrentExecution(owned.marker.specPath)).state!=='NO_EXECUTION')
   throw Object.assign(new Error('Initial preparation target is occupied'),{code:'REPLAN_REQUIRED'});
 }
-async function capturePreparationDraftLocked(options){
+async function capturePreparationDraftLocked(options,{expectedSourceArtifacts=null,expectedRequirementsAuthority=null}={}){
  const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,options),binding=await draftBinding(owned);
  if(binding.candidateExecutionRoot!==owned.root||binding.specPath!==owned.marker.specPath)fail('Draft allocation differs');
  // Captures are write-once. A stale capture cannot silently inherit approval.
- try{await fs.lstat(await capturePath(options));fail('Draft already captured; use revise for changes or resume its review/publication');}catch(error){if(error.code!=='ENOENT')throw error;}
+ const captureFile=await capturePath(options);
+ if(binding.resumeDecisionSha256)await finishLinkedDraftBinding(captureFile);
+ try{await fs.lstat(captureFile);fail('Draft already captured; use revise for changes or resume its review/publication');}catch(error){if(error.code!=='ENOENT')throw error;}
  if(owned.marker.operation==='PLAN')await assertUncapturedInitialDraft(owned,options);
  const scratch=writeScratch(owned,await preparationDraftPaths(options));
  const source=await editableArtifacts(binding);
+ if(expectedSourceArtifacts!==null&&!equal(sourceManifest(source),expectedSourceArtifacts))fail('Canonical recovery inputs changed before capture');
  // The editable set is authoritative for this unapproved capture, including removals.
  // Only disposable plan/task copies may be pruned; evidence and foreign paths are untouched.
  const previous=await artifactsAt(owned.root,{technical:true});
@@ -470,6 +665,8 @@ async function capturePreparationDraftLocked(options){
   await copy(prepared.proposal.files,owned.root,scratch);
  }
  const final=await artifactsAt(owned.root,{technical:true});
+ if(expectedRequirementsAuthority!==null&&prepared.authority.requirementsAuthority!==expectedRequirementsAuthority)
+  fail('Canonical recovery requirements changed before capture');
  if(JSON.stringify(manifest(source))!==JSON.stringify(manifest(await editableArtifacts(binding))))fail('Draft changed during capture');
  // A new directory-based draft is never rewritten during capture. The
  // snapshot binds both the unchanged authored source and normalized review
@@ -481,8 +678,10 @@ async function capturePreparationDraftLocked(options){
  }else if(!equal(authored,sourceManifest(await editableArtifacts(binding))))fail('Editable draft changed during capture');
  const snapshot={...binding,format:'stnl-draft-capture-v1',requirementsAuthority:prepared.authority.requirementsAuthority,
   artifacts:manifest(final),...(authored===null?{}:{sourceArtifacts:authored})};
- const bytes=json(snapshot);await writeNew(await capturePath(options),bytes,0o444);
- return {status:'AWAITING_USER_APPROVAL',draftRoot:binding.draftRoot,candidateExecutionRoot:owned.root,captureSha256:hash(bytes),snapshotPath:await capturePath(options),executionAuthority:false};
+ const bytes=json(snapshot);
+ if(binding.resumeDecisionSha256)await publishDraftBinding(captureFile,bytes,0o444);
+ else await writeNew(captureFile,bytes,0o444);
+ return {status:'AWAITING_USER_APPROVAL',draftRoot:binding.draftRoot,candidateExecutionRoot:owned.root,captureSha256:hash(bytes),snapshotPath:captureFile,executionAuthority:false};
 }
 // Explicit revision invalidates approval; prior captures remain byte-exact in technical history.
 // It reuses the same editable workspace, never a published preparation or an active publication.
@@ -541,18 +740,25 @@ async function approvePreparationDraftLocked(options){
  if(typeof options.approvedCaptureSha256!=='string')fail('Explicit approval of the exact capture digest is required');
  const captured=await assertDraftCapture(options);
  if(options.approvedCaptureSha256!==captured.captureSha256)fail('User approved a different capture');
- await writeNew(await approvalPath(options),json({format:'stnl-user-draft-approval-v1',captureSha256:captured.captureSha256}),0o444);
+ const file=await approvalPath(options),bytes=json({format:'stnl-user-draft-approval-v1',captureSha256:captured.captureSha256});
+ if(captured.resumeDecisionSha256){
+  await finishLinkedDraftBinding(file);
+  if(await lstatMaybe(file)){
+   if(!(await readOwnedFile(file)).bytes.equals(bytes))fail('Existing recovery approval differs');
+  }else await publishDraftBinding(file,bytes,0o444);
+ }else await writeNew(file,bytes,0o444);
  return {status:'AWAITING_INDEPENDENT_REVIEW',...captured,executionAuthority:false};
 }
 async function assertDraftCapture(options){
  const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,options);
  const binding=await draftBinding(owned),bytes=(await readOwnedFile(await capturePath(options))).bytes,snapshot=parseStrictJson(bytes.toString('utf8'));
- if(!equal(Object.keys(snapshot).sort(),['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath','requirementsAuthority','artifacts',...(binding.layout===specLayout?['layout','sourceArtifacts',...(binding.rollbackPredecessor?['rollbackPredecessor']:[])]:[])].sort())||!equal(snapshot.rollbackPredecessor,binding.rollbackPredecessor)||snapshot.format!=='stnl-draft-capture-v1'||snapshot.layout!==binding.layout||!equal(snapshot.draftIdentity,binding.draftIdentity)||snapshot.candidateExecutionRoot!==owned.root||snapshot.draftRoot!==binding.draftRoot||snapshot.specPath!==owned.marker.specPath)fail('Capture allocation differs');
+ if(!equal(Object.keys(snapshot).sort(),['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath','requirementsAuthority','artifacts',...(binding.layout===specLayout?['layout','sourceArtifacts',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])].sort())||snapshot.resumeDecisionSha256!==binding.resumeDecisionSha256||!equal(snapshot.rollbackPredecessor,binding.rollbackPredecessor)||snapshot.format!=='stnl-draft-capture-v1'||snapshot.layout!==binding.layout||!equal(snapshot.draftIdentity,binding.draftIdentity)||snapshot.candidateExecutionRoot!==owned.root||snapshot.draftRoot!==binding.draftRoot||snapshot.specPath!==owned.marker.specPath)fail('Capture allocation differs');
  const expected=JSON.stringify(snapshot.artifacts);
  const authored=await editableArtifacts(binding);
  const sourceMatches=binding.layout===specLayout?equal(snapshot.sourceArtifacts,sourceManifest(authored)):expected===JSON.stringify(manifest(authored));
  if(!sourceMatches||expected!==JSON.stringify(manifest(await artifactsAt(owned.root,{technical:true}))))fail('Draft or technical snapshot changed after capture');
- return {candidateExecutionRoot:owned.root,captureSha256:hash(bytes),snapshotPath:await capturePath(options),artifacts:snapshot.artifacts};
+ return {candidateExecutionRoot:owned.root,captureSha256:hash(bytes),snapshotPath:await capturePath(options),artifacts:snapshot.artifacts,
+  ...(binding.resumeDecisionSha256?{resumeDecisionSha256:binding.resumeDecisionSha256}:{})};
 }
 export async function assertPreparationDraftApproval(options,{required=false}={}){
  try{await fs.lstat(await linkPath(options));}catch(error){if(error.code==='ENOENT'&&!required)return null;throw Object.assign(new Error('Editable draft approval is required'),{code:'STALE_APPROVAL'});}
@@ -593,8 +799,21 @@ export async function bindReplacementDraftApproval(options,expectedCaptureSha256
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const [operation,...args]=process.argv.slice(2),options={};
- for(let i=0;i<args.length;i+=2){const key={'--spec-path':'specPath','--candidate-execution-root':'candidateExecutionRoot','--approved-capture-sha256':'approvedCaptureSha256'}[args[i]];if(!key||!args[i+1])throw new Error('Invalid draft arguments');options[key]=args[i+1];}
- const actions={create:createPreparationDraft,capture:capturePreparationDraft,revise:revisePreparationDraft,approve:approvePreparationDraft,review:options=>assertPreparationDraftApproval(options,{required:true})};
- if(!actions[operation])throw new Error('Expected create, capture, revise, approve or review');
+ for(let i=0;i<args.length;i+=2){const key={'--spec-path':'specPath','--candidate-execution-root':'candidateExecutionRoot','--approved-capture-sha256':'approvedCaptureSha256','--expected-resume-decision-sha256':'expectedResumeDecisionSha256','--repository-id':'repositoryId','--portable-proof-file':'portableProofFile','--trusted-key-file':'trustedKeyFile','--trusted-key-sha256':'trustedKeySha256'}[args[i]];if(!key||!args[i+1]||Object.hasOwn(options,key))throw new Error('Invalid or duplicate draft arguments');options[key]=args[i+1];}
+ if(options.portableProofFile||options.trustedKeyFile||options.trustedKeySha256){
+  if(operation!=='capture-resume'||!options.portableProofFile||!options.trustedKeyFile||!options.trustedKeySha256||!options.repositoryId)
+   throw new Error('Portable proof requires explicit proof, repository identity, trusted key and pinned fingerprint');
+  const {context}=await resolveCurrentExecutionContext(options.specPath);
+  const trustedPath=path.resolve(options.trustedKeyFile),relative=path.relative(context.productRoot,await fs.realpath(trustedPath));
+  if(!path.isAbsolute(relative)&&relative!=='..'&&!relative.startsWith('..'+path.sep))
+   fail('Portable approval trust must not come from the recovered checkout');
+  const proof=(await readOwnedFile(path.resolve(options.portableProofFile))).bytes;
+  let envelope;
+  try{envelope=parseStrictJson(proof.toString('utf8'));}catch{envelope={};}
+  options.portableApproval={repositoryId:options.repositoryId,envelope,
+   trustedPublicKey:(await readOwnedFile(trustedPath)).bytes.toString('utf8'),trustedKeySha256:options.trustedKeySha256};
+ }
+ const actions={create:createPreparationDraft,capture:capturePreparationDraft,revise:revisePreparationDraft,'inspect-resume':inspectCanonicalDraftRecovery,'capture-resume':captureCanonicalDraftRecovery,'export-approval':exportPortableDraftApproval,approve:approvePreparationDraft,review:options=>assertPreparationDraftApproval(options,{required:true})};
+ if(!actions[operation])throw new Error('Expected create, capture, revise, inspect-resume, capture-resume, export-approval, approve or review');
  process.stdout.write(JSON.stringify(await actions[operation](options))+'\n');
 }

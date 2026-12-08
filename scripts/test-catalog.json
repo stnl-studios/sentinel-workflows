@@ -87,6 +87,7 @@
     "scripts/test-native-review-continuation.mjs",
     "scripts/test-native-terminal-evidence.mjs",
     "scripts/test-offline-fixture-lifecycle.mjs",
+    "scripts/test-portable-plan-approval.mjs",
     "scripts/test-portable-resume-independent.mjs",
     "scripts/test-python-sql-campaign.mjs",
     "scripts/test-python-sql-native-replay.mjs",

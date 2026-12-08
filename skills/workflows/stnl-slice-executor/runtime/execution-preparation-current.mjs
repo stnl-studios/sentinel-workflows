@@ -504,6 +504,16 @@ function project(value, withReview = false, currentRevision = false, local = nul
   status: plan.metadata.status, texts, supplied};
 }
 
+export function canonicalPreparationInventory(planBytes) {
+  const plan = carrier(decode(planBytes, 'plan.md'), 'plan.md', 'Execution Plan', PLAN_SECTIONS);
+  const slices = table(plan.sections['Serial Slice Order'], PLAN_TABLE, 'plan.md Serial Slice Order').map(row => {
+    const {slice} = serial(row[0], 'plan.md Slice');
+    if (row[5] !== `plans/${slice}.md`) invalid(`${slice}: detailed plan link differs`);
+    return slice;
+  });
+  if (new Set(slices).size !== slices.length) invalid('duplicate serial slice');
+  return ['plan.md', 'tasks.md', ...slices.flatMap(slice => [`plans/${slice}.md`, `tasks/${slice}.md`])].sort(ordinal);
+}
 export function projectInitialPreparation(value) { return project(value).authority; }
 
 function review(value, expectedScope, expectedHash, paths, hashes, label, decisions = []) {

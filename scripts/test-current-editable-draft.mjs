@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {promisify} from 'node:util';
 import {initialArtifacts,REQUIREMENTS} from './fixtures/current-initial-preparation.mjs';
 import {preparePreparationCandidate} from '../skills/workflows/stnl-execution-planner/runtime/prepare-task-candidate.mjs';
@@ -324,6 +324,9 @@ test('revision can reduce slices without stale technical copies or a new draft',
  for(const dir of ['plans','tasks'])assert.deepEqual(await fs.readdir(path.join(f.candidateExecutionRoot,dir)),['slice-01.md']);
  await approvePreparationDraft({...f,approvedCaptureSha256:captured.captureSha256});
  assert.ok(await assertPreparationDraftApproval(f,{required:true}));
+ const {exportPortableDraftApproval}=await import('../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs');
+ const exported=await exportPortableDraftApproval({...f,repositoryId:'synthetic/revised'});
+ assert.deepEqual(Object.keys(exported.statement.deliveryIds),['slice-01.md']);
 });
 
 // Pause the write only after the producer has acquired its lock and checked
@@ -476,4 +479,164 @@ test('duplicate integral owners can be corrected in the same uncaptured draft',a
  assert.match(captured.captureSha256,/^sha256:[a-f0-9]{64}$/);
  assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
  await assert.rejects(fs.stat(controls.approval),{code:'ENOENT'});
+});
+
+for(const proofMode of ['absent','verified','wrong-reviewed-bytes','explicit-ids','malformed-envelope','conflicting-ids'])test('clean checkout resumes canonical Plan/Tasks without REPLAN: '+proofMode,async t=>{
+ const source=await fixture(t,{single:proofMode!=='conflicting-ids'}),{draftRoot}=await createPreparationDraft(source);
+ const api=await import('../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs');
+ assert.equal((await api.inspectCanonicalDraftRecovery(source)).status,'CONTINUE_EXISTING_LOCAL_DRAFT');
+ let original=await capturePreparationDraft(source);
+ if(['explicit-ids','conflicting-ids'].includes(proofMode)){
+  const assigned=(await fs.readFile(path.join(source.candidateExecutionRoot,'plans/slice-01.md'),'utf8')).match(/^- Delivery ID: (.+)$/mu)[1];
+  await revisePreparationDraft(source);
+  for(const group of ['plans','tasks']){
+   const file=path.join(draftRoot,group,'slice-01.md');
+   await fs.writeFile(file,(await fs.readFile(file,'utf8')).replace('- Delivery ID: runtime','- Delivery ID: '+assigned));
+  }
+  original=await capturePreparationDraft(source);
+ }
+ assert.equal((await api.inspectCanonicalDraftRecovery(source)).status,'APPROVE_EXISTING_LOCAL_CAPTURE');
+ await approvePreparationDraft({...source,approvedCaptureSha256:original.captureSha256});
+ assert.equal((await api.inspectCanonicalDraftRecovery(source)).status,'REVIEW_EXISTING_LOCAL_DRAFT');
+ await run('git',['-C',source.root,'add','.gitignore','specs','src']);
+ await run('git',['-C',source.root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','canonical draft only']);
+ const target=await fs.mkdtemp(path.resolve('tmp/canonical-draft-second-root-'));t.after(()=>fs.rm(target,{recursive:true,force:true}));
+ await run('git',['clone','--quiet','--no-local',source.root,target]);
+ const specPath=path.join(target,path.relative(source.root,source.specPath));
+ const localPlan=path.join(path.dirname(specPath),'plan.md'),originalPlan=await fs.readFile(path.join(draftRoot,'plan.md'));
+ const proof=await import('../skills/workflows/stnl-execution-planner/runtime/portable-plan-approval.mjs');
+ const repositoryId='sentinel/canonical-fixture';
+ const exported=await api.exportPortableDraftApproval({...source,repositoryId});
+ const pair=generateKeyPairSync('ed25519');
+ const statement=structuredClone(exported.statement);
+ if(proofMode==='conflicting-ids'){
+  const ids=statement.deliveryIds;
+  [ids['slice-01.md'],ids['slice-02.md']]=[ids['slice-02.md'],ids['slice-01.md']];
+ }
+ if(proofMode==='wrong-reviewed-bytes')statement.reviewedArtifacts[0].sha256='sha256:'+'0'.repeat(64);
+ const envelope={statement,signature:sign(null,proof.portablePlanApprovalBytes(statement),pair.privateKey).toString('base64url')};
+ const portableApproval={envelope,repositoryId,
+  trustedPublicKey:pair.publicKey.export({type:'spki',format:'pem'}),
+  trustedKeySha256:'sha256:'+createHash('sha256').update(pair.publicKey.export({type:'spki',format:'der'})).digest('hex')};
+ assert.deepEqual(Buffer.from(exported.signingBytesBase64,'base64'),proof.portablePlanApprovalBytes(exported.statement));
+ await fs.rename(path.join(path.dirname(specPath),'tasks.md'),path.join(path.dirname(specPath),'temporarily-missing.md'));
+ await assert.rejects(api.inspectCanonicalDraftRecovery({specPath}),{code:'CANONICAL_INPUT_MISSING',missing:['tasks.md']});
+ await fs.rename(path.join(path.dirname(specPath),'temporarily-missing.md'),path.join(path.dirname(specPath),'tasks.md'));
+ assert.equal(await fs.stat(path.join(target,'tmp')).catch(e=>e.code),'ENOENT');
+ const inspected=await api.inspectCanonicalDraftRecovery({specPath});
+ assert.deepEqual(inspected,await api.inspectCanonicalDraftRecovery({specPath}));
+ const basis={format:inspected.format,specPath:inspected.specPath,requirementsAuthority:inspected.requirementsAuthority,
+  authoredArtifacts:inspected.authoredArtifacts};
+ assert.equal(inspected.decisionSha256,'sha256:'+createHash('sha256').update(JSON.stringify(basis)+'\n').digest('hex'));
+ assert.equal(inspected.historicalApproval,'unverified');
+ assert.equal(inspected.formalStatus,'not-established');
+ assert.equal(await fs.stat(path.join(target,'tmp')).catch(e=>e.code),'ENOENT');
+ const candidate=await preparePreparationCandidate({specPath,operation:'PLAN'});
+ const options={specPath,candidateExecutionRoot:candidate.candidateExecutionRoot,expectedResumeDecisionSha256:inspected.decisionSha256,
+  ...(['absent','explicit-ids','malformed-envelope'].includes(proofMode)?{}:{portableApproval})};
+ await assert.rejects(createPreparationDraft(options),{code:'STALE_APPROVAL'});
+ await fs.appendFile(localPlan,'\n');
+ await assert.rejects(api.captureCanonicalDraftRecovery(options),{code:'STALE_APPROVAL',message:/changed since inspection/u});
+ await fs.writeFile(localPlan,originalPlan);
+ const controls=await api.preparationDraftPaths(options);
+ if(proofMode==='absent'){
+  const interrupted=options.candidateExecutionRoot+'.resume.json.pending';
+  await fs.writeFile(interrupted,'{"format":"stnl-canonical-recovery-owner-v1",');
+  const captureStage=controls.capture+'.pending',open=fs.open;
+  fs.open=async function(file,...args){
+   if(file===captureStage){
+    const writer=await open.call(this,file,...args);
+    try{await writer.writeFile('{"format":"stnl-draft-capture-v1",');}finally{await writer.close();}
+    throw new Error('synthetic interruption during capture staging');
+   }
+   return open.call(this,file,...args);
+  };
+  try{await assert.rejects(api.captureCanonicalDraftRecovery(options),/synthetic interruption/u);}
+  finally{fs.open=open;}
+ }
+ let resumed;
+ if(proofMode==='malformed-envelope'){
+  const proofFile=path.join(target,'unfinished.json'),keyFile=path.join(source.root,'issuer.pub');
+  await fs.writeFile(proofFile,'{"statement":');
+  await fs.writeFile(keyFile,portableApproval.trustedPublicKey);
+  const cli=path.resolve('skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs');
+  const {stdout}=await run(process.execPath,[cli,'capture-resume','--spec-path',specPath,
+   '--candidate-execution-root',options.candidateExecutionRoot,'--expected-resume-decision-sha256',inspected.decisionSha256,
+   '--repository-id',repositoryId,'--portable-proof-file',proofFile,
+   '--trusted-key-file',keyFile,'--trusted-key-sha256',portableApproval.trustedKeySha256]);
+  resumed=JSON.parse(stdout);
+  assert.equal(resumed.approvalReason,'invalid-proof');
+ }else resumed=await api.captureCanonicalDraftRecovery(options);
+ assert.equal(await fs.stat(controls.capture+'.pending').catch(e=>e.code),'ENOENT');
+ assert.equal(await fs.stat(options.candidateExecutionRoot+'.resume.json.pending').catch(e=>e.code),'ENOENT');
+ assert.equal(await fs.stat(options.candidateExecutionRoot+'.resume.json').catch(e=>e.code),'ENOENT');
+ assert.equal(resumed.status,proofMode==='verified'?'AWAITING_INDEPENDENT_REVIEW':'AWAITING_USER_APPROVAL');
+ assert.equal(resumed.historicalApproval,proofMode==='verified'?'verified':'unverified');
+ if(proofMode==='verified')assert.equal(resumed.originalCaptureSha256,original.captureSha256);
+ if(['wrong-reviewed-bytes','conflicting-ids'].includes(proofMode))assert.equal(resumed.approvalReason,'binding-mismatch');
+ assert.notEqual(resumed.captureSha256,original.captureSha256);
+ assert.equal((await api.captureCanonicalDraftRecovery(options)).captureSha256,resumed.captureSha256);
+ assert.deepEqual(await fs.readFile(localPlan),originalPlan);
+ assert.equal((await inspectCurrentExecution(specPath)).state,'NO_EXECUTION');
+ if(proofMode!=='verified'){
+  await assert.rejects(api.assertPreparationDraftApproval(options,{required:true}),{code:'STALE_APPROVAL'});
+  if(proofMode==='absent')await fs.writeFile(controls.approval+'.pending','{"format":"stnl-user-draft-approval-v1",');
+  await api.approvePreparationDraft({...options,approvedCaptureSha256:resumed.captureSha256});
+  assert.equal(await fs.stat(controls.approval+'.pending').catch(e=>e.code),'ENOENT');
+ }
+ assert.equal((await api.captureCanonicalDraftRecovery(options)).status,'AWAITING_INDEPENDENT_REVIEW');
+ const {authority}=await serializePlanPathClaims(options);
+ const result=await publishPreparationCandidate({...options,reviewDecision:reviewFor(authority),expectedDraftCaptureSha256:resumed.captureSha256});
+ assert.equal(result.publication,'confirmed');
+ const next=await inspectCurrentExecution(specPath);
+ assert.equal(next.state,'MATERIALIZED_PRISTINE');
+ assert.equal(next.deliveries[0].formalStatus,null,'the source approval never establishes an execution PASS');
+ assert.deepEqual(await fs.readFile(localPlan),originalPlan);
+});
+
+test('clean checkout inspection names both absent detailed files before allocating',async t=>{
+ const source=await fixture(t),{draftRoot}=await createPreparationDraft(source);
+ const target=await fs.mkdtemp(path.resolve('tmp/partial-canonical-draft-'));t.after(()=>fs.rm(target,{recursive:true,force:true}));
+ await run('git',['-C',target,'init','-q']);
+ await fs.writeFile(path.join(target,'.gitignore'),'/tmp/\n');
+ const dest=path.join(target,'specs/pay');
+ await fs.mkdir(path.dirname(dest),{recursive:true});
+ await fs.cp(draftRoot,dest,{recursive:true});
+ for(const group of ['plans','tasks'])await fs.unlink(path.join(dest,group,'slice-02.md'));
+ const api=await import('../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs');
+ await assert.rejects(api.inspectCanonicalDraftRecovery({specPath:path.join(dest,'requirements.md')}),
+  {code:'CANONICAL_INPUT_MISSING',missing:['plans/slice-02.md','tasks/slice-02.md']});
+ assert.equal(await fs.stat(path.join(target,'tmp')).catch(e=>e.code),'ENOENT');
+});
+
+test('export holds the same publication lease during exact capture readback',async t=>{
+ const f=await fixture(t);
+ await createPreparationDraft(f);
+ const capture=await capturePreparationDraft(f);
+ await approvePreparationDraft({...f,approvedCaptureSha256:capture.captureSha256});
+ const api=await import('../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs');
+ const originalOpen=fs.open;
+ let enter,release,reads=0;
+ const entered=new Promise(resolve=>{enter=resolve;}),gate=new Promise(resolve=>{release=resolve;});
+ fs.open=async function(file,...args){
+  if(file===capture.snapshotPath&&++reads===2){enter();await gate;}
+  return originalOpen.call(this,file,...args);
+ };
+ const pending=api.exportPortableDraftApproval({...f,repositoryId:'synthetic/export'});
+ try{
+  await Promise.race([entered,pending.then(()=>{throw new Error('Expected paused capture readback');})]);
+  await assert.rejects(revisePreparationDraft(f),/lock|owned|publication/iu);
+  release();
+  const proof=await pending;
+  assert.equal(proof.statement.captureSha256,capture.captureSha256);
+ }finally{
+  release();fs.open=originalOpen;
+  await pending.catch(()=>{});
+ }
+});
+
+test('draft CLI rejects duplicate options before recovery admission',async()=>{
+ const file=path.resolve('skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs');
+ await assert.rejects(run(process.execPath,[file,'inspect-resume','--spec-path','missing','--spec-path','other']),
+  error=>/duplicate draft arguments/u.test(error.stderr));
 });
