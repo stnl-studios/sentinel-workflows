@@ -322,7 +322,7 @@ test('planner/reviewer copies import from their shipped pure evidence closure', 
         'execution-evidence-proof.mjs','runner-result-contract.mjs'])
         await fs.copyFile(path.join(root,path.dirname(modulePaths[i]),sibling),path.join(directory,sibling));
       const api = await import(pathToFileURL(path.join(directory, 'execution-preparation-current.mjs')).href);
-      assert.deepEqual(Object.keys(api).sort(), ['approveCurrentPreparation', 'approveInitialPreparation',
+      assert.deepEqual(Object.keys(api).sort(), ['approveCurrentPreparation', 'approveInitialPreparation', 'canonicalPreparationInventory',
         'finalizeCurrentLocalReview', 'finalizeCurrentSetReplacement',
         'prepareCurrentLocalReview', 'prepareCurrentSetReplacement',
         'projectCurrentPreparation', 'projectDocumentaryPreparation', 'projectInitialPreparation', 'restoreDocumentaryPreparationArtifacts', 'validateCurrentPreparation',
