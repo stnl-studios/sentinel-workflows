@@ -373,7 +373,7 @@ async function readCanonicalArtifactPage(config,args){
   throw Error('OBSERVED_ARTIFACT_AUTHORITY');
  const runtime=path.dirname(scope.runtime);
  const {computeRequirementsAuthority}=await import(pathToFileURL(confined(runtime,'execution-workspace.mjs')).href);
- const {validateWorkspace}=await import(pathToFileURL(confined(codexHome,'skills/stnl-spec-lifecycle-manager/runtime/lib/lifecycle.mjs')).href);
+ const {validateWorkspace}=await import(pathToFileURL(confined(codexHome,path.join('skills','stnl-spec-lifecycle-manager','runtime','lib','lifecycle.mjs'))).href);
  const checkAuthority=async()=>{if('sha256:'+await computeRequirementsAuthority(authorityPath)!==authority)
   throw Error('OBSERVED_ARTIFACT_AUTHORITY');};
  await checkAuthority();

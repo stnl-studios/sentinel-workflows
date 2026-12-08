@@ -49,9 +49,9 @@ test('native draft envelope corrections and exact capture retry execute only one
  const start=await begin({specPath:f.specPath,slice:f.delivery.slice,expectedActivationId:f.activationId});
  const dispatch=await reserveDispatch(start.handle,{responseVariant:'stnl-current-native-judgment-v1'});
  await bindNative(start.handle,'independent-formal-reviewer');
- const original=cp.execFile;let commands=0;
- cp.execFile=function(command,args,...rest){if(path.basename(String(command))==='node'&&args.some(arg=>String(arg)==='src/greeting.test.mjs'))commands++;return original.call(this,command,args,...rest);};
- syncBuiltinESMExports();t.after(()=>{cp.execFile=original;syncBuiltinESMExports();});
+ const original=cp.spawn;let commands=0;
+ cp.spawn=function(command,args,...rest){if(path.basename(String(command))==='node'&&args.some(arg=>String(arg)==='src/greeting.test.mjs'))commands++;return original.call(this,command,args,...rest);};
+ syncBuiltinESMExports();t.after(()=>{cp.spawn=original;syncBuiltinESMExports();});
  const raw={format:'stnl-current-native-judgment-v1',result:{status:'PASS',commands:[],evidence:'Mechanical fixture review of AC-001.',findingReferences:'none',findingDispositions:'none',blockers:'none',unexpectedWorkspaceEffects:'none',persistenceSummary:'Read-only review.'},newFindings:[]};
  await assert.rejects(()=>validateNativeResponse(dispatch.originFile,JSON.stringify(raw)),{code:'EVIDENCE_INCOMPLETE'});
  assert.equal(commands,0,'draft checking cannot start verification');
@@ -109,7 +109,7 @@ test('legacy v1 before observation publication resumes original flow without ret
  const verificationFile=dispatch.originFile.replace('.origin.json','.verification.json');
  const legacy=JSON.parse(await fs.readFile(verificationFile));legacy.format='stnl-runner-verification-v1';delete legacy.executionContext;
  const original=Buffer.from(JSON.stringify(legacy)+'\n');await fs.writeFile(verificationFile,original);await fs.unlink(measured.observationFile);
- const originalExec=cp.execFile;let checks=0;cp.execFile=function(command,args,...rest){if(path.basename(String(command))==='node'&&args.some(arg=>String(arg)==='src/greeting.test.mjs'))checks++;return originalExec.call(this,command,args,...rest);};syncBuiltinESMExports();t.after(()=>{cp.execFile=originalExec;syncBuiltinESMExports();});
+ const originalExec=cp.spawn;let checks=0;cp.spawn=function(command,args,...rest){if(path.basename(String(command))==='node'&&args.some(arg=>String(arg)==='src/greeting.test.mjs'))checks++;return originalExec.call(this,command,args,...rest);};syncBuiltinESMExports();t.after(()=>{cp.spawn=originalExec;syncBuiltinESMExports();});
  const replay=await verifyNative(dispatch.originFile);assert.equal(replay.replayContext,'legacy-unbound');assert.match(replay.diagnostic,/no environment\/executable fingerprint/);assert.equal(checks,0);
  assert.deepEqual(await fs.readFile(verificationFile),original);assert.equal(Object.hasOwn(JSON.parse(await fs.readFile(measured.observationFile)),'executionContext'),false);
  const finalResponse=JSON.stringify({format:'stnl-current-native-judgment-v1',result:{status:'PASS',commands:measured.commands,evidence:'Original mechanical review remains separately captured.',findingReferences:'none',findingDispositions:'none',blockers:'none',unexpectedWorkspaceEffects:'none',persistenceSummary:'Read-only.'},newFindings:[]});
@@ -129,7 +129,7 @@ test('completed private proof copied between two real native operations is refus
  const current=await captureCurrentExecution(f.specPath),target=await normalizeSuccessor({specPath:f.specPath,slice:f.delivery.slice,expectedActivationId:current.inspection.activationId});
  const second=await reserveDispatch(target.handle,{responseVariant:'stnl-current-native-judgment-v1'});await bindNative(target.handle,'target-reviewer');
  const targetFile=second.originFile.replace('.origin.json','.verification.json');await fs.writeFile(targetFile,bytes);
- const original=cp.execFile;let checks=0;cp.execFile=function(command,args,...rest){if(path.basename(String(command))==='node'&&args.some(arg=>String(arg)==='src/greeting.test.mjs'))checks++;return original.call(this,command,args,...rest);};syncBuiltinESMExports();t.after(()=>{cp.execFile=original;syncBuiltinESMExports();});
+ const original=cp.spawn;let checks=0;cp.spawn=function(command,args,...rest){if(path.basename(String(command))==='node'&&args.some(arg=>String(arg)==='src/greeting.test.mjs'))checks++;return original.call(this,command,args,...rest);};syncBuiltinESMExports();t.after(()=>{cp.spawn=original;syncBuiltinESMExports();});
  await assert.rejects(()=>verifyNative(second.originFile),/context is stale/);assert.equal(checks,0);
  assert.deepEqual(await fs.readFile(targetFile),bytes);await assert.rejects(fs.lstat(second.originFile.replace('.origin.json','.observation.json')),{code:'ENOENT'});
 });

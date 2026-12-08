@@ -48,10 +48,16 @@ export async function executeLaunch(launch,{platform=process.platform,spawnChild
  if(!['darwin','linux'].includes(platform))throw Error('PROCESS_GROUP_PLATFORM_UNSUPPORTED');
  let child,group=null,exited=false,exitResult=null,spawnError=null,shutdownPromise=null,shutdownFinished=false,requestedShutdown=null,uncertainty=null;
  const wait=ms=>new Promise(r=>setTimeout(r,ms));
- const state=()=>{if(!group)return 'unknown';try{killGroup(-group,0);return 'active';}catch(e){if(e.code==='ESRCH')return 'quiet';uncertainty=e.code??e.message;return 'unknown';}};
- const send=signal=>{try{killGroup(-group,signal);}catch(e){if(e.code!=='ESRCH')uncertainty=e.code??e.message;}};
- async function untilQuiet(ms){const end=Date.now()+ms;do{const s=state();if(s!=='active')return s;await wait(pollMs);}while(Date.now()<end);return state();}
- function shutdown(initial='SIGTERM'){return shutdownPromise??=(async()=>{if(!group)return 'unknown';send(initial);let s=await untilQuiet(graceMs);if(s!=='active')return s;if(initial!=='SIGTERM'){send('SIGTERM');s=await untilQuiet(graceMs);if(s!=='active')return s;}send('SIGKILL');return untilQuiet(graceMs);})().finally(()=>{shutdownFinished=true;});}
+ const state=(observeDarwinTeardown=false)=>{if(!group)return 'unknown';try{killGroup(-group,0);return 'active';}catch(e){
+  if(e.code==='ESRCH')return 'quiet';
+  // macOS can return EPERM while the killed group's remaining members are zombies.
+  // This is not proof of absence: poll read-only within the existing grace period.
+  if(observeDarwinTeardown&&e.code==='EPERM')return 'pending';
+  uncertainty=e.code??e.message;return 'unknown';
+ }};
+ const send=signal=>{try{killGroup(-group,signal);return true;}catch(e){if(e.code!=='ESRCH')uncertainty=e.code??e.message;return false;}};
+ async function untilQuiet(ms,observeDarwinTeardown=false){const end=Date.now()+ms;while(Date.now()<end){const s=state(observeDarwinTeardown);if(s!=='active'&&s!=='pending')return s;await wait(pollMs);}return state();}
+ function shutdown(initial='SIGTERM'){return shutdownPromise??=(async()=>{if(!group)return 'unknown';send(initial);let s=await untilQuiet(graceMs);if(s!=='active')return s;if(initial!=='SIGTERM'){send('SIGTERM');s=await untilQuiet(graceMs);if(s!=='active')return s;}const killed=send('SIGKILL');return untilQuiet(graceMs,platform==='darwin'&&killed&&!uncertainty);})().finally(()=>{shutdownFinished=true;});}
  const handlers=new Map(['SIGINT','SIGTERM'].map(signal=>[signal,()=>{if(group)void shutdown(signal);else requestedShutdown??=signal;}]));
  for(const[s,h]of handlers)process.on(s,h);
  try{
@@ -62,7 +68,7 @@ export async function executeLaunch(launch,{platform=process.platform,spawnChild
   if(spawnError&&!group){launch.release();const result={code:null,signal:null,error:spawnError.message,groupStatus:'not-created',leaseReleased:true};jsonOnce(launch.log+'.result.json',result);return result;}
   if(requestedShutdown&&group)void shutdown(requestedShutdown);
   while(!exited&&!spawnError&&!uncertainty&&!shutdownFinished)await wait(pollMs);
-  let groupStatus=state();if(shutdownPromise)groupStatus=await shutdownPromise;else if(groupStatus==='active')groupStatus=await shutdown();
+  let groupStatus;if(shutdownPromise)groupStatus=await shutdownPromise;else{groupStatus=state();if(groupStatus==='active')groupStatus=await shutdown();}
   const end=Date.now()+graceMs;while(!exited&&Date.now()<end)await wait(pollMs);
   const safe=exited&&groupStatus==='quiet'&&!uncertainty;
   const result={...(exitResult??{code:null,signal:null}),ownedProcessGroup:group,groupStatus,cliExited:exited,uncertainty,leaseReleased:safe};

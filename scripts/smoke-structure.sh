@@ -7,7 +7,7 @@ command -v node >/dev/null 2>&1 || { echo "FAIL: node is unavailable" >&2; exit 
 
 node --test scripts/test-execution-contract.mjs
 node --test scripts/test-skill-consolidation.mjs
-node --test skills/workflows/stnl-spec-test-runbook/runtime/test/*.test.mjs
+node --test skills/workflows/stnl-spec-test-runbook/runtime/test/*.test.mjs scripts/test-runbook-contracts.mjs scripts/test-runbook-result-transfer.mjs
 node --test skills/workflows/stnl-spec-roadmap/runtime/test/*.test.mjs
 node --test scripts/test-current-execution-format.mjs
 node --test scripts/test-execution-filesystem-context.mjs scripts/test-current-runtime-boundaries.mjs
