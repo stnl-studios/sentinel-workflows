@@ -1,4 +1,3 @@
-import {applyInstallPlan,buildInstallPlan} from './sentinel-install.mjs';
 import {nativeBindPrompt,stagePrompt} from '../benchmarks/sentinel/bench/workflow.mjs';
 import {installNativeHandoffAlias,stageObservedBind} from '../benchmarks/sentinel/bench/native-observed-bind.mjs';
 import {nativeReceiptScope} from '../benchmarks/sentinel/bench/native-operation-receipt.mjs';
@@ -933,9 +932,11 @@ test(`owned Codex host joins original checks to a separate ${terminalVerdict} re
   const providerBinding={parentThreadId:'p',parentTurnId:'p1',agentPath:agentId,agentThreadId:'c',childTurnId:'c1',cwd};
   const installedHome=path.join(f.root,'tmp','paired-native-home');
   await fs.mkdir(installedHome);
+  // The extracted historical producer does not install skills.
+  const {applyInstallPlan,buildInstallPlan}=await import('./sentinel-install.mjs');
   const installation=await buildInstallPlan({repositoryRoot:repo,home:installedHome,targets:['codex','claude']});
   assert.equal((await applyInstallPlan(installation)).blocked,false);
-  const installed=target=>path.join(installedHome,`.${target}/skills/stnl-slice-quality-manager/runtime/execution-current-operation.mjs`);
+  const installed=target=>path.join(installedHome,`.${target}`,'skills','stnl-slice-quality-manager','runtime','execution-current-operation.mjs');
   const execInstalled=async (target,command,...flags)=>JSON.parse((await run(process.execPath,[installed(target),command,...flags],{
     cwd:f.root,env:{...process.env,HOME:installedHome},
   })).stdout);
@@ -1211,15 +1212,35 @@ test('interrupted formal diagnosis distinguishes an executing check from complet
   checking.catch(()=>{});
   try {
     for(let i=0;i<300;i++){
-      if(await fs.stat(enter).catch(()=>null))break;
+      if((await fs.stat(enter).catch(()=>null))?.size>0)break;
       await new Promise(resolve=>setTimeout(resolve,25));
     }
     assert.equal(await fs.readFile(enter,'utf8'),'entered\n');
-    const pending=await fs.readFile(receiptFile);
+    const readReceipt=async()=>JSON.parse(await fs.readFile(receiptFile,'utf8'));
+    const waitFor=async predicate=>{
+      for(let i=0;i<300;i++){
+        const receipt=await readReceipt();
+        if(predicate(receipt))return receipt;
+        await new Promise(resolve=>setTimeout(resolve,25));
+      }
+      assert.fail('expected running check checkpoint never persisted');
+    };
+    const pending=await waitFor(receipt=>Number.isSafeInteger(receipt.inFlight?.pid));
     assert.deepEqual((await status()).evidence,{state:'incomplete-or-running',verdict:'not-captured',mayReplay:false});
     await assert.rejects(reserveDispatch(started.handle,{responseVariant:'stnl-current-native-judgment-v1'}));
     await assert.rejects(verifyNative(dispatch.originFile),/receipt has no terminal outcome.*never replay/u);
-    assert.deepEqual(await fs.readFile(receiptFile),pending);
+    const afterRetry=await readReceipt();
+    const stableFields=({inFlight,...receipt})=>{
+      const {stdout,stderr,outputTruncated,...identity}=inFlight;
+      assert.equal(outputTruncated,false);
+      return {...receipt,inFlight:identity};
+    };
+    assert.equal(pending.status,'started');
+    assert.deepEqual(stableFields(afterRetry),stableFields(pending));
+    for(const stream of ['stdout','stderr'])
+      assert.ok(afterRetry.inFlight[stream].startsWith(pending.inFlight[stream]));
+    assert.equal(await fs.readFile(enter,'utf8'),'entered\n');
+    await assert.rejects(fs.lstat(observationFile),{code:'ENOENT'});
   } finally {
     await fs.writeFile(release,'');
     await checking;

@@ -457,7 +457,7 @@ test('EC-1 mechanical: rejected intermediate readback preserves sealed trees and
   error=>error.code==='INVALID_CURRENT_IMAGE'&&/requires readback recovery/u.test(error.message));
   const pending=await resume(handle);
   assert.equal(pending.phase,'activation_written');
-  assert.equal(pending.nextAction,'classify-publication');
+  assert.equal(pending.nextAction,'publish','the public publish command owns classification and resumes readback');
   const sealed={owner:await fs.readFile(marker),live:await captureExecutionTree(official.executionRoot),
     previous:await captureExecutionTree(previousPath),response:await fs.readFile(path.join(root,'round-1.response.json'))};
   await assert.rejects(recoverCurrentExecutionOperation(args),

@@ -167,10 +167,18 @@ test('public capture rejects a caller envelope aliasing the private formal outpu
  const privateRoot=path.dirname(dispatch.originFile),input=path.join(privateRoot,'round-1.tool-result.json');
  const inputBytes=JSON.stringify({agentId:'mechanical-formal',status:'completed',finalResponse});
  await fs.writeFile(input,inputBytes,{flag:'wx'});
- await assert.rejects(call(['capture-native','--handle',handleFile,'--tool-result-file',input]),error=>/EEXIST/u.test(error.stdout));
+ const ownerFile=path.join(privateRoot,'owner.json'),ownerBefore=await fs.readFile(ownerFile);
+ await assert.rejects(call(['capture-native','--handle',handleFile,'--tool-result-file',input]),error=>{
+  const refusal=JSON.parse(error.stdout);
+  assert.equal(refusal.code,'OWNER_MISMATCH');
+  assert.match(refusal.reason,/existing formal capture bytes differ from staged output/u);
+  return true;
+ });
  assert.equal(await fs.readFile(input,'utf8'),inputBytes);
- assert.equal(await fs.readFile(path.join(privateRoot,'round-1.response.json'),'utf8'),finalResponse);
- const owner=JSON.parse(await fs.readFile(path.join(privateRoot,'owner.json'),'utf8'));
+ for(const name of ['round-1.response.json','round-1.receipt.json'])
+  await assert.rejects(fs.lstat(path.join(privateRoot,name)),{code:'ENOENT'});
+ assert.deepEqual(await fs.readFile(ownerFile),ownerBefore);
+ const owner=JSON.parse(ownerBefore);
  assert.equal(owner.runner.status,'running');assert.equal(owner.candidate,null);
  assert.equal((await call(['resume','--handle',handleFile])).nextAction,'await-same-agent');
  await assert.rejects(inspectCurrentExecution(f.specPath),error=>error.code==='OWNER_UNCERTAIN');

@@ -44,3 +44,55 @@ test('a different campaign ID never skips an existing runtime lease or uncertain
  assert.throws(()=>prepareLaunch({repo:root,argv:focus}),/CAMPAIGN_RUNTIME_BUSY_OR_UNCERTAIN/);
  assert.equal(fs.readFileSync(lock,'utf8'),'preserve uncertainty');
 });
+
+test('Darwin group teardown observes denial only after successful escalation',async t=>{
+ for(const [name,platform,denial,expect] of [
+  ['transient','darwin','probe-once','quiet'],
+  ['persistent','darwin','probe-always','unknown'],
+  ['signal denied','darwin','signal','unknown'],
+  ['not Darwin','linux','probe-once','unknown'],
+ ]) await t.test(name,async t=>{
+  const root=fixture(t), sent=[];let released=false, escalated=false, afterKillProbes=0;
+  const spawnChild=()=>{const c=new EventEmitter();c.pid=999996;queueMicrotask(()=>{c.emit('spawn');c.emit('exit',0,null);});return c;};
+  const raise=code=>{throw Object.assign(new Error(code),{code});};
+  const killGroup=(id,sig)=>{
+   assert.equal(id,-999996);
+   if(sig===0){
+    if(!escalated)return;
+    afterKillProbes++;
+    if(denial==='signal'||denial==='probe-always'||afterKillProbes===1)raise('EPERM');
+    raise('ESRCH');
+   }
+   sent.push(sig);
+   if(sig==='SIGKILL'){escalated=true;if(denial==='signal')raise('EPERM');}
+  };
+  const r=await executeLaunch({base:root,args:[],env:{},log:root+'/darwin-'+name,release(){released=true;}},{platform,spawnChild,killGroup,graceMs:40,pollMs:2});
+  assert.deepEqual(sent,['SIGTERM','SIGKILL']);
+  assert.equal(r.cliExited,true);
+  assert.equal(r.groupStatus,expect);
+  assert.equal(r.uncertainty,expect==='quiet'?null:'EPERM');
+  assert.equal(r.leaseReleased,expect==='quiet');
+  assert.equal(released,expect==='quiet');
+  assert.ok(expect==='quiet'||denial==='probe-always'?afterKillProbes>=2:afterKillProbes===1);
+ });
+});
+
+test('Darwin interrupt joins the pending post-kill probe when the leader exits',async t=>{
+ const root=fixture(t), sent=[];let released=false, child, afterKillProbes=0;
+ const raise=code=>{throw Object.assign(new Error(code),{code});};
+ const spawnChild=()=>{child=new EventEmitter();child.pid=999996;queueMicrotask(()=>{child.emit('spawn');process.emit('SIGINT');});return child;};
+ const killGroup=(id,sig)=>{
+  assert.equal(id,-999996);
+  if(sig===0){
+   if(sent.at(-1)!=='SIGKILL')return;
+   if(++afterKillProbes<=2)raise('EPERM');
+   raise('ESRCH');
+  }
+  sent.push(sig);
+  if(sig==='SIGKILL')child.emit('exit',null,'SIGKILL');
+ };
+ const r=await executeLaunch({base:root,args:[],env:{},log:root+'/interleave',release(){released=true;}},{platform:'darwin',spawnChild,killGroup,graceMs:40,pollMs:2});
+ assert.deepEqual(sent,['SIGINT','SIGTERM','SIGKILL']);
+ assert.equal(afterKillProbes,3);
+ assert.deepEqual([r.signal,r.groupStatus,r.uncertainty,r.leaseReleased,released],['SIGKILL','quiet',null,true,true]);
+});
