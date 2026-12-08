@@ -20,7 +20,7 @@ const decode=bytes=>JSON.parse(Buffer.from(bytes));
 const approve=request=>({...structuredClone(request),decision:'approved',summary:'Controlled publication implementation test; not independent approval.',
  evidenceDecisions:request.evidenceDecisions.map(item=>({...item,reason:'Controlled exact retention or revalidation of these captured bytes.'}))});
 async function fixture(t,{reopening=false,sharedInput=false}={}) {
- const f=await completedNativeCase(t,{drift:false,independent:true,retire:!reopening,sharedInput});if(reopening)await retireActive(f.view);
+ const f=await completedNativeCase(t,{drift:false,independent:true,retire:!reopening,sharedInput,nestedSpec:true});if(reopening)await retireActive(f.view);
  const source=await captureCurrentExecution(f.specPath),continuity=decode(source.files.get('continuity.json'));
  const input=reopening?reopeningInput(source,f.delivery.deliveryId):{completedDeliveryIds:[...continuity.deliveries,...continuity.completed].map(item=>item.deliveryId),
   artifacts:new Map(['plan.md','tasks.md'].map(name=>[name,Buffer.from(Buffer.from(source.files.get(name)).toString('utf8').split('\n')
@@ -284,7 +284,7 @@ for(const reopening of [false,true])for(const boundary of ['before-backup','afte
 
 test('explicit completed revalidation reuses fresh criterion proof without a second terminal ceremony',async t=>{
  const reviewFor=r=>({globalReview:approve(r.globalReview),deliveries:r.deliveries.map(x=>({deliveryId:x.deliveryId,review:approve(x.review)}))});
- const f=await completedNativeCase(t,{drift:true,independent:true,retire:false});
+ const f=await completedNativeCase(t,{drift:true,independent:true,retire:false,nestedSpec:true});
  await normalizedFormal(f,{terminal:true,responseVariant:'stnl-current-native-judgment-v1'});
  const original=await captureCurrentExecution(f.specPath);assert.equal(original.inspection.state,'COMPLETE');
  const snapshot=decode(original.files.get('approved-preparation.json'));
@@ -343,7 +343,7 @@ test('explicit completed revalidation reuses fresh criterion proof without a sec
 for(const boundary of ['after-install','before-activation','after-activation-intent','after-activation','cleanup','confirmed-recovery'])
  test(`completed revalidation preserves its approved product at ${boundary}`,async t=>{
  const reviewFor=r=>({globalReview:approve(r.globalReview),deliveries:r.deliveries.map(x=>({deliveryId:x.deliveryId,review:approve(x.review)}))});
- const f=await completedNativeCase(t,{drift:true,independent:true,retire:false});
+ const f=await completedNativeCase(t,{drift:true,independent:true,retire:false,nestedSpec:true});
  await normalizedFormal(f,{terminal:true,responseVariant:'stnl-current-native-judgment-v1'});
  const original=await captureCurrentExecution(f.specPath);assert.equal(original.inspection.state,'COMPLETE');
  const snapshot=decode(original.files.get('approved-preparation.json'));

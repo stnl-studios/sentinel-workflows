@@ -11,9 +11,23 @@ const registered=new Map();
 export async function approveSyntheticPreparation(options){
  const root=options.candidateExecutionRoot,controls=await preparationDraftPaths(options);
  if(await fs.stat(controls.approval).catch(()=>null))return;
- if(!await fs.stat(controls.binding).catch(()=>null))await createPreparationDraft(options);
- // Imported synthetic legacy fixtures have fixed identities already used by their review.
  const marker=JSON.parse(await fs.readFile(root+'.owner.json','utf8'));
+ if(!await fs.stat(controls.binding).catch(()=>null)){
+  const draft=await createPreparationDraft(options);
+  if(marker.operation==='REPLAN'&&draft.layout==='spec-root-v1'){
+   // Replacement fixtures author the proposal in their candidate first.
+   // Exercise it through the actual editable carriers before capture.
+   for(const name of ['plan.md','tasks.md'])await fs.copyFile(path.join(root,name),path.join(draft.draftRoot,name));
+   for(const group of ['plans','tasks']){
+    const entries=await fs.readdir(path.join(root,group)).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
+    const destination=path.join(draft.draftRoot,group);
+    await fs.mkdir(destination,{recursive:true});
+    for(const name of await fs.readdir(destination))if(/^slice-[0-9]{2,}\.md$/u.test(name)&&!entries.includes(name))await fs.unlink(path.join(destination,name));
+    for(const name of entries)if(/^slice-[0-9]{2,}\.md$/u.test(name))await fs.copyFile(path.join(root,group,name),path.join(destination,name));
+   }
+  }
+ }
+ // Imported synthetic legacy fixtures have fixed identities already used by their review.
  if(marker.operation==='PLAN'){
   for(const name of await fs.readdir(path.join(root,'plans'))){
    const id=(await fs.readFile(path.join(root,'plans',name),'utf8')).match(/^- Delivery ID: ([a-f0-9-]{36})$/mu)?.[1];

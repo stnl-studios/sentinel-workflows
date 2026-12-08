@@ -5,6 +5,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
+import {createHash} from 'node:crypto';
+import {createPreparationDraft,capturePreparationDraft,preparationDraftPaths} from '../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs';
 import {completedNativeCase,reopeningInput} from './fixtures/current-completed-native.mjs';
 import {retireActive} from './fixtures/current-reader-campaign.mjs';
 import {captureCurrentExecution} from '../skills/workflows/stnl-execution-planner/runtime/execution-current-reader.mjs';
@@ -26,7 +28,7 @@ function reviewFor(request){
 async function sourceFixture(t,{reopening=false}={}){
  // This predecessor is controlled authored setup. No set publication or native
  // acceptance is claimed by these API/CLI preparation checks.
- const f=await completedNativeCase(t,{drift:false,independent:true,retire:!reopening});
+ const f=await completedNativeCase(t,{drift:false,independent:true,retire:!reopening,nestedSpec:true});
  if(reopening)await retireActive(f.view);
  const source=await captureCurrentExecution(f.specPath),continuity=decode(source.files.get('continuity.json'));
  const input=reopening?reopeningInput(source,f.delivery.deliveryId):{
@@ -35,6 +37,41 @@ async function sourceFixture(t,{reopening=false}={}){
    .split('\n').filter(line=>!continuity.deliveries.some(item=>line.includes(`| ${item.slice.slice(6)} - `))).join('\n'))]))};
  return {...f,source,input};
 }
+
+for(const stale of [false,true])test(`REPLAN ${stale?'refuses bytes from a non-current approved capture':'preserves a retired legacy draft and creates the canonical set'}`,async t=>{
+ const f=await sourceFixture(t),options={specPath:f.specPath,
+  candidateExecutionRoot:(await preparePreparationCandidate({specPath:f.specPath,operation:'REPLAN',completedDeliveryIds:f.input.completedDeliveryIds})).candidateExecutionRoot};
+ const spec=path.dirname(f.specPath),material=path.dirname(options.candidateExecutionRoot),allocation='stnl-preparation-TestOld';
+ const oldCandidate=path.join(material,allocation),paths=await preparationDraftPaths(options);
+ await fs.mkdir(path.dirname(paths.binding),{recursive:true});
+ const draftRoot=stale?spec:path.join(spec,path.parse(f.specPath).name+'-planning',allocation);
+ await fs.mkdir(draftRoot,{recursive:true});
+ const approved=decode(f.source.files.get('approved-preparation.json'));
+ const sha=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
+ const entries=approved.reviewedArtifacts.map(entry=>{
+  const bytes=Buffer.from(entry.utf8+(stale&&entry.path==='plan.md'?'\nPreviously approved older text\n':''));
+  return {path:entry.path,sha256:sha(bytes),utf8:bytes.toString('utf8')};
+ }).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+ await writeArtifacts(draftRoot,entries.map(x=>[x.path,x.utf8]));
+ const info=await fs.lstat(draftRoot),draftIdentity={dev:String(info.dev),ino:String(info.ino)};
+ const binding={format:'stnl-editable-draft-v1',...(stale?{layout:'spec-root-v1'}:{}),draftRoot,draftIdentity,candidateExecutionRoot:oldCandidate,specPath:f.specPath};
+ const base=path.join(path.dirname(paths.binding),allocation+'.draft');
+ await fs.writeFile(base+'.owner.json',JSON.stringify(binding)+'\n');
+ const captured=Buffer.from(JSON.stringify({...binding,format:'stnl-draft-capture-v1',requirementsAuthority:approved.requirementsAuthority,artifacts:entries,...(stale?{sourceArtifacts:entries.map(({path,sha256})=>({path,sha256}))}:{})})+'\n');
+ await fs.writeFile(base+'.capture.json',captured);
+ await fs.writeFile(base+'.approval.json',JSON.stringify({format:'stnl-user-draft-approval-v1',captureSha256:sha(captured)})+'\n');
+ if(stale){
+  const claim=path.join(path.dirname(material),'draft-directory-'+sha(Buffer.from(spec)).slice(7)+'.json');
+  await fs.writeFile(claim,JSON.stringify({format:'stnl-spec-draft-directory-v1',specPath:f.specPath,draftIdentity})+'\n');
+  await assert.rejects(createPreparationDraft(options),/without a reusable registered draft/);
+ }else{
+  const created=await createPreparationDraft(options);
+  assert.equal(created.draftRoot,spec);assert.equal(created.executionAuthority,false);
+  await assert.rejects(fs.lstat(paths.approval),{code:'ENOENT'});
+ }
+ for(const x of entries)assert.equal(await fs.readFile(path.join(draftRoot,x.path),'utf8'),x.utf8);
+ await unchanged(f);
+});
 async function unchanged(f){
  const after=await captureCurrentExecution(f.specPath);
  assert.deepEqual(after.activationBytes,f.source.activationBytes);assert.deepEqual(after.files,f.source.files);
@@ -72,6 +109,19 @@ test('Public Q18 API prepares a complete owned proposal, stays awaiting review a
  assert.deepEqual(await publishPreparationCandidate(options),proposal);
  assert.equal((await preparePreparationCandidate({...options,operation:'REVIEW_PLAN'})).expectedActivationId,f.source.inspection.activationId);
  const review=reviewFor(proposal.reviewRequest);
+ const continuityHash=createHash('sha256').update(serialized.proposal.files.get('continuity.json')).digest('hex');
+ await createPreparationDraft(options);
+ const open=fs.open;let staged=false;
+ fs.open=async function(file,flags,...rest){
+  const handle=await open.call(this,file,flags,...rest);
+  if(!staged&&String(file).includes('.draft-write-'+continuityHash+'-')){
+   staged=true;const write=handle.writeFile.bind(handle);
+   handle.writeFile=async bytes=>{await write(Buffer.from(bytes).subarray(0,9));throw Object.assign(Error('Controlled REPLAN continuity staging interruption'),{code:'EIO'});};
+  }
+  return handle;
+ };
+ try{await assert.rejects(capturePreparationDraft(options),{code:'EIO'});}finally{fs.open=open;}
+ assert.equal(staged,true);
  await assert.rejects(publishPreparationCandidate({...options,reviewDecision:{decision:'approved'}}));
  const stale=structuredClone(review);stale.globalReview.examinedArtifactHashes[0].sha256='sha256:'+'0'.repeat(64);
  await assert.rejects(publishPreparationCandidate({...options,reviewDecision:stale}),{code:'STALE_APPROVAL'});
@@ -82,6 +132,15 @@ test('Public Q18 API prepares a complete owned proposal, stays awaiting review a
  assert.equal(final.inspection.state,'COMPLETE');assert.equal(final.inspection.normalHandoff,null);
  assert.equal(final.inspection.deliveries.length,0);assert.equal(final.inspection.completed.length,2);
  for(const [name,bytes] of retainedDocuments)assert.deepEqual(Buffer.from(final.files.get(name)),bytes);
+ // After installation retired the authoring allocation, a subsequent
+ // authorized replacement can reuse the same source files, never its approval.
+ const reopen=reopeningInput(final,f.delivery.deliveryId);
+ const second=await preparePreparationCandidate({specPath:f.specPath,operation:'REPLAN',completedDeliveryIds:reopen.completedDeliveryIds});
+ const next={specPath:f.specPath,candidateExecutionRoot:second.candidateExecutionRoot};
+ const existing=await fs.readFile(path.join(path.dirname(f.specPath),'plan.md'));
+ assert.equal((await createPreparationDraft(next)).draftRoot,path.dirname(f.specPath));
+ assert.deepEqual(await fs.readFile(path.join(path.dirname(f.specPath),'plan.md')),existing);
+ await assert.rejects(fs.lstat((await preparationDraftPaths(next)).approval),{code:'ENOENT'});
 });
 
 for(const reopening of [false,true])test(`Public ${reopening?'Q19':'Q18'} CLI uses the registered source and preserves live and product`,async t=>{
@@ -170,4 +229,24 @@ test('Public set entry refuses an official active owner without starting a dispa
  await assert.rejects(preflightExecutionOperation(f.specPath,'REPLAN'),{code:'OWNER_UNCERTAIN'});
  await assert.rejects(preparePreparationCandidate({specPath:f.specPath,operation:'REPLAN',completedDeliveryIds:f.input.completedDeliveryIds}),{code:'OWNER_UNCERTAIN'});
  assert.deepEqual(await fs.readFile(activationFile),before);assert.deepEqual(await fs.readFile(product),productBefore);
+});
+
+for(const boundary of ['after-backup','before-activation'])test(`Canonical REPLAN draft change at ${boundary} safely preserves predecessor`,async t=>{
+ const f=await sourceFixture(t);
+ const prepared=await preparePreparationCandidate({specPath:f.specPath,operation:'REPLAN',completedDeliveryIds:f.input.completedDeliveryIds});
+ const options={specPath:f.specPath,candidateExecutionRoot:prepared.candidateExecutionRoot};
+ await writeArtifacts(options.candidateExecutionRoot,f.input.artifacts);
+ const proposal=await publishPreparationCandidate(options);
+ await approveSyntheticPreparation(options);
+ const plan=path.join(path.dirname(f.specPath),'plan.md');
+ const edited=Buffer.concat([await fs.readFile(plan),Buffer.from('\n<!-- saved during review publication -->\n')]);
+ const originalProduct=await fs.readFile(path.join(f.root,f.productFile));
+ let editObserved=false;
+ await assert.rejects(publishPreparationCandidate({...options,reviewDecision:reviewFor(proposal.reviewRequest),
+  checkpoint:async phase=>{if(phase===boundary){await fs.writeFile(plan,edited);editObserved=true;}}
+ }),{code:'STALE_APPROVAL'});
+ assert.equal(editObserved,true);
+ assert.deepEqual(await fs.readFile(plan),edited);
+ assert.deepEqual(await fs.readFile(path.join(f.root,f.productFile)),originalProduct);
+ await unchanged(f);
 });
