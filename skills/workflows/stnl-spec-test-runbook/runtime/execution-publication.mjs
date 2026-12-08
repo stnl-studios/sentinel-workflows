@@ -1696,10 +1696,13 @@ export async function copyCurrentCandidateTree(source,target) { await copyTree(s
 export async function publishExecutionUpdate({ workspace, candidateExecutionRoot, expectedTree, expectedActivationId,
   owner = null, terminal = false, draft = false, readActivated, validateCandidate, authorizeDiff, checkpoint = null,
   prepareRetention = null, currentInitial = false, currentReplacement = false, currentResumption = false, assertResumptionQuiet = null,
-  recheckRequirements = null, recheckProducts = null, preparationRecord = null, preparationDraftCaptureSha256 = null }) {
+  recheckRequirements = null, recheckProducts = null, recheckDraftApproval = null,
+  preparationRecord = null, preparationDraftCaptureSha256 = null }) {
   if(!currentInitial&&!currentReplacement&&!currentResumption)fail('Only current Initial installation or local review publication is supported');
   if(preparationDraftCaptureSha256!==null&&(!preparationRecord||typeof preparationDraftCaptureSha256!=='string'||!/^sha256:[a-f0-9]{64}$/u.test(preparationDraftCaptureSha256)))
     fail('registered publication approval digest is invalid');
+  if(currentReplacement&&preparationDraftCaptureSha256!==null&&typeof recheckDraftApproval!=='function')
+    fail('registered replacement requires an exact draft approval recheck');
   if(preparationRecord?.revalidateCompletedIds && typeof recheckProducts!=='function')
     fail('Completed revalidation publication requires its fixed product observation guard');
   if(owner!==null||terminal||draft||prepareRetention!==null)fail('Operational publication uses the current operation controller');
@@ -1817,6 +1820,7 @@ export async function publishExecutionUpdate({ workspace, candidateExecutionRoot
         if (!equal(await captureExecutionTree(workspace.executionRoot), before)) fail('publication base changed immediately before Initial swap');
         await assertExecutionPublicationLock(lease);
       }
+      if(currentReplacement&&recheckDraftApproval)await recheckDraftApproval();
       await move(stage, workspace.executionRoot); installed = true;
       await syncReplacement(path.dirname(stage),path.dirname(workspace.executionRoot));
       if (checkpoint) await checkpoint('after-install', { stage, backup, marker });
@@ -1840,6 +1844,7 @@ export async function publishExecutionUpdate({ workspace, candidateExecutionRoot
           if(!equal(await captureExecutionTree(workspace.executionRoot),candidateTree))fail('resumption installed candidate changed');
         }
         if(recheckProducts)await recheckProducts();
+        if(currentReplacement&&recheckDraftApproval)await recheckDraftApproval();
         // Any error after entering this call may have installed the marker. Never compensate blindly.
         allocation.expectedInstalledActivation=activation;
         await persistAllocation(marker,allocation);

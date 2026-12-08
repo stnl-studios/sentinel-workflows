@@ -44,8 +44,51 @@ function run(command,args) {
   });
 }
 
-async function runTestFile(file) { return (await run(process.execPath,[file])).code; }
+export function runNodeTest(file,{exitGraceMs=30000,spawnChild=spawn}={}) {
+  // Watch native teardown only after JavaScript signals exit. Normal tests retain their full budget.
+  return new Promise((resolve,reject)=>{
+    const marker=new URL('./lib/test-process-exit-marker.mjs',import.meta.url).href;
+    const child=spawnChild(process.execPath,['--import',marker,file],{
+      cwd:root,stdio:['inherit','inherit','inherit','pipe'],
+      env:{...process.env,STNL_TEST_RUNNER_PID:String(process.pid)}
+    });
+    let timer, timedOut=false, exited=false, bytes='';
+    child.stdio[3].setEncoding('utf8');
+    child.stdio[3].on('error',()=>{ /* missing teardown probe is not proof of success */ });
+    child.stdio[3].on('data',value=>{
+      if(exited||timer)return;
+      bytes=(bytes+value).slice(0,20);
+      if(bytes==='SENTINEL_NODE_EXIT\n'){
+        timer=setTimeout(()=>{
+          if(exited)return;
+          timedOut=child.kill('SIGKILL'); // only the precise test subprocess we spawned
+        },exitGraceMs);
+      }
+    });
+    const done=()=>{
+      exited=true;clearTimeout(timer);
+      // A descendant can inherit the writer. Do not wait for its descriptors.
+      child.stdio[3].destroy();
+    };
+    child.once('error',e=>{done();reject(e);});
+    child.once('exit',(code,signal)=>{
+      done();
+      if(timedOut&&code===null&&signal==='SIGKILL') {
+        const e=new Error('NODE_TEARDOWN_TIMEOUT: test entered exit but the process did not exit');
+        e.code='NODE_TEARDOWN_TIMEOUT'; reject(e);
+      } else resolve(code??1);
+    });
+  });
+}
 
+async function runTestFile(file,exitGraceMs) {
+  return process.platform==='darwin' ? runNodeTest(file,{exitGraceMs}) : (await run(process.execPath,[file])).code;
+}
+
+if (process.argv[1]
+  && await fs.realpath(process.argv[1]).catch(()=>null) === await fs.realpath(fileURLToPath(import.meta.url))) await main();
+
+export async function main({exitGraceMs=30000}={}){
 const catalog=JSON.parse(await fs.readFile(catalogPath,'utf8'));
 let audited;
 try { audited=validateCatalog(catalog,await discover()); }
@@ -73,7 +116,7 @@ if(audited) {
   // trees. Do not trade duplicate removal for uncontrolled memory/concurrency.
   for(const file of listed) {
     console.log(`\n=== ${file} ===`);
-    await execute(file,()=>file.endsWith('.sh')?run('bash',[file]).then(result=>result.code):runTestFile(file));
+    await execute(file,()=>file.endsWith('.sh')?run('bash',[file]).then(result=>result.code):runTestFile(file,exitGraceMs));
   }
   for(const item of delegations) {
     const passed=[item.target,item.coveredBy].every(file=>results.some(result=>result.file===file&&result.status==='passed'));
@@ -86,4 +129,6 @@ if(audited) {
   if(process.env.SENTINEL_TEST_REPORT)await fs.writeFile(process.env.SENTINEL_TEST_REPORT,JSON.stringify(report,null,2)+'\n');
   const failures=results.filter(result=>result.status.startsWith('failed')).length;
   console.log(`\nTest files: ${listed.length}; tested delegations: ${delegations.length}; failures: ${failures}; duration: ${report.durationSeconds.toFixed(1)}s`);
+}
+
 }

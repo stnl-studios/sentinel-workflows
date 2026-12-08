@@ -561,6 +561,36 @@ export async function assertPreparationDraftApproval(options,{required=false}={}
  if(!equal(Object.keys(approval).sort(),['format','captureSha256'].sort())||approval.format!=='stnl-user-draft-approval-v1'||approval.captureSha256!==captured.captureSha256)fail('User approval is stale');
  return captured;
 }
+// Resolve the owned paths before the staged candidate can move. The publisher
+// proves staged bytes and predecessor ownership separately; this guard keeps
+// the user's editable source and exact approval live up to activation intent.
+export async function bindReplacementDraftApproval(options,expectedCaptureSha256){
+ const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,options);
+ if(owned.marker.operation!=='REPLAN')fail('Expected replacement preparation');
+ const captured=await assertPreparationDraftApproval(options,{required:true});
+ if(captured.captureSha256!==expectedCaptureSha256)fail('Reviewed draft capture changed');
+ const controls=await preparationDraftPaths(options),binding=await draftBinding(owned);
+ const recheck=async()=>{
+  if(!equal(await read(controls.binding),binding)||
+    !equal(binding.draftIdentity,await directoryIdentity(binding.draftRoot)))fail('Replacement draft binding changed');
+  if(binding.layout===specLayout)await specClaim(owned);
+  const bytes=(await readOwnedFile(controls.capture)).bytes;
+  if(hash(bytes)!==expectedCaptureSha256)fail('Reviewed draft capture changed before replacement activation');
+  const snapshot=parseStrictJson(bytes.toString('utf8'));
+  const approval=await read(controls.approval);
+  if(snapshot.draftRoot!==binding.draftRoot||!equal(snapshot.draftIdentity,binding.draftIdentity)
+    ||snapshot.layout!==binding.layout||snapshot.candidateExecutionRoot!==owned.root||snapshot.specPath!==owned.marker.specPath)
+    fail('Replacement approved capture binding changed');
+  if(!equal(Object.keys(approval).sort(),['format','captureSha256'].sort())||
+    approval.format!=='stnl-user-draft-approval-v1'||approval.captureSha256!==expectedCaptureSha256)fail('User approval changed');
+  const authored=await editableArtifacts(binding);
+  const sourceMatches=binding.layout===specLayout?equal(snapshot.sourceArtifacts,sourceManifest(authored)):
+    equal(snapshot.artifacts,manifest(authored));
+  if(!sourceMatches)fail('Editable draft changed before replacement activation');
+ };
+ await recheck();
+ return recheck;
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const [operation,...args]=process.argv.slice(2),options={};
  for(let i=0;i<args.length;i+=2){const key={'--spec-path':'specPath','--candidate-execution-root':'candidateExecutionRoot','--approved-capture-sha256':'approvedCaptureSha256'}[args[i]];if(!key||!args[i+1])throw new Error('Invalid draft arguments');options[key]=args[i+1];}

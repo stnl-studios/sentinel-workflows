@@ -230,3 +230,23 @@ test('Public set entry refuses an official active owner without starting a dispa
  await assert.rejects(preparePreparationCandidate({specPath:f.specPath,operation:'REPLAN',completedDeliveryIds:f.input.completedDeliveryIds}),{code:'OWNER_UNCERTAIN'});
  assert.deepEqual(await fs.readFile(activationFile),before);assert.deepEqual(await fs.readFile(product),productBefore);
 });
+
+for(const boundary of ['after-backup','before-activation'])test(`Canonical REPLAN draft change at ${boundary} safely preserves predecessor`,async t=>{
+ const f=await sourceFixture(t);
+ const prepared=await preparePreparationCandidate({specPath:f.specPath,operation:'REPLAN',completedDeliveryIds:f.input.completedDeliveryIds});
+ const options={specPath:f.specPath,candidateExecutionRoot:prepared.candidateExecutionRoot};
+ await writeArtifacts(options.candidateExecutionRoot,f.input.artifacts);
+ const proposal=await publishPreparationCandidate(options);
+ await approveSyntheticPreparation(options);
+ const plan=path.join(path.dirname(f.specPath),'plan.md');
+ const edited=Buffer.concat([await fs.readFile(plan),Buffer.from('\n<!-- saved during review publication -->\n')]);
+ const originalProduct=await fs.readFile(path.join(f.root,f.productFile));
+ let editObserved=false;
+ await assert.rejects(publishPreparationCandidate({...options,reviewDecision:reviewFor(proposal.reviewRequest),
+  checkpoint:async phase=>{if(phase===boundary){await fs.writeFile(plan,edited);editObserved=true;}}
+ }),{code:'STALE_APPROVAL'});
+ assert.equal(editObserved,true);
+ assert.deepEqual(await fs.readFile(plan),edited);
+ assert.deepEqual(await fs.readFile(path.join(f.root,f.productFile)),originalProduct);
+ await unchanged(f);
+});

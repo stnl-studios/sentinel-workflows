@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
-import {assertPreparationDraftApproval} from './preparation-draft.mjs';
+import {assertPreparationDraftApproval,bindReplacementDraftApproval} from './preparation-draft.mjs';
 import {constants} from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -118,6 +118,8 @@ export async function publishPreparationCandidate({specPath,candidateExecutionRo
     fail('REQUIREMENTS_CHANGED','Replacement documentary authority changed');
    await recheckProducts();
   };
+  const recheckDraftApproval=await bindReplacementDraftApproval(
+   {specPath,candidateExecutionRoot:owned.root,filesystemContext},entryDraftApproval.captureSha256);
   let result;
   try {
    result=await publishExecutionUpdate({workspace,candidateExecutionRoot:owned.root,
@@ -129,7 +131,7 @@ export async function publishPreparationCandidate({specPath,candidateExecutionRo
      }
      if(phase?.phase==='aborted-predecessor')return abortedPredecessor(specPath,phase.binding);
      return activated(specPath,owned.marker);
-    },recheckRequirements,recheckProducts:owned.marker.revalidateCompletedIds?recheckProducts:null,
+    },recheckRequirements,recheckDraftApproval,recheckProducts:owned.marker.revalidateCompletedIds?recheckProducts:null,
     authorizeDiff:authorize,validateCandidate:async root=>{
      const files=await exactCandidate(root,reviewed.files);await validateCurrentReviewCandidate({specPath,files});return reviewed.authority;
     }});

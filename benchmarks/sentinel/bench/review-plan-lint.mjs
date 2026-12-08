@@ -18,7 +18,7 @@ export async function lintInitialReview({workspace,tmpDir,codexHome,specPath,can
  let reviewBytes;
  try{const st=fs.fstatSync(fd);if(!st.isFile()||st.nlink!==1||st.size>1024*1024)throw Error('REVIEW_LINT_FILE_TYPE');reviewBytes=fs.readFileSync(fd);}
  finally{fs.closeSync(fd);}
- const runtime=n=>import(pathToFileURL(confined(codexHome,'skills/stnl-plan-reviewer/runtime/'+n)).href);
+ const runtime=n=>import(pathToFileURL(confined(codexHome,path.join('skills','stnl-plan-reviewer','runtime',n))).href);
  const {resolveCurrentExecutionContext,computeRequirementsAuthority}=await runtime('execution-workspace.mjs');
  const {assertPreparationDraftApproval}=await runtime('preparation-draft.mjs');
  const {approveInitialPreparation}=await runtime('execution-preparation-current.mjs');

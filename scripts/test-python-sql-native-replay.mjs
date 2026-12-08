@@ -64,8 +64,8 @@ test('synthetic Python checks refuse optimized assertions and the native flags p
 test('real Python/SQLite recipes execute once during envelope repairs in each operation; VALIDATE still reruns independently',async t=>{
  const inheritedOptimization=process.env.PYTHONOPTIMIZE;process.env.PYTHONOPTIMIZE='1';t.after(()=>{if(inheritedOptimization===undefined)delete process.env.PYTHONOPTIMIZE;else process.env.PYTHONOPTIMIZE=inheritedOptimization;});
  const python=await fs.realpath((await run('python3',['-I','-S','-c','import sys;print(sys.executable)'])).stdout.trim()),f=await fixture(t,python);
- const original=cp.execFile;let executions=0;
- cp.execFile=function(executable,args,...rest){if(executable===python&&args.some(arg=>/^src\/checks\/check_(schema|import|rebuild)\.py$/u.test(String(arg))))executions++;return original.call(this,executable,args,...rest);};syncBuiltinESMExports();t.after(()=>{cp.execFile=original;syncBuiltinESMExports();});
+ const original=cp.spawn;let executions=0;
+ cp.spawn=function(executable,args,...rest){if(executable===python&&args.some(arg=>/^src\/checks\/check_(schema|import|rebuild)\.py$/u.test(String(arg))))executions++;return original.call(this,executable,args,...rest);};syncBuiltinESMExports();t.after(()=>{cp.spawn=original;syncBuiltinESMExports();});
  const execution=await open(f,'EXECUTE_SLICE','synthetic-python-author');await fs.writeFile(path.join(f.root,'src/implemented.txt'),'Synthetic source delivery verified.\n');
  const measured=await verifyNative(execution.dispatch.originFile);assert.equal(executions,3);assert.ok(measured.commands.every(item=>item.exit===0));
  const verificationFile=execution.dispatch.originFile.replace('.origin.json','.verification.json'),sourceBytes=await fs.readFile(verificationFile),observationBytes=await fs.readFile(measured.observationFile);
