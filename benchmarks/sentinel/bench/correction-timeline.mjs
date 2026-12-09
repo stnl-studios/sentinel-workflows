@@ -44,7 +44,12 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
   const byCycle = indexRecords(scopedCycles,turnKey,gaps,'cycle');
   const bySnapshotTurn = indexRecords(snapshots,turnKey,gaps,'snapshot-turn');
   const bySnapshotIndex = indexRecords(snapshots,r=>validCount(r?.index)?r.index:null,gaps,'snapshot-index');
-  const byRecovery = indexRecords(recovery.filter(r=>DISPATCH.has(r?.event)),ACTION,gaps,'recovery-dispatch');
+  const recoveryDispatches=recovery.filter(r=>DISPATCH.has(r?.event));
+  const byRecovery = indexRecords(recoveryDispatches,ACTION,gaps,'recovery-dispatch');
+  // Conflicting details cannot establish the attempt, but dropping them must not
+  // transform a known readback turn into a supposedly fresh validation.
+  const waitTurns=new Set(recoveryDispatches.filter(r=>r.event==='wait-dispatched').map(turnKey).filter(Boolean));
+  const settlementTurns=new Set(recoveryDispatches.filter(r=>r.event==='settlement-dispatched').map(turnKey).filter(Boolean));
   const byRejection = indexRecords(rejections,REJECTION,gaps,'native-rejection');
   const reads = indexRecords(recovery.filter(r=>r?.event==='observed'&&READ_ONLY.has(r.action)),
     r=>nonempty(r.checkpoint)?JSON.stringify([r.action,r.checkpoint]):null,gaps,'checkpoint-read');
@@ -71,7 +76,7 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
   }
 
   const groups = new Map();
-  for (const key of [...byCycle.keys(),...bySnapshotTurn.keys()]) groups.set(key,{rejections:[],dispatches:[]});
+  for (const key of [...byCycle.keys(),...bySnapshotTurn.keys(),...waitTurns,...settlementTurns]) groups.set(key,{rejections:[],dispatches:[]});
   for (const [source,field] of [[byRejection,'rejections'],[byRecovery,'dispatches']]) {
     for (const [key] of source) {
       const row = one(source,key);
@@ -101,7 +106,7 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
       nonempty(dispatch.activationId) && dispatch.activationId===nativeOrigin?.activationId &&
       nonempty(dispatch.deliveryId) && dispatch.deliveryId===nativeOrigin?.normalHandoff?.deliveryId;
     const readback = (snap?.nativeSourceIndex != null && !correctiveValidation) ||
-      linked.dispatches.some(d=>d.event==='wait-dispatched'||d.event==='settlement-dispatched');
+      waitTurns.has(key) || settlementTurns.has(key);
     const previouslySeen = (proof,index,specPath) => snapshots.some(row=>validCount(row?.index)&&row.index<index&&
       [row.beforeAuthority,row.afterAuthority].some(a=>canonicalSpec(a?.specPath)===specPath&&['deliveries','completed'].some(k=>
         (ready(a)?.[k]??[]).some(d=>d.formalStatus==='PASS'&&sameProof(d,proof)))));
@@ -142,8 +147,8 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
       completeness:validCount(usage?.value)?(usage.complete===true&&cycle?.completeness==='complete'?'complete':'partial'):'unknown'
     };
     const kind = formalEvidence ? 'formal-pass-observed'
-      : dispatch?.event === 'wait-dispatched' ? (sameAttemptSource?'same-attempt-wait':'wait-observed')
-      : dispatch?.event === 'settlement-dispatched' ? 'settlement-dispatched'
+      : waitTurns.has(key) ? (sameAttemptSource?'same-attempt-wait':'wait-observed')
+      : settlementTurns.has(key) ? 'settlement-dispatched'
       : linked.rejections.length ? 'native-rejection'
       : stage === 'APPLY_FINDINGS' && handoff?.operation === stage && handoff.slice === snap?.slice && nonempty(handoff.deliveryId) ? 'findings-application'
       : dispatch ? 'recovery-dispatched' : 'provider-cycle';

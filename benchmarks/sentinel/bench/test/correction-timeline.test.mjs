@@ -144,3 +144,17 @@ test('the lifecycle file and its canonical SPEC directory cannot hide an earlier
   input.snapshots.push({...input.snapshots[2],beforeAuthority:prior});
   assert.equal(buildCorrectionTimeline(input).rows.find(x=>x.turnId==='pass').formalEvidence,null);
 });
+
+test('conflicting wait or settlement details cannot turn a readback into a fresh PASS',()=>{
+  for (const event of ['wait-dispatched','settlement-dispatched']) {
+    const input=trace();
+    const action=event==='wait-dispatched'?'WAIT_NATIVE_RESULT':'SETTLE_NATIVE_RESULT';
+    input.recovery.push({event,action,agentId:'/root/one',...id('pass')},{event,action,agentId:'/root/two',...id('pass')});
+    const timeline=buildCorrectionTimeline(input);
+    const row=timeline.rows.find(x=>x.turnId==='pass');
+    assert.equal(row.kind,event==='wait-dispatched'?'wait-observed':'settlement-dispatched');
+    assert.equal(row.formalEvidence,null);
+    assert.equal(row.sameAttemptSource,null);
+    assert.ok(timeline.gaps.some(g=>g.code==='IDENTITY_CONFLICT'));
+  }
+});
