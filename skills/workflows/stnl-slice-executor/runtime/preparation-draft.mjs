@@ -8,7 +8,7 @@ import {assertPreparationCandidate,preparePlanCandidate} from './prepare-plan-ca
 import {inspectCurrentExecution} from './execution-current-reader.mjs';
 import {canonicalPreparationInventory} from './execution-preparation-current.mjs';
 import {serializePlanPathClaims} from './serialize-plan-paths.mjs';
-import {resolveCurrentExecutionContext} from './execution-workspace.mjs';
+import {resolveCurrentExecutionContext,computeRequirementsAuthority} from './execution-workspace.mjs';
 import {portablePlanApprovalBytes,verifyPortablePlanApproval,verifyPortablePlanSource} from './portable-plan-approval.mjs';
 import {captureExecutionTree,readOwnedFile,writeNew,parseStrictJson,withExecutionPublicationLock,assertNoPendingExecutionPublication,syncLockParent,preparationRegistryPath,validatePreparationRegistry,persistAllocation} from './execution-publication.mjs';
 const artifact=name=>/^(?:plan|tasks)\.md$|^(?:plans|tasks)\/slice-[0-9]{2,}\.md$/u.test(name);
@@ -759,6 +759,18 @@ async function assertDraftCapture(options){
  if(!sourceMatches||expected!==JSON.stringify(manifest(await artifactsAt(owned.root,{technical:true}))))fail('Draft or technical snapshot changed after capture');
  return {candidateExecutionRoot:owned.root,captureSha256:hash(bytes),snapshotPath:await capturePath(options),artifacts:snapshot.artifacts,
   ...(binding.resumeDecisionSha256?{resumeDecisionSha256:binding.resumeDecisionSha256}:{})};
+}
+// Visual handoff reads the existing capture without recording approval.
+export async function inspectPreparationDraftForPreview(options){
+ const captured=await assertDraftCapture(options);
+ if(captured.captureSha256!==options.captureSha256)fail('Preview capture differs from the requested capture');
+ const snapshot=await read(captured.snapshotPath);
+ if(hash(json(snapshot))!==captured.captureSha256||
+    snapshot.requirementsAuthority!=='sha256:'+await computeRequirementsAuthority(options.specPath))
+  fail('Capture or requirements changed before preview');
+ const rechecked=await assertDraftCapture(options);
+ if(!equal(rechecked,captured))fail('Draft changed before preview');
+ return captured;
 }
 export async function assertPreparationDraftApproval(options,{required=false}={}){
  try{await fs.lstat(await linkPath(options));}catch(error){if(error.code==='ENOENT'&&!required)return null;throw Object.assign(new Error('Editable draft approval is required'),{code:'STALE_APPROVAL'});}

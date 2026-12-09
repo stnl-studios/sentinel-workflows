@@ -11,6 +11,7 @@ import {publishPreparationCandidate} from '../skills/workflows/stnl-execution-pl
 import {serializePlanPathClaims} from '../skills/workflows/stnl-execution-planner/runtime/serialize-plan-paths.mjs';
 import {inspectCurrentExecution} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-reader.mjs';
 import {createPreparationDraft,capturePreparationDraft,revisePreparationDraft,approvePreparationDraft,assertPreparationDraftApproval,preparationDraftPaths} from '../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs';
+import {createPlanPreview} from '../skills/workflows/stnl-execution-planner/runtime/plan-preview.mjs';
 import {READY_FIXTURE,copyTree} from '../skills/workflows/stnl-spec-lifecycle-manager/runtime/test/publisher-fixtures.mjs';
 const run=promisify(execFile);
 async function fixture(t,{form='standalone',single=false,specName='requirements.md'}={}){
@@ -36,6 +37,55 @@ function reviewFor(authority){
  const decision=(scope,sha,names)=>({scope,decision:'approved',authoritySha256:sha,examinedArtifactHashes:names.sort().map(name=>({path:name,sha256:hashes.get(name)})),evidenceDecisions:[],summary:'Mechanical test review of these exact current artifacts.'});
  return {globalReview:decision('set',authority.globalReviewAuthoritySha256,['plan.md','tasks.md']),deliveries:authority.deliveries.map(d=>({deliveryId:d.deliveryId,review:decision('slice',d.authoritySha256,[`plans/${d.slice}.md`,`tasks/${d.slice}.md`])}))};
 }
+
+test('offline visual preview binds its exact pre-approval capture and rejects an editable-only change',async t=>{
+ const f=await fixture(t),draft=await createPreparationDraft(f);
+ const file=path.join(draft.draftRoot,'plan.md');
+ const addFlow=async flow=>fs.appendFile(file,'\n- Preview flow: '+JSON.stringify(flow)+'\n');
+ await addFlow({kind:'change',current:['CSV','Save valid rows immediately'],proposed:['CSV','Validate all rows','Save & report']});
+ const first=await capturePreparationDraft(f),a={...f,captureSha256:first.captureSha256};
+ const controls=await preparationDraftPaths(f);
+ const original=await fs.readFile(controls.capture);
+ const live=await createPlanPreview(a);
+ assert.match(live,/Fluxo de componentes/u);
+ assert.match(live,/Save valid rows immediately/u);
+ assert.match(live,/Save &amp; report/u);
+ assert.match(live,/Depende de: <a href="#slice-01-scope">slice-01<\/a>/u);
+ assert.match(live,/Prepared node test/u);
+ assert.ok(live.includes(first.captureSha256));
+ const {stdout}=await run(process.execPath,[path.resolve('skills/workflows/stnl-execution-planner/runtime/plan-preview.mjs'),
+  '--spec-path',f.specPath,'--candidate-execution-root',f.candidateExecutionRoot,'--capture-sha256',first.captureSha256]);
+ assert.equal(stdout,live);
+ assert.deepEqual(await fs.readFile(controls.capture),original);
+ await assert.rejects(fs.access(controls.approval),{code:'ENOENT'});
+ await assert.rejects(assertPreparationDraftApproval(f,{required:true}),{code:'STALE_APPROVAL'});
+ assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
+
+ const editableTask=path.join(draft.draftRoot,'tasks','slice-01.md');
+ await fs.appendFile(editableTask,'\n');
+ await assert.rejects(createPlanPreview(a),{code:'STALE_APPROVAL'});
+ await assert.rejects(approvePreparationDraft({...f,approvedCaptureSha256:first.captureSha256}),{code:'STALE_APPROVAL'});
+ assert.ok(live.includes(first.captureSha256)&&live.includes('não consegue dizer se ela ainda é a vigente'));
+
+ await revisePreparationDraft(f);
+ const plan=await fs.readFile(file,'utf8');
+ await fs.writeFile(file,plan.replace(/^- Preview flow: .*$/mu,''));
+ await addFlow({kind:'new',current:null,proposed:['CSV','Review inventory','Check & verify']});
+ const second=await capturePreparationDraft(f),b={...f,captureSha256:second.captureSha256};
+ assert.notEqual(second.captureSha256,first.captureSha256);
+ await assert.rejects(createPlanPreview(a),{code:'STALE_APPROVAL'});
+ const refreshed=await createPlanPreview(b);
+ assert.doesNotMatch(refreshed,/<h3>Atual|Fluxo atual não documentado|<script>/u);
+ assert.match(refreshed,/Check &amp; verify/u);
+ assert.ok(refreshed.includes(second.captureSha256));
+ assert.ok(!refreshed.includes(first.captureSha256));
+ const initialSpec=await fs.readFile(f.specPath);
+ await fs.appendFile(f.specPath,'\nchanged authority\n');
+ await assert.rejects(createPlanPreview(b),{code:'STALE_APPROVAL'});
+ await fs.writeFile(f.specPath,initialSpec);
+ await approvePreparationDraft({...f,approvedCaptureSha256:second.captureSha256});
+ assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
+});
 
 test('editable Plan and Tasks beside SPEC stay non-authoritative through approval and independent review consumes exact snapshot',async t=>{
  const f=await fixture(t),draft=await createPreparationDraft(f);
