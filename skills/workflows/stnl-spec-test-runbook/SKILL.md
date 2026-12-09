@@ -83,6 +83,8 @@ A user may request generation directly or include it in an approved workflow. Th
 
 Return `GENERATED` or `BLOCKED`, the normalized scope/selection, `index.html` and helper paths, sources and canonical IDs used, gaps/blockers, security and browser/print checks, and reexecution behavior. Do not claim test execution, acceptance, validation, or closure merely because the runbook was generated.
 
+For an automatic receipt with exit zero, compare the actual observation with the approved expectation. If it contradicts that expectation, record `final_result.outcome: failed`, the exact `receipt_sha256`, and a reason with expected versus observed values. Do not use a green exit, HTML marks, or an unreviewed result as PASS. If the observation is missing or inconclusive, leave the result pending or blocked. This records a business verdict; it does not grant repair or CLOSE authority.
+
 ## Review after approved final QA
 
 An approved workflow that requires a final Runbook hands off to one structured, read-only review per changed repository. Ordinary `GENERATE_RUNBOOK` does not start a reviewer. Once all required QA cases have current evidence, use the same ephemeral SPEC manifest and freshly read QA report:

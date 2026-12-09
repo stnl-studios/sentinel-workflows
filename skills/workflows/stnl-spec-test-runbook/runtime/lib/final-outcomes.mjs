@@ -92,7 +92,8 @@ export function summarizeFinalQa(cases, observations) {
       if (typeof result.evidence !== 'string' || !result.evidence.trim()) {
         return { ...base, outcome: 'blocked', reason: 'MISSING_EVIDENCE' };
       }
-      return { ...base, outcome: result.outcome, evidence: result.evidence, testedWork };
+      return { ...base, outcome: result.outcome, evidence: result.evidence, testedWork,
+        ...(result.outcome === 'failed' && result.reason ? { reason: result.reason } : {}) };
     }
     return {
       ...base,
@@ -130,8 +131,10 @@ export async function projectFinalQa(manifest, readReport, readManualEvidence) {
     if (check.status === 'failed') {
       outcomes.push({ ...base, outcome: 'failed', evidence: check.receiptSha256 });
     } else if (check.status === 'observed') {
-      outcomes.push(draft?.outcome === 'passed' && draft.receipt_sha256 === check.receiptSha256
-        ? { ...base, outcome: 'passed', evidence: check.receiptSha256 }
+      outcomes.push(draft && ['passed', 'failed'].includes(draft.outcome)
+          && typeof check.receiptSha256 === 'string' && draft.receipt_sha256 === check.receiptSha256
+        ? { ...base, outcome: draft.outcome, evidence: check.receiptSha256,
+          ...(draft.outcome === 'failed' ? { reason: draft.reason } : {}) }
         : { ...base, outcome: 'blocked', reason: 'UNREVIEWED_OBSERVATION' });
     } else if (check.reason === 'MANUAL_QA_REQUIRED') {
       if (draft?.source && ['passed', 'failed'].includes(draft.outcome)) {

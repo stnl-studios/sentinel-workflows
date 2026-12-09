@@ -39,7 +39,7 @@ const run=promisify(execFile);
 const repo=path.resolve('.');
 const operationCli=path.join(repo,'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
 const digest=bytes=>`sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,finalQaDistinct=false,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
+async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,finalQaDistinct=false,finalQaBusiness=false,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
   const root=await fs.mkdtemp(path.join(scratchRoot,'stnl Initial test '));
   await run('git',['-C',root,'init','-q']);
   await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
@@ -84,7 +84,24 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       const file=path.join(specDir,name);
       const before=await fs.readFile(file,'utf8');
       assert.ok(before.includes(original),`fixture must contain: ${original}`);
-      await fs.writeFile(file,before.replace(original,replacement));
+      const businessRule=finalQaBusiness
+        ? replacement.replace('a non-string ID','a non-integer unit count')
+          .replace('without changing existing records','before admitting any rows')
+          .replace('Given existing data, a batch containing a non-integer unit count is rejected and the existing file stays byte-for-byte unchanged.',
+            'Reject a batch containing non-integer units. For the same catalog account, 7 projected and 3 actual units are reported separately; Actual is 3.')
+          .replace(/without changing (?:existing data|the persisted file)/u,'without admitting any rows')
+          .replace('preserves the existing file','does not admit partial results')
+          .replace('Rejection leaves pre-existing bytes intact.','Rejected input yields no report or imported rows.')
+          .replace('Invalid import is rejected without changing earlier data','Reject invalid units and keep projected and actual totals separate')
+          .replace('Invalid import is rejected','Reject non-integer units before importing')
+          .replace('Existing persisted data stays stable','Reject invalid units before admitting rows')
+          .replace('Previously imported records must be retained.','Only valid catalog rows contribute to a report.')
+          .replace('The import has a set of existing records.','A catalog account has projected and actual rows.')
+          .replace('Partial import on rejection','Incorrect actual total')
+          .replace('Writing records incrementally can leave partial data after rejection.','Combining projected and actual rows can inflate the actual total.')
+          .replace('Check that the original data remains byte-for-byte unchanged on rejection.','Reject non-integer units and compare the two report totals independently.')
+        : replacement;
+      await fs.writeFile(file,before.replace(original,businessRule));
     }
   }
 
@@ -148,7 +165,17 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
     }
     if(otherInput && ['plans/slice-02.md','tasks/slice-02.md'].includes(name)) content=content
       .replace('## Existing Inputs\n\n- none\n\n','## Existing Inputs\n\n- `../../../../src/other.txt`\n\n');
-    if(finalQa)content=content.replaceAll('Pay export prepared.','Reject invalid batches without changing stored data.')
+    if(finalQaBusiness)content=content.replaceAll('Pay export prepared.','Reject non-integer units and report 7 projected and 3 actual units separately.')
+      .replaceAll('Ship pay.','Import valid catalog rows and do not add projected units to actual units.')
+      .replaceAll('Preparing the initial pay execution image.','Preparing the initial catalog execution image.')
+      .replaceAll('Global pay execution plan.','Global catalog execution plan.')
+      .replaceAll('Prepare the pay export.','Prepare the catalog import and separate totals.')
+      .replaceAll('The pay export must be observable by the prepared test.','Reject non-integer units; report 7 projected and 3 actual for the same account.')
+      .replaceAll('Implement the pay export.','Implement the synthetic catalog import and report.')
+      .replaceAll('Partial pay check exists.','Import checks run; final QA evaluates the separate report totals.')
+      .replaceAll('Pay export compiles','Catalog import rejects non-integer units and emits observable totals')
+      .replaceAll('Implement the approved pay check','Implement the approved catalog checks');
+    else if(finalQa)content=content.replaceAll('Pay export prepared.','Reject invalid batches without changing stored data.')
       .replaceAll('Ship pay.','Reject invalid batch imports without changing stored data.');
     if(finalQa && name==='plan.md')content=content.trimEnd()+'\n'
       +(finalQaSecond
@@ -3262,7 +3289,7 @@ async function bConclude(f,kind,{edit=null,status='PASS',terminal=false,cliResum
   }else published=await publish(started.handle);
   assert.equal(published.publication,'confirmed');assert.equal(published.cleanup,'complete');
   assert.equal(digest(await fs.readFile(path.join(path.dirname(dispatch.originFile),'round-1.response.json'))),captured.rawResponseSha256);
-  return {started,dispatch,captured,published,root:path.dirname(dispatch.originFile),image:await captureCurrentExecution(f.specPath)};
+  return {started,dispatch,captured,published,measured,root:path.dirname(dispatch.originFile),image:await captureCurrentExecution(f.specPath)};
 }
 
 for(const change of ['typed-new','typed-edit','unpredicted','still-absent'])test(`output semantics ${change} survives capture and terminal formal`,async t=>{
@@ -4663,6 +4690,125 @@ export async function importBatch(file,source){
     await fs.copyFile(generated.output,path.join(out,'index.html'),fs.constants.COPYFILE_EXCL);
     await fs.copyFile(reportFile,path.join(out,'report.json'),fs.constants.COPYFILE_EXCL);
   }
+});
+
+test('Final QA distinguishes green transport from the actual catalog report outcome', async t => {
+  const runtime=path.join(repo,'skills/workflows/stnl-spec-test-runbook/runtime');
+  const helper=path.join(repo,'skills/workflows/stnl-slice-quality-manager/runtime/execution-current-operation.mjs');
+  const {inspectWorkspace}=await import(pathToFileURL(path.join(runtime,'lib/core.mjs')));
+  const env={...process.env,...desktopSitesGit};
+  await fs.mkdir(path.join(repo,'tmp'),{recursive:true});
+  let wrongRevision;
+  for (const expected of ['failed','passed']) await t.test(expected, async branch => {
+    const f=await fixture({kind:'lifecycle',single:true,productRefs:true,closeReady:true,finalQa:true,finalQaDistinct:true,finalQaBusiness:true});
+    branch.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+    const testPath=path.join(f.root,'src/pay.test.mjs');
+    await fs.appendFile(testPath,`
+import {importCatalog,report} from './pay.mjs';
+test('rejects_invalid_import',()=>assert.throws(()=>importCatalog([{account:'A',kind:'actual',units:'3'}]),/invalid/));
+test('accepts_valid_import',()=>{
+  const imported=importCatalog([{account:'A',kind:'projected',units:7},{account:'A',kind:'actual',units:3}]);
+  assert.equal(imported.length,2); // Transport-level check alone is green on either candidate.
+  console.log('CATALOG_OBSERVED '+JSON.stringify(report(imported,'A')));
+});
+`);
+    // Each candidate is a distinct, independently reviewed fixture activation.
+    // Do not overwrite a failing receipt or use a regenerated report as a retest.
+    await fs.writeFile(path.join(f.root,'candidate.txt'),expected+'\n');
+    await run('git',['-C',f.root,'add','candidate.txt']);
+    await run('git',['-C',f.root,'-c','user.name=Synthetic fixture','-c','user.email=fixture@example.invalid','commit','-qm','Bind catalog candidate']);
+    await installCurrentInitial(f);
+    const executed=await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),`
+export const pay=()=>'paid';
+export function importCatalog(rows){
+  if(rows.some(x=>!Number.isInteger(x.units)))throw new TypeError('invalid units');
+  return rows;
+}
+export function report(rows,account){
+  const selected=rows.filter(r=>r.account===account);
+  const sum=items=>items.reduce((total,row)=>total+row.units,0);
+  return {projected:sum(selected.filter(r=>r.kind==='projected')),
+    actual:sum(${expected==='failed'?'selected':"selected.filter(r=>r.kind==='actual')"})};
+}
+`)});
+    const implementation=executed.measured.commands;
+    assert.equal(implementation.length,2);
+    assert.ok(implementation.every(check=>check.exit===0));
+    assert.equal((await bConclude(f,'VALIDATE_SLICE')).image.inspection.state,'COMPLETE');
+    const args=[helper,'final-qa','--spec-path',f.specPath];
+    await run(process.execPath,args,{env});
+    const report=JSON.parse((await run(process.execPath,[...args,'--report-only'],{env})).stdout);
+    const [rejected,reportCard]=report.checks;
+    assert.deepEqual(report.checks.map(x=>[x.scenario,x.criterion,x.status]),[
+      ['TR-001','AC-001','observed'],['TR-002','AC-001','observed'],
+    ]);
+    const receipt=JSON.parse(await fs.readFile(reportCard.receipt,'utf8'));
+    assert.equal(receipt.checks[0].exit,0,'observation command does not vote on the business result');
+    assert.equal(receipt.executionContext.invocation.binding.scenario,reportCard.scenario);
+    const observed=JSON.parse(receipt.checks[0].stdout.match(/CATALOG_OBSERVED (\{[^}]+\})/u)?.[1]);
+    assert.deepEqual(observed,{projected:7,actual:expected==='failed'?10:3});
+    const outcome=observed.projected===7&&observed.actual===3?'passed':'failed';
+    assert.equal(outcome,expected);
+    const inspection=await inspectWorkspace(f.specPath,'SPEC',{});
+    const manifest={contract_version:1,title:'Synthetic catalog import',summary:'Project and actual units are separate.',
+      scope:inspection.scope,configuration:inspection.configuration,
+      sources:inspection.mandatory_sources.map(file=>({path:path.relative(inspection.source_root,file).split(path.sep).join('/'),
+        role:'spec',ids:file.endsWith('/acceptance-criteria.md')?['AC-001']:[]})),
+      scenarios:[rejected,reportCard].map(row=>({id:row.scenario,title:row===rejected?'Reject invalid units':'Separate projected and actual',
+        objective:'Validate observable catalog behavior',domain:'Import',types:['acceptance'],criticality:'high',initial_status:'not_run',
+        origins:[{kind:'acceptance',ref:'AC-001'}],preconditions:['A synthetic catalog account'],
+        steps:[{action:'Run the selected import check',expected:row===rejected?'Reject invalid units':'7 projected and 3 actual'}],
+        evidence:['Exact current scenario receipt'],approval_criteria:['Match the approved observable result'],
+        ...(row===rejected?{final_result:{outcome:'passed',reason:'Invalid units correctly rejected',receipt_sha256:row.receiptSha256}}:{})})),
+    };
+    const manifestFile=path.join(f.root,'tmp','business-manifest.json'),reportFile=path.join(f.root,'tmp','business-report.json');
+    const record=async()=>await fs.writeFile(manifestFile,JSON.stringify(manifest));
+    await fs.writeFile(reportFile,JSON.stringify(report));
+    const render=async()=>JSON.parse((await run(process.execPath,[path.join(runtime,'generate-runbook.mjs'),f.specPath,manifestFile,'{}',reportFile],{env})).stdout);
+    const {readRunbookReviewEvidence}=await import(pathToFileURL(path.join(runtime,'generate-runbook.mjs')));
+    const readReview=()=>readRunbookReviewEvidence(f.specPath,manifestFile,{},reportFile);
+    await record();
+    assert.equal((await render()).final_qa,'unresolved','green receipt alone cannot accept the report');
+    assert.equal(await readReview(),null);
+    manifest.scenarios[1].final_result={outcome,reason:'Expected projected=7 and actual=3; observed projected='+observed.projected+' and actual='+observed.actual,
+      receipt_sha256:reportCard.receiptSha256};
+    await record();
+    const generated=await render();
+    assert.equal(generated.final_qa,expected);
+    const html=await fs.readFile(generated.output,'utf8');
+    assert.match(html,new RegExp('data-final-qa-verdict="'+expected+'"','u'));
+    if(expected==='failed')assert.match(html,/observed projected=7 and actual=10/u);
+    const revision=reportCard.testedWork[0].revision;
+    assert.equal(revision,(await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim());
+    const {reviewCurrentRunbook}=await import(pathToFileURL(path.join(runtime,'lib/native-review.mjs')));
+    const directory=path.join(f.root,'tmp','business-review'); await fs.mkdir(directory);
+    let dispatched=0;
+    const requestReview=()=>reviewCurrentRunbook({specPath:f.specPath,manifestPath:manifestFile,
+      finalReportPath:reportFile,directory,describe:async({changes})=>({
+        repositoryId:reportCard.testedWork[0].repository,base:revision,head:revision,
+        diffSha256:digest(JSON.stringify(changes)),instructionsSha256:digest('catalog fixture instructions'),
+      }),adapter:{available:async()=>true,async review({targetSha256}){
+        dispatched++;
+        return {targetSha256,host:'codex',invocationId:'catalog-fixture-review',terminal:'completed',
+          verdict:'clean',outputSha256:digest('controlled fixture review result')};
+      }}});
+    if(expected==='failed'){
+      wrongRevision=revision;
+      assert.equal(await readReview(),null,'wrong business outcome must not admit structured review');
+      assert.equal((await requestReview()).reason,'CURRENT_RUNBOOK_PASS_REQUIRED');
+      assert.equal(dispatched,0);
+    }else{
+      assert.notEqual(revision,wrongRevision);
+      const proof=await readReview(); assert.deepEqual(proof.testedWork,reportCard.testedWork);
+      assert.equal((await requestReview()).state,'AWAITING_HUMAN_CLOSE');
+      assert.equal(dispatched,1);
+      await run('git',['-C',f.root,'-c','user.name=Synthetic fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','Advance beyond the reviewed revision']);
+      assert.equal(await readReview(),null,'the same files at a different revision cannot inherit final acceptance');
+      assert.equal((await render()).final_qa,'unresolved');
+      assert.equal((await requestReview()).reason,'CURRENT_RUNBOOK_PASS_REQUIRED');
+      assert.equal(dispatched,1,'stale evidence cannot launch another review');
+    }
+  });
 });
 
 test('final QA from a fresh CLI invocation requires COMPLETE and reuses the exact reviewed receipt',async t=>{

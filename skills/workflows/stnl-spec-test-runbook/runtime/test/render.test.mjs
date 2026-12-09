@@ -378,6 +378,16 @@ test("final QA evidence is separate from editable browser statuses and checks th
   assert.equal((await report()).verdict, "unresolved");
   attestation = { ...attestation, testedWork, scenario: automatic.id };
   assert.equal((await report()).rows[1].outcome, "blocked");
+  automatic.final_result = { outcome: "failed", receipt_sha256: "sha256:" + "1".repeat(64), reason: "Expected <3>; observed 10." };
+  assert.equal((await report()).rows[0].reason, "UNREVIEWED_OBSERVATION");
+  automatic.final_result.receipt_sha256 = receiptSha256;
+  const rejected = await report();
+  assert.deepEqual(rejected.rows[0], { scenario: automatic.id, criterion: "AC-001", required: true,
+    outcome: "failed", evidence: receiptSha256, testedWork, reason: "Expected <3>; observed 10." });
+  assert.equal(rejected.verdict, "failed");
+  const rejectedHtml = renderRunbook(manifest, rejected).html;
+  assert.match(rejectedHtml, /data-final-qa-verdict="failed"/u);
+  assert.match(rejectedHtml, /Expected &lt;3&gt;; observed 10\./u);
   checks[0].status = "failed";
   assert.equal((await report()).verdict, "failed");
 });
