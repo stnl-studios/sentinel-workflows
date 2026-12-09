@@ -39,7 +39,7 @@ const run=promisify(execFile);
 const repo=path.resolve('.');
 const operationCli=path.join(repo,'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
 const digest=bytes=>`sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,finalQaDistinct=false,finalQaBusiness=false,finalQaCompanion=null,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
+async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,byteQaSecond=false,byteQaOnly=false,byteQaMixed=false,finalQaDistinct=false,finalQaBusiness=false,finalQaCompanion=null,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
   const root=await fs.mkdtemp(path.join(scratchRoot,'stnl Initial test '));
   await run('git',['-C',root,'init','-q']);
   await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
@@ -118,10 +118,16 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
           assert.ok(await fs.stat(control("release-formal")));}assert.equal(pay(),"paid");});
       `:'test("AC-001",()=>assert.equal(pay(),"paid"));\n')
     :`import test from "node:test";import fs from "node:fs";test("AC-001",()=>{const file=new URL("./pay.mjs",import.meta.url);${staleMode==='once'?'if(!fs.existsSync(file))':''}fs.appendFileSync(file,"// verifier mutation\\n");});\n`);
+  if(byteQaMixed)await fs.appendFile(path.join(root,'src/pay.test.mjs'),
+    "\ntest('large original Final QA receipt',()=>{if(process.env.STNL_LARGE_QA_FIXTURE==='1')console.log(String.fromCharCode(92).repeat(1400000));});\n");
   if(independentAreas){await fs.mkdir(path.join(root,'other'));await fs.copyFile(path.join(root,'src/pay.test.mjs'),path.join(root,'other/pay.test.mjs'));}
   if(blockedInput){await fs.mkdir(path.join(root,'docs'));await fs.writeFile(path.join(root,'docs/qa.html'),'QA pending\n');}
   if(otherInput) await fs.writeFile(path.join(root,'src/other.txt'),'independent input\n');
   if(finalQaSecond)await fs.writeFile(path.join(root,'src/pay-rules.txt'),'Restricted payment rules.\n');
+  if(byteQaSecond)for(const leaf of ['left.json','right.json'])
+    await fs.writeFile(path.join(root,'other',leaf),'{"payment":"paid"}\n');
+  if(byteQaOnly)for(const leaf of ['left.json','right.json','extra.json'])
+    await fs.writeFile(path.join(root,'src',leaf),'{"payment":"paid"}\n');
   const before=await inspectCurrentExecution(specPath);
   const {context}=await resolveCurrentExecutionContext(specPath);
   const artifacts=new Map([...initialArtifacts({form:kind})].filter(([name])=>!single||!name.includes('slice-02')).map(([name,bytes])=>{
@@ -150,6 +156,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       if(productRefs)recipe.checks[0].inputs=[{kind:'product',path:
         finalQaSecond&&name.includes('slice-02')?'../../../../other/pay.mjs':'../../../../src/pay.mjs'}];
       if(inputTest)recipe.checks[0].args[1].file.kind='input';
+      if(byteQaMixed)recipe.checks.push({...recipe.checks[0],id:'verification-02'});
       if(finalQaCompanion) {
         const first=recipe.checks[0];
         recipe.checks=['reject','read'].map((name,i)=>({...first,id:'verification-0'+(i+1),
@@ -190,10 +197,18 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
         ?'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01","repairFiles":["src/pay.mjs","src/pay-rules.txt"]}\n'
         :'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01"}\n')
       +(finalQaSecond
-        ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-02","check":"verification-01"}\n'
+        ?(byteQaSecond
+          ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-02","builtin":"bytes-equal-v1","files":["other/left.json","other/right.json"]}\n'
+          :'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-02","check":"verification-01"}\n')
         :finalQaDistinct
          ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","check":"verification-02"}\n'
          :'- Final QA: {"scenario":"TR-002","criterion":"AC-001","manual":true}\n');
+    if(byteQaOnly&&name==='plan.md')content=content.trimEnd()+'\n'
+      +'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","builtin":"bytes-equal-v1","files":["src/left.json","src/right.json"]}\n'
+      +(byteQaMixed
+        ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","check":"verification-01"}\n'
+          +'- Final QA: {"scenario":"TR-003","criterion":"AC-001","slice":"slice-01","check":"verification-02"}\n'
+        :'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","builtin":"bytes-equal-v1","files":["src/left.json","src/extra.json"]}\n');
     if(finalQaCompanion&&name==='plan.md')content+='- Final QA companion: '+JSON.stringify(finalQaCompanion)+'\n';
     return [name,Buffer.from(content)];
   }));
@@ -213,7 +228,8 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
   }
   await run('git',['-C',root,'add','.gitignore',path.relative(root,authorityPath),'src/pay.test.mjs',
     ...(independentAreas?['other/pay.test.mjs']:[]),
-    ...(otherInput?['src/other.txt']:[]),...(finalQaSecond?['src/pay-rules.txt']:[])]);
+    ...(otherInput?['src/other.txt']:[]),...(finalQaSecond?['src/pay-rules.txt']:[]),...(byteQaSecond?['other/left.json','other/right.json']:[]),
+    ...(byteQaOnly?['src/left.json','src/right.json','src/extra.json']:[])]);
   await run('git',['-C',root,'-c','user.name=Sentinel','-c','user.email=sentinel@example.invalid',
     'commit','-qm','fixture baseline']);
   return {root,specPath,preparationRoot,review};
@@ -5199,9 +5215,10 @@ for(const event of [{type:'thread.started',thread_id:'fixture'},
 
 });
 
-for(const interruption of ['before','after'])
-test(`a settled final QA failure needs independent review and recovers ${interruption} rename`,async t=>{
-  const f=await fixture({kind:'lifecycle',independentAreas:true,productRefs:true,closeReady:true,finalQa:true,finalQaSecond:true});
+for(const variant of ['before','after','reuse'])
+test(`a settled final QA failure needs independent review and recovers ${variant==='reuse'?'before rename with proven QA reuse':variant+' rename'}`,async t=>{
+  const reuse=variant==='reuse',interruption=reuse?'before':variant;
+  const f=await fixture({kind:'lifecycle',independentAreas:true,productRefs:true,closeReady:true,finalQa:true,finalQaSecond:true,byteQaSecond:reuse});
   t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   const counter=path.join(f.root,'tmp','late-failure-count');
   await fs.mkdir(path.dirname(counter),{recursive:true});
@@ -5263,6 +5280,16 @@ test('independent proof only uses its own module and counter',async()=>{
   const preflight=async(scenario,files)=>JSON.parse((await run(process.execPath,
     [operationCli,'preflight-final-qa-repair','--spec-path',f.specPath,'--scenario',scenario,'--files-json',JSON.stringify(files)],
     {env:{...process.env,...desktopSitesGit}})).stdout);
+  if(reuse){
+    const pathB=first.checks[1].receipt;
+    const bytes=await fs.readFile(pathB);
+    await fs.unlink(pathB);
+    assert.deepEqual(await preflight('TR-001',['src/pay.mjs']),
+      {state:'REPAIR_NOT_ELIGIBLE',reason:'FINAL_QA_BYTE_ORIGINAL_REQUIRED',scenario:'TR-001'});
+    const resumed=await finalQa();
+    assert.equal(resumed.checks[1].status,'observed','the missing original can still be captured before any repair owner exists');
+    assert.deepEqual(await fs.readFile(pathB),bytes);
+  }
   const repair=await preflight('TR-001',['src/pay.mjs']);
   assert.deepEqual(repair,{...source,state:'REPAIR_SCOPE_VERIFIED',deliveryId:DELIVERY_IDS[0],
     files:[{path:'src/pay.mjs',sha256:digest(await fs.readFile(path.join(f.root,'src/pay.mjs')))}]});
@@ -5304,7 +5331,7 @@ test('independent proof only uses its own module and counter',async()=>{
   assert.deepEqual(await stage(),{state:'REPAIR_NOT_ELIGIBLE',reason:'REPAIR_PATH_OUTSIDE_APPROVED_SCOPE',scenario:'TR-001'});
   assert.deepEqual(await finalQa(),first);
   assert.equal(await fs.readFile(counter,'utf8'),'check\ncheck\ncheck\n');
-  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\n');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\n'.repeat(reuse?2:3));
   const receipt=first.checks[0].receipt;
   const stored=JSON.parse(await fs.readFile(receipt,'utf8'));
   await fs.writeFile(receipt,JSON.stringify({...stored,status:'started'})+'\n');
@@ -5341,7 +5368,7 @@ test('independent proof only uses its own module and counter',async()=>{
   const verified=await run(process.execPath,['--test','--test-reporter=tap','src/pay.test.mjs'],{cwd:isolated,env:childEnvironment});
   assert.match(verified.stdout,/ok \d+ - the primary and secondary payment implementations agree when integrated/u);
   assert.equal(await fs.readFile(repairedCounter,'utf8'),'check\n');
-  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\n');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\n'.repeat(reuse?2:3));
   assert.equal(digest(await fs.readFile(path.join(f.root,candidatePath))),repair.files[0].sha256);
 
   // Restore the isolated Git object identity after the stale-HEAD counterproof.
@@ -5429,7 +5456,7 @@ fs.rename=async (from,to)=>{
   const renewed=await bConclude(f,'VALIDATE_SLICE');
   assert.equal(renewed.image.inspection.state,'COMPLETE');
   assert.equal(renewed.image.inspection.deliveries[1].evidenceSha256,image.inspection.deliveries[1].evidenceSha256);
-  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\n');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\n'.repeat(reuse?2:3));
   assert.equal(await fs.readFile(counter,'utf8'),'check\ncheck\ncheck\ncheck\n');
   const originalA=await fs.readFile(receipt);
   const originalB=await fs.readFile(first.checks[1].receipt);
@@ -5440,32 +5467,44 @@ fs.rename=async (from,to)=>{
     'skills/workflows/stnl-spec-test-runbook/runtime/final-qa-successor.mjs')));
   const inferred=await deriveFinalQaSuccessor({directory:path.dirname(receipt),image:renewed.image,
     activation:currentActivation,scenario:'TR-001',criterion:'AC-001',work:nextReadback.checks[0].testedWork});
-  assert.equal(nextReadback.checks[1].status,'pending','read-only must not create the refresh');
-  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\n');
+  assert.equal(nextReadback.checks[1].status,reuse?'reused':'pending','read-only must not create the refresh');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\n'.repeat(reuse?2:3));
   assert.ok(inferred,JSON.stringify({activation:{sequence:currentActivation.sequence,lastAttempt:currentActivation.lastAttempt},
     appliedSequence:appliedRecord.sourceSequence,expectedWork:appliedRecord.changedWork,readwork:nextReadback.checks[0].testedWork,
     observedValidation:renewed.image.inspection.deliveries[0].observedValidation}));
+  if(reuse){
+    await fs.unlink(first.checks[1].receipt);
+    const missing=await finalQa();
+    assert.equal(missing.checks[1].status,'pending');
+    assert.equal(missing.checks[1].reason,'FINAL_QA_BYTE_ORIGINAL_REQUIRED');
+    await assert.rejects(fs.lstat(first.checks[1].receipt),{code:'ENOENT'});
+    await fs.writeFile(first.checks[1].receipt,originalB);
+  }
   // An incomplete baseline for B does not authorize a fresh dispatch;
   // completing A does not change this. Restore the exact baseline afterwards.
   await fs.writeFile(first.checks[1].receipt,JSON.stringify({...JSON.parse(originalB),status:'started'})+'\n');
   const noSibling=await finalQa();
   assert.equal(noSibling.checks[0].status,'observed');
   assert.equal(noSibling.checks[1].reason,'FINAL_QA_RECEIPT_UNRESOLVED');
-  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\n');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\n'.repeat(reuse?2:3));
   await fs.writeFile(first.checks[1].receipt,originalB);
   const successor=await finalQa();
   assert.equal(successor.checks[0].status,'observed',JSON.stringify(successor));
   assert.equal(successor.checks[0].exit,0);
   assert.notEqual(successor.checks[0].receipt,receipt);
-  assert.equal(successor.checks[1].status,'observed','unproven independence requires a fresh check, not PASS reuse');
+  assert.equal(successor.checks[1].status,reuse?'reused':'observed','only proved independence may skip a fresh check');
   assert.equal(successor.checks[1].exit,0);
-  assert.notEqual(successor.checks[1].receipt,first.checks[1].receipt);
+  if(reuse){
+    assert.equal(successor.checks[1].receipt,first.checks[1].receipt);
+    assert.equal(successor.checks[1].sourceReceiptSha256,digest(originalB));
+    assert.equal((await fs.readdir(path.dirname(receipt))).some(name=>name.startsWith('TR-002.after-')),false);
+  }else assert.notEqual(successor.checks[1].receipt,first.checks[1].receipt);
   assert.equal(successor.state,'QA_OBSERVED');
   assert.deepEqual(await fs.readFile(receipt),originalA);
   assert.deepEqual(await fs.readFile(first.checks[1].receipt),originalB);
   assert.deepEqual(await finalQa(),successor);
   assert.equal(await fs.readFile(counter,'utf8'),'check\ncheck\ncheck\ncheck\ncheck\n');
-  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\ncheck\n');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\n'.repeat(reuse?2:4));
   const newReport=await finalQa(true);
   assert.notEqual(newReport.checks[0].receiptSha256,report.checks[0].receiptSha256);
   assert.equal(newReport.checks[0].status,'observed');
@@ -5479,7 +5518,8 @@ fs.rename=async (from,to)=>{
   await fs.writeFile(successor.checks[1].receipt,JSON.stringify({...JSON.parse(freshB),status:'started'})+'\n');
   assert.equal((await finalQa()).checks[1].reason,'FINAL_QA_RECEIPT_UNRESOLVED');
   assert.equal((await readCurrentFinalQaReport(f.specPath,newReport)).checks[1].reason,'STALE_OR_MISMATCHED_RESULT');
-  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\ncheck\ncheck\ncheck\n');
+  assert.equal(await fs.readFile(siblingCounter,'utf8'),'check\n'.repeat(reuse?2:4));
+  if(reuse)await fs.writeFile(successor.checks[1].receipt,freshB);
   const freshBytes=await fs.readFile(successor.checks[0].receipt);
   await fs.writeFile(successor.checks[0].receipt,JSON.stringify({...JSON.parse(freshBytes),status:'started'})+'\n');
   assert.equal((await finalQa()).checks[0].reason,'FINAL_QA_RECEIPT_UNRESOLVED');
@@ -5513,6 +5553,30 @@ fs.rename=async (from,to)=>{
     await fs.writeFile(reportFile,JSON.stringify(newReport));
     await fs.writeFile(manifestFile,JSON.stringify(manifest));
     const readReview=(await import(pathToFileURL(path.join(runbook,'generate-runbook.mjs')))).readRunbookReviewEvidence;
+    if(reuse){
+      const old=structuredClone(manifest);
+      old.scenarios[1].final_result.receipt_sha256=report.checks[1].receiptSha256;
+      await fs.writeFile(manifestFile,JSON.stringify(old));
+      assert.equal(await readReview(f.specPath,manifestFile,{},reportFile),null,'old acceptance does not match derived current provenance');
+      await fs.writeFile(manifestFile,JSON.stringify(manifest));
+      const forged=structuredClone(newReport);
+      forged.checks[1].sourceReceiptSha256='sha256:'+'0'.repeat(64);
+      const readForged=await readCurrentFinalQaReport(f.specPath,forged);
+      assert.equal(readForged.checks[1].reason,'STALE_OR_MISMATCHED_RESULT');
+      const conflicting=structuredClone(newReport);
+      conflicting.checks.push({...conflicting.checks[1],criterion:'AC-999'});
+      assert.deepEqual((await readCurrentFinalQaReport(f.specPath,conflicting)).checks,[]);
+      const reordered={...newReport,checks:newReport.checks.slice().reverse()};
+      assert.deepEqual((await readCurrentFinalQaReport(f.specPath,reordered)).checks,projected.checks);
+      const {generateRunbook}=await import(pathToFileURL(path.join(runbook,'generate-runbook.mjs')));
+      const generated=await generateRunbook(f.specPath,manifestFile,{},reportFile);
+      assert.match(await fs.readFile(generated.output,'utf8'),/Reused result|Resultado reaproveitado/u);
+      const operands=['left.json','right.json'].map(name=>path.join(f.root,'other',name));
+      const snapshots=await Promise.all(operands.map(file=>fs.readFile(file)));
+      for(const file of operands)await fs.writeFile(file,'both are now different from the checked originals\n');
+      assert.notEqual((await finalQa(true)).state,'QA_OBSERVED');
+      for(const [index,file] of operands.entries())await fs.writeFile(file,snapshots[index]);
+    }
     assert.equal((await readReview(f.specPath,manifestFile,{},reportFile))?.finalQa,'passed');
     const host=path.join(f.root,'tmp','repair-fixture-codex.mjs');
     const hostHome=path.join(f.root,'tmp','repair-fixture-codex-home');
@@ -5577,6 +5641,45 @@ for(const event of [{type:'thread.started',thread_id:'fixture'},{type:'turn.star
     }
   }
 
+});
+
+for(const byteQaMixed of [false,true])
+test(`a missing ${byteQaMixed?'executable':'typed'} original cannot mix QA bases after a revision change`,async t=>{
+  const f=await fixture({kind:'lifecycle',single:true,closeReady:true,productRefs:true,byteQaOnly:true,byteQaMixed});
+  t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  await bConclude(f,'VALIDATE_SLICE');
+  const finalQa=async()=>JSON.parse((await run(process.execPath,
+    [operationCli,'final-qa','--spec-path',f.specPath],{env:{...process.env,...desktopSitesGit,
+      ...(byteQaMixed?{STNL_LARGE_QA_FIXTURE:'1'}:{})}})).stdout);
+  const initial=await finalQa();
+  if(initial.state!=='QA_OBSERVED'){
+    const a=initial.checks[0]?.receipt;
+    if(a)for(const name of await fs.readdir(path.dirname(a))){
+      const file=path.join(path.dirname(a),name);
+      const value=JSON.parse(await fs.readFile(file,'utf8'));
+      t.diagnostic(JSON.stringify({name,bytes:(await fs.stat(file)).size,status:value.status,interruption:value.interruption?.outcome,detail:value.interruption?.detail}));
+    }
+  }
+  assert.equal(initial.state,'QA_OBSERVED',JSON.stringify(initial));
+  if(byteQaMixed){
+    assert.equal(initial.checks[2].status,'observed','later check can read an earlier valid large receipt');
+    assert.ok((await fs.stat(initial.checks[1].receipt)).size>4*1024*1024);
+  }
+  const head=initial.checks[0].testedWork[0].revision;
+  const first=await fs.readFile(initial.checks[0].receipt);
+  await fs.unlink(initial.checks[1].receipt);
+  await run('git',['-C',f.root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+    'commit','--allow-empty','-m','Advance unchanged fixture work']);
+  const shifted=await finalQa();
+  assert.equal(shifted.state,'QA_UNRESOLVED');
+  assert.equal(shifted.checks[1].reason,byteQaMixed?'FINAL_QA_CHECK_UNAVAILABLE':'FINAL_QA_BYTE_ORIGINAL_REQUIRED');
+  await assert.rejects(fs.lstat(initial.checks[1].receipt),{code:'ENOENT'});
+  assert.deepEqual(await fs.readFile(initial.checks[0].receipt),first);
+  const newHead=(await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim();
+  await run('git',['-C',f.root,'update-ref','HEAD',head,newHead]);
+  assert.deepEqual(await finalQa(),initial,'an incomplete run can finish on its original basis');
 });
 
 test('fresh SPEC CLOSE refuses NEEDS_FIX until the approved APPLY and fresh validation chain passes',async t=>{

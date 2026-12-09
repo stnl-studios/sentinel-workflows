@@ -65,6 +65,26 @@ When requested in scope, add explicit rows to **Global Risks and Integration** b
 
 Each executable row selects an exact check in an already reviewed recipe and an acceptance criterion owned by that slice. Scenario IDs link results, not authority. Keep stable scenario mapping when generating the Runbook. No shell command, arbitrary path, skipped-as-passed status, or new operation is inferred. Manual rows remain pending. This entry covers the authenticated product repository; any other repository lacking admitted evidence remains visibly pending. Bound receipt files in the existing excluded execution namespace are durable observations, not scratch for cleanup while acceptance is open. A missing completion for a started receipt does not authorize replay. A zero exit is an observation, not a substitute for checking expected outcomes. Before approval, state the observable output or invariant each required criterion needs (e.g., 7 projected and 3 actual in a report, not 10 actual). The reviewer should be able to name a wrong result the check would reject or expose for an explicit QA judgment. If the recipe cannot expose it, revise the proof or retain a pending manual case.
 
+For a single repository, a newly approved plan can instead opt in to the
+data-only byte equality check when the criterion actually requires two
+artifacts to be identical:
+
+```text
+- Final QA: {"scenario":"TR-003","criterion":"AC-003","slice":"slice-02","builtin":"bytes-equal-v1","files":["dist/first.json","dist/second.json"]}
+```
+
+Use two distinct exact repository-relative regular files covered by that
+delivery's observed manifest. No command, repair paths, or companion may
+be combined with this row. Each file is limited to 1 MiB for this check.
+A completed equal observation can be reported as reused only across one
+authenticated repair outside those two files, with the exact approval,
+source receipt and both file hashes and modes still proved. No new check
+is dispatched for the reused case, but Sentinel still verifies current
+evidence. The Runbook binds acceptance to the current derived digest,
+retains the original, and marks the result as reused. If evidence is
+ambiguous, leave the row unresolved; ordinary recipe checks retain their
+existing recheck behavior. Human CLOSE is unchanged.
+
 For the two-repository pilot, the approved plan may also declare one
 physical sibling checkout. Name its exact pre-change Git commit and the
 files affected by the diff or read by the integration check:

@@ -2305,7 +2305,7 @@ function requiredCloseQaScenarios(preparation){
   return ids;
 }
 
-async function inspectCloseQaMaterial(file, role, approved) {
+async function inspectCloseQaMaterial(file, role, approved, byteQaDigests=new Map()) {
   const metadata=await fs.lstat(file);
   if(!approved.size||!metadata.isDirectory()||await fs.realpath(file)!==file)
     fail('CLOSE preserves unproven review or QA material',file);
@@ -2316,7 +2316,9 @@ async function inspectCloseQaMaterial(file, role, approved) {
     const child=path.join(file,name);
     const meta=await fs.lstat(child);
     if(!meta.isFile()||meta.nlink!==1||meta.size>8*1024*1024)fail('invalid CLOSE review or QA receipt',child);
-    const record=parseStrictJson((await readOwnedFile(child)).bytes.toString('utf8'));
+    const bytes=(await readOwnedFile(child)).bytes;
+    if(role==='final-qa-v1'&&byteQaDigests.get(name)==='sha256:'+createHash('sha256').update(bytes).digest('hex'))continue;
+    const record=parseStrictJson(bytes.toString('utf8'));
     if(role==='final-qa-v1'){
       const id=/^(TR-[0-9]{3,})(?:\.(?:from|after)-[a-f0-9]{64})?\.json$/u.exec(name)?.[1];
       const invocation=record.executionContext?.invocation;
@@ -2346,6 +2348,7 @@ async function captureCloseOperationalInventory(target,transactionId,{historical
   const selected=names.filter(name=>!own.has(name));
   const image=await lexists(path.join(target,'execution'))?await captureCurrentExecution(path.join(target,'feature_spec.md')):null;
   if(image!==null&&image.inspection.state!=='COMPLETE')fail('CLOSE retirement requires current integral COMPLETE',target);
+  const byteQaHistory=new Map();
   const repairNames=selected.filter(name=>/^final-qa-(?:repair|review)-/u.test(name));
   let repairArtifacts=new Map();
   if(repairNames.length){
@@ -2374,7 +2377,14 @@ async function captureCloseOperationalInventory(target,transactionId,{historical
     if(name==='structured-review-v1'||name==='final-qa-v1'){
       if(image===null)fail('CLOSE preserves review material without official execution',file);
       const preparation=parseStrictJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
-      await inspectCloseQaMaterial(file,name,requiredCloseQaScenarios(preparation));
+      let admittedBytes=new Map();
+      if(name==='final-qa-v1'){
+        const {readByteQaArchiveDigests}=await import('../../../stnl-spec-test-runbook/runtime/review-runbook.mjs');
+        admittedBytes=await readByteQaArchiveDigests(file,image);
+        if(admittedBytes===null)fail('CLOSE preserves unresolved built-in Final QA',file);
+        for(const [leaf,sha256] of admittedBytes)byteQaHistory.set(name+'/'+leaf,sha256);
+      }
+      await inspectCloseQaMaterial(file,name,requiredCloseQaScenarios(preparation),admittedBytes);
       continue;
     }
     const metadata=await fs.lstat(file,{bigint:true});
@@ -2536,7 +2546,7 @@ async function captureCloseOperationalInventory(target,transactionId,{historical
     const actual=(await fs.readdir(file)).sort(compareCodePoints);if(actual.length!==allowed.size||actual.some(name=>!allowed.has(name)))fail('CLOSE retirement preserves extra or unique operation material',file);
   }
   const rows=await captureRetirementRoles(materialParent(target),{names:selected});
-  for(const [name,sha256] of repairArtifacts)if(!rows.some(row=>row.path===name&&row.kind==='file'&&row.sha256===sha256))
+  for(const [name,sha256] of [...repairArtifacts,...byteQaHistory])if(!rows.some(row=>row.path===name&&row.kind==='file'&&row.sha256===sha256))
     fail('CLOSE Final QA repair bytes changed during inventory',path.join(materialParent(target),name));
   if(compactAsciiJson(names)!==compactAsciiJson((await fs.readdir(materialParent(target))).sort(compareCodePoints)))fail('CLOSE retirement namespace changed during inventory',materialParent(target));
   return rows;

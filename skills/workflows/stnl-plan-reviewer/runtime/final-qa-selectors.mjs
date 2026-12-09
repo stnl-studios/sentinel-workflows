@@ -6,6 +6,11 @@ import {readFinalQaCompanions} from './final-qa-repository-contract.mjs';
 const prefix='- Final QA: ';
 const id=/^TR-[0-9]{3,}$/u;
 const keys=(item,expected)=>Object.keys(item).sort().join(',')===expected;
+export const BYTE_EQUALITY_V1='bytes-equal-v1';
+function operandPath(value){
+  return typeof value==='string'&&value.length>0&&value.length<=512
+    &&value.split('/').every(segment=>/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u.test(segment)&&!segment.endsWith('.'));
+}
 function invalid(reasonCode,message){
   throw Object.assign(new Error(message),{code:'INVALID_ARGUMENTS',reasonCode});
 }
@@ -30,6 +35,22 @@ export function resolveFinalQaSelectors(preparation){
     if(scenarios.has(item.scenario))invalid('FINAL_QA_SCENARIO_DUPLICATE','duplicate Final QA scenario '+item.scenario);
     scenarios.add(item.scenario);
     if(keys(item,'criterion,manual,scenario')&&item.manual===true)return {item,manual:true};
+    if(Object.hasOwn(item,'builtin')){
+      if(companions.length)invalid('FINAL_QA_REPOSITORY_INVALID','Built-in Final QA is single-repository only');
+      if(!keys(item,'builtin,criterion,files,scenario,slice')
+        ||item.builtin!==BYTE_EQUALITY_V1||typeof item.slice!=='string'
+        ||!Array.isArray(item.files)||item.files.length!==2||!item.files.every(operandPath)
+        ||item.files[0].toLowerCase()===item.files[1].toLowerCase())
+        invalid('FINAL_QA_SELECTOR_INVALID',item.scenario+': built-in Final QA needs two distinct explicit product file paths');
+      const member=members.get(item.slice),delivery=leaves.get(member?.deliveryId);
+      if(!delivery?.obligations.some(row=>row.requirement===item.criterion))
+        invalid('FINAL_QA_CRITERION_UNOWNED',item.scenario+': Final QA criterion is not owned by '+item.slice);
+      const key=JSON.stringify([member.deliveryId,item.builtin,...item.files.slice().sort()]);
+      const prior=selected.get(key);
+      if(prior)invalid('FINAL_QA_SELECTOR_DUPLICATE','Duplicate built-in Final QA selector: '+prior+' and '+item.scenario);
+      selected.set(key,item.scenario);
+      return {item,member,delivery,builtin:true,manual:false};
+    }
     const repairDeclared=Object.hasOwn(item,'repairFiles');
     if(companions.length&&repairDeclared)invalid('FINAL_QA_REPOSITORY_INVALID','The two-repository pilot does not authorize late repairs');
     if(!keys(item,repairDeclared?'check,criterion,repairFiles,scenario,slice':'check,criterion,scenario,slice')
