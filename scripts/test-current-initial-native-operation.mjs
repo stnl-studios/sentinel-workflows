@@ -5347,6 +5347,25 @@ test('independent proof only uses its own module and counter',async()=>{
   // The prior empty commit did not edit files or the index.
   const staleHead=(await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim();
   await run('git',['-C',f.root,'update-ref','HEAD',source.testedWork[0].revision,staleHead]);
+  if(interruption==='before'){
+    await fs.writeFile(proposalFile,JSON.stringify({...proposal,diagnosis:'A different proposed diagnosis.',
+      edits:[{path:candidatePath,bytesBase64:Buffer.from('export const pay=()=>"paid";\n').toString('base64')}]}));
+    const discarded=await stage();
+    assert.equal(discarded.state,'AWAITING_REPAIR_REVIEW');
+    const command=async(name,args=[])=>JSON.parse((await run(process.execPath,
+      [operationCli,name,'--spec-path',f.specPath,'--candidate-sha256',discarded.candidateSha256,...args],
+      {env:{...process.env,...desktopSitesGit}})).stdout);
+    const {request}=await command('reserve-final-qa-repair-review');
+    await command('bind-final-qa-repair-review',['--dispatch-id',request.dispatchId,'--agent-id','native/rejected-reviewer']);
+    const file=path.join(f.root,'tmp','repair-rejection.json');
+    await fs.writeFile(file,JSON.stringify({agentId:'native/rejected-reviewer',status:'completed',finalResponse:JSON.stringify({
+      format:'stnl-final-qa-repair-review-v2',candidateSha256:discarded.candidateSha256,dispatchId:request.dispatchId,
+      failureReceiptSha256:source.receiptSha256,activationId:source.activationId,decision:'rejected',
+      rationale:'This candidate does not preserve the payment status interface.',
+    })})+'\n');
+    assert.equal((await command('capture-final-qa-repair-review',['--tool-result-file',file])).state,'REPAIR_REVIEW_REJECTED');
+    await assert.rejects(()=>command('apply-final-qa-repair'),error=>JSON.parse(error.stdout).code==='STALE_APPROVAL');
+  }
   const reviewFile=path.join(f.root,'tmp','repair-review.json');
   const operation=async(command,args=[])=>JSON.parse((await run(process.execPath,
     [operationCli,command,'--spec-path',f.specPath,'--candidate-sha256',staged.candidateSha256,...args],
@@ -5518,8 +5537,8 @@ for(const event of [{type:'thread.started',thread_id:'fixture'},{type:'turn.star
     assert.equal((await captureCurrentExecution(f.specPath)).inspection.state,'COMPLETE');
     await fs.unlink(unknown);
     const repairNames=(await fs.readdir(namespace)).filter(name=>/^final-qa-(?:repair|review)-/u.test(name));
-    assert.equal(repairNames.length,6);
-    const binding=repairNames.find(name=>name.endsWith('.binding.json'));
+    assert.equal(repairNames.length,10);
+    const binding='final-qa-review-'+staged.candidateSha256.slice(7)+'.binding.json';
     const bindingFile=path.join(namespace,binding);
     const savedBinding=await fs.readFile(bindingFile);
     await fs.writeFile(bindingFile,JSON.stringify({...JSON.parse(savedBinding),agentId:'unrelated-agent'})+'\n');
@@ -5531,6 +5550,14 @@ for(const event of [{type:'thread.started',thread_id:'fixture'},{type:'turn.star
     await assert.rejects(close,/CLOSE.*(?:blocked|unproven|repair)/u);
     assert.equal((await captureCurrentExecution(f.specPath)).inspection.state,'COMPLETE');
     await fs.writeFile(applied.publicationPath,settlement);
+    const rejectedReceipt=repairNames.find(name=>name.endsWith('.receipt.json')
+      &&name!=='final-qa-review-'+staged.candidateSha256.slice(7)+'.receipt.json');
+    const rejectedFile=path.join(namespace,rejectedReceipt);
+    const rejectedBytes=await fs.readFile(rejectedFile);
+    await fs.unlink(rejectedFile);
+    await assert.rejects(close,/CLOSE.*(?:blocked|unproven|repair)/u);
+    assert.equal((await captureCurrentExecution(f.specPath)).inspection.state,'COMPLETE');
+    await fs.writeFile(rejectedFile,rejectedBytes);
     const preserved=await Promise.all([
       ...repairNames.map(name=>path.join(namespace,name)),receipt,first.checks[1].receipt,
       successor.checks[0].receipt,successor.checks[1].receipt,

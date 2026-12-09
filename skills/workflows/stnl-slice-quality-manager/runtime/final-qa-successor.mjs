@@ -19,6 +19,60 @@ const read=async filename=>{
   return {bytes:owned.bytes,value:parseCurrentJson(owned.bytes.toString('utf8'))};
 };
 
+function readRepairArtifactSet(namespace) {
+  const artifactDigests=new Map();
+  const artifact=async name=>{
+    const owned=await read(path.join(namespace,name));
+    artifactDigests.set(name,sha(owned.bytes));
+    return owned;
+  };
+  return {artifact,artifactDigests};
+}
+
+async function verifyRepairReview(artifact,candidate,packet,review,decision) {
+  const source=packet.source,reviewBase='final-qa-review-'+candidate.slice(7);
+  if(review.format!=='stnl-final-qa-repair-review-receipt-v1'||review.tool?.status!=='completed'
+    ||review.review?.format!=='stnl-final-qa-repair-review-v2'||review.review.decision!==decision
+    ||review.review.candidateSha256!==candidate||review.review.failureReceiptSha256!==source.receiptSha256
+    ||review.review.activationId!==source.activationId
+    ||typeof review.review.rationale!=='string'||!review.review.rationale.trim())return false;
+  const {bytes:requestBytes,value:request}=await artifact(reviewBase+'.request.json');
+  const {bytes:bindingBytes,value:reviewBinding}=await artifact(reviewBase+'.binding.json');
+  if(request.format!=='stnl-final-qa-repair-review-request-v1'||request.candidateSha256!==candidate
+    ||!validAgent(packet.proposerId)||request.proposerId!==packet.proposerId
+    ||!validAgent(request.dispatchId)||request.dispatchId!==review.review?.dispatchId
+    ||request.activationId!==source.activationId||request.failureReceiptSha256!==source.receiptSha256
+    ||reviewBinding.format!=='stnl-final-qa-repair-review-binding-v1'
+    ||reviewBinding.requestSha256!==sha(requestBytes)||reviewBinding.dispatchId!==request.dispatchId
+    ||!validAgent(reviewBinding.agentId)||reviewBinding.agentId===packet.proposerId||review.tool.agentId!==reviewBinding.agentId
+    ||review.requestSha256!==sha(requestBytes)||review.bindingSha256!==sha(bindingBytes)
+    ||typeof review.tool.finalResponse!=='string'||Buffer.byteLength(review.tool.finalResponse)>16*1024
+    ||!equal(parseCurrentJson(review.tool.finalResponse),review.review))return false;
+  return true;
+}
+
+// A rejected proposal is inert history, not a replacement repair or a
+// substitute authorization. It must refer to the same failed source.
+export async function readRejectedRepairArtifacts({namespace,candidate,active,authorityPath,repairFiles}) {
+  if(!isSha(candidate)||candidate===active.candidate)return null;
+  try {
+    const {artifact,artifactDigests}=readRepairArtifactSet(namespace);
+    const {bytes,value:packet}=await artifact('final-qa-repair-'+candidate.slice(7)+'.json');
+    if(sha(bytes)!==candidate||packet.format!=='stnl-final-qa-repair-candidate-v1'
+      ||packet.specPath!==authorityPath||!equal(packet.source,active.source)
+      ||!Array.isArray(packet.changes)||packet.changes.length!==1)return null;
+    const change=packet.changes[0];
+    if(!repairFiles.includes(change.path)||!isSha(change.beforeSha256)||!isSha(change.afterSha256)
+      ||typeof change.bytesBase64!=='string')return null;
+    const content=Buffer.from(change.bytesBase64,'base64');
+    if(content.toString('base64')!==change.bytesBase64||sha(content)!==change.afterSha256)return null;
+    const {value:review}=await artifact('final-qa-review-'+candidate.slice(7)+'.receipt.json');
+    return await verifyRepairReview(artifact,candidate,packet,review,'rejected')?artifactDigests:null;
+  } catch {
+    return null;
+  }
+}
+
 export async function deriveRepairSuccessor({directory,image,activation,scenario,criterion,work}) {
   if(!/^TR-[0-9]{3,}$/u.test(scenario)||image.inspection.state!=='COMPLETE'
     ||activation.activeAttempt!==null||!Array.isArray(work)||work.length!==1)return null;
@@ -32,12 +86,7 @@ export async function deriveRepairSuccessor({directory,image,activation,scenario
       ||!Number.isSafeInteger(prior.checks[0].exit)||prior.checks[0].exit===0)return null;
     const priorSha=currentEvidenceValueSha256(prior),key=priorSha.slice(7);
     const namespace=path.dirname(directory);
-    const artifactDigests=new Map();
-    const artifact=async name=>{
-      const owned=await read(path.join(namespace,name));
-      artifactDigests.set(name,sha(owned.bytes));
-      return owned;
-    };
+    const {artifact,artifactDigests}=readRepairArtifactSet(namespace);
     const {bytes:publicationBytes,value:publication}=await artifact('final-qa-repair-applied-'+key+'.json');
     const {bytes:intentBytes,value:intent}=await artifact('final-qa-repair-intent-'+key+'.json');
     const candidate=publication.candidateSha256;
@@ -76,18 +125,7 @@ export async function deriveRepairSuccessor({directory,image,activation,scenario
       ||change.beforeSha256!==intent.beforeSha256||change.beforeSha256!==publication.beforeSha256
       ||change.afterSha256!==intent.afterSha256||change.afterSha256!==publication.afterSha256
       ||!equal(work,publication.changedWork))return null;
-    const {bytes:requestBytes,value:request}=await artifact(reviewBase+'.request.json');
-    const {bytes:bindingBytes,value:reviewBinding}=await artifact(reviewBase+'.binding.json');
-    if(request.format!=='stnl-final-qa-repair-review-request-v1'||request.candidateSha256!==candidate
-      ||!validAgent(packet.proposerId)||request.proposerId!==packet.proposerId
-      ||!validAgent(request.dispatchId)||request.dispatchId!==intent.review.dispatchId
-      ||request.activationId!==source.activationId||request.failureReceiptSha256!==priorSha
-      ||reviewBinding.format!=='stnl-final-qa-repair-review-binding-v1'
-      ||reviewBinding.requestSha256!==sha(requestBytes)||reviewBinding.dispatchId!==request.dispatchId
-      ||!validAgent(reviewBinding.agentId)||reviewBinding.agentId===packet.proposerId||review.tool.agentId!==reviewBinding.agentId
-      ||review.requestSha256!==sha(requestBytes)||review.bindingSha256!==sha(bindingBytes)
-      ||typeof review.tool.finalResponse!=='string'||Buffer.byteLength(review.tool.finalResponse)>16*1024
-      ||!equal(parseCurrentJson(review.tool.finalResponse),review.review))return null;
+    if(!await verifyRepairReview(artifact,candidate,packet,review,'approved'))return null;
     const operationId=activation.lastAttempt.operationRef?.operationId;
     if(typeof operationId!=='string'||!(/^[0-9a-f-]{36}$/u).test(operationId))return null;
     const {bytes:baseBytes,value:base}=await read(path.join(namespace,operationId,'base.activation.json'));
@@ -96,7 +134,7 @@ export async function deriveRepairSuccessor({directory,image,activation,scenario
     const entry=image.observedByDelivery.get(source.deliveryId)?.manifest.entries
       .find(entry=>entry.path===change.path);
     if(entry?.kind!=='file'||entry.sha256!==change.afterSha256||entry.mode!==intent.mode)return null;
-    return {priorSha,priorFile,prior,priorBinding:binding,artifactDigests,changedFile:change.path,slice:action.slice,receipt:path.join(directory,scenario+'.from-'+key+'.json')};
+    return {priorSha,priorFile,prior,priorBinding:binding,artifactDigests,candidate,source,changedFile:change.path,slice:action.slice,receipt:path.join(directory,scenario+'.from-'+key+'.json')};
   } catch {
     // An absent, interrupted or uncertain lineage does not permit a replay.
     return null;

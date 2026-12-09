@@ -8,7 +8,7 @@ import { executionWorkspaceFromContext } from '../execution-workspace.mjs';
 import { readOwnedFile, resolveExecutionFilesystemRoots } from '../execution-publication.mjs';
 import path from 'node:path';
 import { readTestedRevision } from './tested-revision.mjs';
-import { deriveFinalQaSuccessor, deriveRepairSuccessor } from '../final-qa-successor.mjs';
+import { deriveFinalQaSuccessor, deriveRepairSuccessor, readRejectedRepairArtifacts } from '../final-qa-successor.mjs';
 import { readFinalQaCompanions } from '../final-qa-repository-contract.mjs';
 import { observeFinalQaCompanions } from '../final-qa-repositories.mjs';
 
@@ -82,10 +82,10 @@ export async function readCurrentFinalQaReport(specPath, report, { includeReview
     : { checks: [] };
 }
 
-// Read-only authority for CLOSE inventory. These six source artifacts are
+// Read-only authority for CLOSE inventory. Settled repair source artifacts are
 // historical and may be archived only with the exact settled repair.
 export async function readSettledRepairArtifacts(namespace, names, image) {
-  if (image?.inspection.state !== 'COMPLETE' || names.length !== 6) return null;
+  if (image?.inspection.state !== 'COMPLETE' || names.length < 6 || names.length > 64) return null;
   const preparation = parseCurrentJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
   if (readFinalQaCompanions(preparation).length) return null;
   const activation = parseCurrentJson(Buffer.from(image.activationBytes).toString('utf8'));
@@ -100,8 +100,19 @@ export async function readSettledRepairArtifacts(namespace, names, image) {
   for (const { scenario, criterion, slice, repairFiles } of candidates) {
     const found = await deriveRepairSuccessor({ directory: path.join(namespace, 'final-qa-v1'), image, activation,
       scenario, criterion, work });
-    if (found && found.slice === slice && repairFiles.includes(found.changedFile)
-        && names.every(name => found.artifactDigests.has(name))) return found.artifactDigests;
+    if (!found || found.slice !== slice || !repairFiles.includes(found.changedFile)
+        || [...found.artifactDigests.keys()].some(name => !names.includes(name))) continue;
+    const artifacts = new Map(found.artifactDigests);
+    const unmatched = names.filter(name => !artifacts.has(name));
+    const candidates = unmatched.map(name => /^final-qa-repair-([a-f0-9]{64})\.json$/u.exec(name)?.[1]).filter(Boolean);
+    if (unmatched.length !== candidates.length * 4) continue;
+    for (const digest of candidates) {
+      const rejected = await readRejectedRepairArtifacts({ namespace, candidate: 'sha256:' + digest,
+        active: found, authorityPath: image.context.logicalAuthorityPath, repairFiles });
+      if (!rejected) break;
+      for (const [name, sha256] of rejected) artifacts.set(name, sha256);
+    }
+    if (artifacts.size === names.length && names.every(name => artifacts.has(name))) return artifacts;
   }
   return null;
 }
