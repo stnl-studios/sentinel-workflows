@@ -82,6 +82,21 @@ export function renderReport(campaign){
   }
   lines.push('','Contagem de respostas vinculadas ao turno, não cobrança. Uma espera registrada não é tentativa de correção. Custos sem vínculo verificável ficam sem dado.');
  }
+ const stageNames={planReview:'Revisão do plano',sliceValidation:'Validação formal',finalRunbook:'Runbook Final',finalDiffReview:'Revisão final do diff'};
+ const reviewRows=(campaign.results??[]).filter(row=>row.reviewEvidence?.schemaVersion===1||PUBLIC_STATUSES.has(row.status));
+ if(reviewRows.length){
+  const statusNames={observed:'Observada',partial:'Parcial',unobserved:'Não observada'};
+  lines.push('','### Evidência das etapas de revisão','','| Caso / repetição | Etapa | Situação | Observações vinculadas | Achados |','|---|---|---|---:|---:|');
+  for(const row of reviewRows){
+   for(const [key,name] of Object.entries(stageNames)){
+    const stage=row.reviewEvidence?.schemaVersion===1?row.reviewEvidence.stages?.[key]:null;
+    const status=statusNames[stage?.status]??statusNames.unobserved;
+    const visible=status!==statusNames.unobserved;
+    lines.push(`| ${label(row.caseId)} / ${label(row.repetition)} | ${name} | ${status} | ${visible&&Array.isArray(stage.observations)?stage.observations.length:'sem dado'} | ${visible&&known(stage.findingCount)?stage.findingCount:'sem dado'} |`);
+   }
+  }
+  lines.push('','O PASS da bancada não comprova etapas separadas. Sem dado não significa zero achados.');
+ }
  const correctionRows=(campaign.results??[]).flatMap(row=>(row.correctionTimeline?.rows??[])
   .filter(step=>step.kind!=='provider-cycle').map(step=>({row,step})));
  if(correctionRows.length){

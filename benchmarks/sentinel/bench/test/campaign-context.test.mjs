@@ -440,6 +440,11 @@ for(const mode of ['bound','after-capture-repairs','wrong-digest','wrong-model',
  const r=await f.run();
  assert.equal(r.status,success?'PASS':'BLOCKED',r.error);
  assert.equal(revised,success?1:0);
+ const {planReview,finalRunbook,finalDiffReview}=r.reviewEvidence.stages;
+ assert.equal(planReview.status,success?'observed':'unobserved');
+ assert.deepEqual(planReview.observations.map(x=>x.captureSha256),success?[f.captures[0].captureSha256]:[]);
+ assert.equal(finalRunbook.status,'unobserved');
+ assert.equal(finalDiffReview.status,'unobserved');
  assert.equal(f.calls.filter(x=>x==='allocate').length,1);
  assert.equal(f.captures.length,success?2:1);
  if(success){

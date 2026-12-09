@@ -1,6 +1,7 @@
 import{resolveCaseProfile}from'./case-profile.mjs';
 import{buildTrajectoryReport}from'./trajectory-report.mjs';
 import{buildCorrectionTimeline}from'./correction-timeline.mjs';
+import{campaignReviewEvidence}from'./review-evidence.mjs';
 import{collectRunnerContractProof}from'./runner-contract-proof.mjs';
 import{environmentPreflight}from'./environment-preflight.mjs';
 import{admitOfficial}from'./qualification.mjs';
@@ -471,6 +472,8 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
       assertCapture();
       const receipt='plan-review-correction-'+state.turns+'.json';
       writeOnce(confined(m.evidence,receipt),{verdict,completion,parentThreadId:review.threadId,parentTurnId:review.turnId});
+      state.planReviewReceipts??=[];
+      state.planReviewReceipts.push(receipt);
       await effect('revise-independently-reviewed-plan',{captureSha256:plan.captureSha256,receipt},()=>{
        const revised=api.reviseAfterIndependentReview(m,authority.specPath,plan.candidateExecutionRoot,plan,verdict,{providerTurnCompleted:true,transportIdle:server.active==null&&!server.closed});
        state.planHistory??=[];state.planHistory.push({...plan,reviewCorrection:receipt});
@@ -542,7 +545,16 @@ export async function executeCase({manifest:m,campaignDeadline,requirements,camp
   correctionTimeline={schemaVersion:1,caseId:m.caseId,rows:[],gaps:[{source:'correction-timeline',code:'DIAGNOSTIC_PROJECTION_UNAVAILABLE'}]};
  }
  const trajectory=buildTrajectoryReport({caseId:m.caseId,trajectory:m.trajectory??{minSlices:1},snapshots:state.trajectorySnapshots??[]});writeOnce(path.join(m.evidence,'trajectory-report'+suffix+'.json'),trajectory);
- const result={effectiveProfileDigest:digest(m.profile),correctionTimeline,trajectoryStatus:trajectory.status,sharedFileChange:trajectory.sharedFileChange,caseId:m.caseId,repetition:m.repetition,status:state.status,error:state.error??null,errorCode:state.errorCode??null,errorOperation:state.errorOperation??null,stopReason:state.stopReason??null,durationMs:state.finishedAt-state.startedAt,turns:state.turns,measurement:'diagnostic',oracle:oracle?.status??null,complete:!!completeProof,pending:state.pending,pendingEffect:state.pendingEffect,automaticRecovery:state.automaticRecovery??[],recovery:recoveryAccounting([...(state.automaticRecovery??[]),...(state.recoveryCosts??[])],usage,state.status),nativeRejections:state.nativeRejections??[],observedTokens:usage?.observedTotals?.totalTokens?.value??null,tokenMetrics:usage?.observedTotals??null,usageScope:'reported-responses-only',unreportedUsagePossible:usageMayBeUnreported(usage,state.pending),tokenBudgetIsHardCap:false,failure:classifyFailure({error:state.error,errorCode:state.errorCode,stopReason:state.stopReason,status:state.status,oracle:oracle?.status,providerEvents:observedFailures,terminalAttempt:state.pending}),closed:closedObserved,usage};writeOnce(path.join(m.evidence,resuming?`recovery-${recoveryIndex}-result.json`:'result.json'),result);atomicJson(path.join(m.evidence,'result-latest.json'),result);return result;
+ const planRevisions=(state.planReviewReceipts??[]).flatMap(receipt=>{
+  if(typeof receipt!=='string'||!/^plan-review-correction-[0-9]+[.]json$/u.test(receipt))return [];
+  try{
+   const row=JSON.parse(fs.readFileSync(confined(m.evidence,receipt),'utf8'));
+   return row.verdict?.format==='stnl-bench-plan-correction-v1'&&row.verdict.decision==='REVISE_DRAFT'
+     ? [{receipt,captureSha256:row.verdict.captureSha256,threadId:row.parentThreadId,turnId:row.parentTurnId}] : [];
+  }catch{return [];}
+ });
+ const reviewEvidence=campaignReviewEvidence({planRevisions,correctionTimeline});
+ const result={effectiveProfileDigest:digest(m.profile),correctionTimeline,reviewEvidence,trajectoryStatus:trajectory.status,sharedFileChange:trajectory.sharedFileChange,caseId:m.caseId,repetition:m.repetition,status:state.status,error:state.error??null,errorCode:state.errorCode??null,errorOperation:state.errorOperation??null,stopReason:state.stopReason??null,durationMs:state.finishedAt-state.startedAt,turns:state.turns,measurement:'diagnostic',oracle:oracle?.status??null,complete:!!completeProof,pending:state.pending,pendingEffect:state.pendingEffect,automaticRecovery:state.automaticRecovery??[],recovery:recoveryAccounting([...(state.automaticRecovery??[]),...(state.recoveryCosts??[])],usage,state.status),nativeRejections:state.nativeRejections??[],observedTokens:usage?.observedTotals?.totalTokens?.value??null,tokenMetrics:usage?.observedTotals??null,usageScope:'reported-responses-only',unreportedUsagePossible:usageMayBeUnreported(usage,state.pending),tokenBudgetIsHardCap:false,failure:classifyFailure({error:state.error,errorCode:state.errorCode,stopReason:state.stopReason,status:state.status,oracle:oracle?.status,providerEvents:observedFailures,terminalAttempt:state.pending}),closed:closedObserved,usage};writeOnce(path.join(m.evidence,resuming?`recovery-${recoveryIndex}-result.json`:'result.json'),result);atomicJson(path.join(m.evidence,'result-latest.json'),result);return result;
 }
 export async function runCampaign({id,profile,caseIds=profile.suiteCases??CASES.map(c=>c.id),repetitions=profile.repetitions,admission=null}){
  safeId(id);if(!Number.isSafeInteger(repetitions)||repetitions<1)throw Error('invalid repetitions');

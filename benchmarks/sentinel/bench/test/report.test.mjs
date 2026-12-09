@@ -62,3 +62,11 @@ test('renders recovery timeline and checkpoint reads without treating provider c
  assert.match(report,/Releitura de evidência \| EVIDENCE_READ/);
  assert.doesNotMatch(report,/PASS formal novo/);
 });
+
+test('legacy PASS shows all review stages as unobserved and no inferred counts',()=>{
+ const out=renderReport({id:'legacy',planned:1,repetitions:1,caseIds:['rename'],
+   results:[{caseId:'rename',repetition:1,status:'PASS'}]});
+ for(const stage of ['Revisão do plano','Validação formal','Runbook Final','Revisão final do diff']){
+   assert.ok(out.includes('| '+stage+' | Não observada | sem dado | sem dado |'));
+ }
+});

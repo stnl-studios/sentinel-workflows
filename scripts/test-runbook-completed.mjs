@@ -38,3 +38,25 @@ test("explicit execution supports an authenticated all-completed set with no act
   assert.ok(execution.mandatory_sources.some((source) => source.endsWith("/plan.md")));
   assert.ok(!execution.mandatory_sources.some((source) => /\/(?:plans|tasks)\/slice-/.test(source)));
 });
+
+test('manual evidence path cannot shadow an exact verified native receipt or reuse proof', async () => {
+  const { projectRunbookDiagnosticRows } = await import('../skills/workflows/stnl-spec-test-runbook/runtime/generate-runbook.mjs');
+  const currentDigest = 'sha256:' + 'a'.repeat(64), sourceDigest = 'sha256:' + 'b'.repeat(64);
+  const testedWork = [{revision:'synthetic-revision'}], criterion = 'AC-001';
+  const base = {criterion, required:true, outcome:'passed', evidence:currentDigest, testedWork};
+  const rows = [{...base,scenario:'TR-001',provenance:'reused'},{...base,scenario:'TR-002'},{...base,scenario:'TR-003'}];
+  const checked = [
+    {scenario:'TR-001',criterion,status:'reused',reason:'MANUAL_QA_REQUIRED',receiptSha256:currentDigest,sourceReceiptSha256:sourceDigest},
+    {scenario:'TR-002',criterion,status:'observed',reason:'MANUAL_QA_REQUIRED',receiptSha256:currentDigest},
+    {scenario:'TR-003',criterion,reason:'MANUAL_QA_REQUIRED'},
+  ];
+  const manual = new Map([[currentDigest,{scenario:'TR-003',criterion,outcome:'passed',tester:'fixture',observed:'actual',testedWork}]]);
+  const [reuse,native,human] = projectRunbookDiagnosticRows(rows,checked,manual);
+  assert.equal(reuse.evidenceType,'native-reuse-proof');
+  assert.equal(reuse.evidenceSha256,currentDigest);
+  assert.equal(reuse.sourceReceiptSha256,sourceDigest);
+  assert.equal(native.evidenceType,'native-receipt');
+  assert.equal(native.evidenceSha256,currentDigest);
+  assert.equal(human.evidenceType,'manual-observation');
+  assert.notEqual(human.evidenceSha256,currentDigest);
+});
