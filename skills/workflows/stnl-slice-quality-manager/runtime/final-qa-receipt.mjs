@@ -4,10 +4,10 @@ import fs from 'node:fs/promises';
 import { readOwnedFile, parseStrictJson } from './execution-publication.mjs';
 import { assertCompletedRunnerReceipt, executeRunnerVerification } from './runner-verification.mjs';
 
-export async function continueFinalQaCheck({ readAdmission, outputFile, readOnly = false }) {
+export async function continueFinalQaCheck({ readAdmission, outputFile, readOnly = false, restrictedNode = false }) {
   const admission = await readAdmission();
   if (admission?.state !== 'COMPLETE' || !admission.coveredByApprovedPlan) {
-    return { status: 'pending', reason: 'FINAL_QA_NOT_ADMITTED' };
+    return { status: 'pending', reason: admission?.reason??'FINAL_QA_NOT_ADMITTED' };
   }
   const { scenario, criterion, testedWork, verification } = admission;
   if (typeof scenario !== 'string' || !scenario || typeof criterion !== 'string' || !criterion
@@ -15,7 +15,8 @@ export async function continueFinalQaCheck({ readAdmission, outputFile, readOnly
       || !Array.isArray(verification?.checks) || verification.checks.length !== 1) {
     return { status: 'pending', reason: 'FINAL_QA_ADMISSION_INCOMPLETE' };
   }
-  const binding = { purpose: 'approved-final-qa', scenario, criterion, testedWork };
+  const binding = { purpose: 'approved-final-qa', scenario, criterion, testedWork,
+    ...(restrictedNode?{isolation:'node-permission-v1'}:{}) };
   const exists = await fs.lstat(outputFile).then(() => true, error => {
     if (error.code === 'ENOENT') return false;
     throw error;
@@ -46,7 +47,7 @@ export async function continueFinalQaCheck({ readAdmission, outputFile, readOnly
       return { status: 'observed', observation: recorded };
     }
     const observation = await executeRunnerVerification({
-      verification, outputFile, invocationBinding: binding, observeState,
+      verification, outputFile, invocationBinding: binding, observeState, restrictedEnvironment:restrictedNode,
     });
     // Exit is a check observation, not a formal acceptance verdict.
     if (!matchesBinding(observation)) return { status: 'pending', reason: 'FINAL_QA_RECEIPT_UNRESOLVED' };

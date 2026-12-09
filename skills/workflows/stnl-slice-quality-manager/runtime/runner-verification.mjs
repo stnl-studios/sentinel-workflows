@@ -175,8 +175,12 @@ async function runCheck(request,env,flight,signal,save) {
 
 // A pending/uncertain saved observation is never rerun. Completed observations
 // are reusable only for the exact recipe, inside the same runner-origin directory.
-export async function executeRunnerVerification({ verification, outputFile, observeState = null, startGuard = action => action(), captureChangedState = null, invocationBinding = null }) {
-  const env = {...process.env}; delete env.NODE_TEST_CONTEXT;
+export async function executeRunnerVerification({ verification, outputFile, observeState = null, startGuard = action => action(), captureChangedState = null, invocationBinding = null, restrictedEnvironment = false }) {
+  const env = restrictedEnvironment
+    ? {PATH:'/usr/bin:/bin',LANG:'C.UTF-8',...(process.env.STNL_VERIFICATION_HOST_CAP_MS===undefined?{}:
+        {STNL_VERIFICATION_HOST_CAP_MS:process.env.STNL_VERIFICATION_HOST_CAP_MS})}
+    : {...process.env};
+  delete env.NODE_TEST_CONTEXT;
   // Host tool-call identity changes between verify and draft-validation calls.
   // It is transport metadata, not a recipe input: exclude it from BOTH the
   // child environment and its fingerprint; all functional inputs remain bound.

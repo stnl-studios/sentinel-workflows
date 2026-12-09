@@ -35,3 +35,40 @@ test('all distributed selector consumers share the same admission contract',asyn
  for(const name of ['stnl-plan-reviewer','stnl-slice-executor','stnl-slice-quality-manager'])
   assert.deepEqual(await fs.readFile(new URL(name+'/runtime/final-qa-selectors.mjs',root)),bytes);
 });
+
+test('the companion is explicit, limited to one, and cannot add repair authority',()=>{
+ const declaration={directory:'producer',base:'b'.repeat(40),paths:['contract.json']};
+ const make=(entries,cases=[row()])=>{
+  const data=fixture(cases);
+  for(const delivery of [...data.normativeProjection.deliveries,...data.normativeProjection.completed])
+    for(const check of delivery.verificationRecipe.checks)Object.assign(check,{executable:{literal:'node'},
+      args:[{file:{kind:'product',path:'../../../../src/check.mjs'}}]});
+  data.normativeProjection.global.risks+='\n'+entries.map(value=>'- Final QA companion: '+JSON.stringify(value)).join('\n');
+  return data;
+ };
+ assert.equal(resolveFinalQaSelectors(make([declaration])).length,1);
+ const unsupported=make([declaration]);
+ unsupported.normativeProjection.completed[0].verificationRecipe.checks[0].args.unshift({literal:'--test'});
+ assert.throws(()=>resolveFinalQaSelectors(unsupported),{reasonCode:'FINAL_QA_REPOSITORY_INVALID'});
+ for(const entries of [
+  [{...declaration,directory:'../producer'}], [{...declaration,directory:'/producer'}],
+  [{...declaration,base:'main'}], [{...declaration,paths:['a/../secret']}],
+  [{...declaration,paths:['.git/config']}], [{...declaration,paths:['Contract.json','contract.json']}],
+  [declaration,{...declaration,directory:'neighbor'}],
+ ])assert.throws(()=>resolveFinalQaSelectors(make(entries)),{reasonCode:'FINAL_QA_REPOSITORY_INVALID'});
+ assert.throws(()=>resolveFinalQaSelectors(make([declaration],[])),{reasonCode:'FINAL_QA_REPOSITORY_INVALID'});
+ assert.throws(()=>resolveFinalQaSelectors(make([declaration],[{scenario:'TR-001',criterion:'AC-001',manual:true}])),{reasonCode:'FINAL_QA_REPOSITORY_INVALID'});
+ assert.throws(()=>resolveFinalQaSelectors(make([declaration],[{...row(),repairFiles:['src/file.js']}])),{reasonCode:'FINAL_QA_REPOSITORY_INVALID'});
+});
+
+test('approved companion parser and evidence readers remain identical in their distributed copies',async()=>{
+ const root=new URL('../skills/workflows/',import.meta.url);
+ const reader='stnl-slice-quality-manager/runtime/';
+ for(const [file,skills] of [
+  ['final-qa-repository-contract.mjs',['stnl-slice-executor','stnl-execution-planner','stnl-plan-reviewer','stnl-spec-test-runbook']],
+  ['final-qa-repositories.mjs',['stnl-slice-executor','stnl-spec-test-runbook']],
+ ]){
+  const source=await fs.readFile(new URL(reader+file,root));
+  for(const skill of skills)assert.deepEqual(await fs.readFile(new URL(skill+'/runtime/'+file,root)),source);
+ }
+});

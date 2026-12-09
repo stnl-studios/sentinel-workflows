@@ -51,6 +51,7 @@ async function inspectRunbookEvidence(specPath, manifestPath, optionsValue, fina
   const manualEvidence = new Map();
   let reviewWitness = null;
   let reviewMaterialRoot = null;
+  let companionReviews = [];
   let finalQa = { verdict: "unresolved", rows: [] };
   if (finalReportPath !== null) {
     await requireEphemeral(finalReportPath, "final QA report");
@@ -60,6 +61,7 @@ async function inspectRunbookEvidence(specPath, manifestPath, optionsValue, fina
         const current = await readCurrentFinalQaReport(inspection.authority_path, report, { includeReviewWitness });
         reviewWitness = current.reviewWitness ?? null;
         reviewMaterialRoot = current.reviewMaterialRoot ?? null;
+        companionReviews = current.companionReviews ?? [];
         return current;
       },
       async source => {
@@ -75,13 +77,13 @@ async function inspectRunbookEvidence(specPath, manifestPath, optionsValue, fina
         }
       });
   }
-  return { inspection, manifest, finalQa, manualEvidence, reviewWitness, reviewMaterialRoot };
+  return { inspection, manifest, finalQa, manualEvidence, reviewWitness, reviewMaterialRoot, companionReviews };
 }
 
 // Read the same evidence again from its authoritative sources. This neither
 // renders nor publishes a Runbook and never accepts a browser/HTML verdict.
 export async function readRunbookReviewEvidence(specPath, manifestPath, optionsValue = {}, finalReportPath = null) {
-  const { inspection, manifest, finalQa, manualEvidence, reviewWitness, reviewMaterialRoot } =
+  const { inspection, manifest, finalQa, manualEvidence, reviewWitness, reviewMaterialRoot, companionReviews } =
     await inspectRunbookEvidence(specPath, manifestPath, optionsValue, finalReportPath, true);
   if (inspection.scope.kind !== "SPEC" || finalQa.verdict !== "passed") return null;
   const work = finalQa.rows.filter(row => row.required).map(row => row.testedWork);
@@ -92,9 +94,10 @@ export async function readRunbookReviewEvidence(specPath, manifestPath, optionsV
     testedWork: work[0],
     reviewWitness,
     reviewMaterialRoot,
+    ...(companionReviews.length?{companionReviews}:{}),
     runbookSha256: "sha256:" + createHash("sha256").update(canonicalJson({
       format: "stnl-runbook-review-evidence-v1",
-      manifest, finalQa, reviewWitness, manual: [...manualEvidence.entries()],
+      manifest, finalQa, reviewWitness, ...(companionReviews.length?{companionReviews}:{}), manual: [...manualEvidence.entries()],
     })).digest("hex"),
   };
 }
