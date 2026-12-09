@@ -3552,11 +3552,18 @@ function approvedFinalQaCases(image) {
 }
 
 // A typed original must be established on the first stable QA basis.
-async function mayObserveOriginalByteQa(location,directory,work){
+async function mayObserveOriginalByteQa(location,args,cases){
+  const {directory,work}=args;
   const names=await fs.readdir(location.namespace);
   if(names.some(name=>/^(?:final-qa-(?:repair|review)-|\.sentinel-repair-)/u.test(name)))return false;
   for(const name of await fs.readdir(directory)){
-    if(/^TR-[0-9]{3,}\.bytes\.json$/u.test(name))continue;
+    if(/^TR-[0-9]{3,}\.bytes\.json$/u.test(name)){
+      const own=cases.find(item=>item.byteQa&&byteQaFilename(item.scenario)===name);
+      if(!own)return false;
+      const prior=await readByteQa({...args,selector:byteQaSelector({item:own,member:own})});
+      if(!['observed','failed'].includes(prior.status))return false;
+      continue;
+    }
     if(!/^TR-[0-9]{3,}\.json$/u.test(name))return false;
     const prior=parseCurrentJson((await readBoundedOwnedFile(path.join(directory,name),4*1024*1024)).bytes.toString('utf8'));
     const binding=prior.executionContext?.invocation?.binding;
@@ -3619,12 +3626,12 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
             await assertCurrent();
             const latest=await readByteQa(args,repairSources);
             if(latest.reason!=='FINAL_QA_NOT_RUN')return latest;
-            if(!await mayObserveOriginalByteQa(location,directory,work))
+            if(!await mayObserveOriginalByteQa(location,args,cases))
               return {status:'pending',reason:'FINAL_QA_BYTE_ORIGINAL_REQUIRED'};
             const observation=await observeByteQa(args);
             if(!observation||json(observation).length>4*1024*1024)return {status:'pending',reason:'FINAL_QA_BYTE_INPUT_UNPROVEN'};
             await assertCurrent();
-            if(!await mayObserveOriginalByteQa(location,directory,work))
+            if(!await mayObserveOriginalByteQa(location,args,cases))
               return {status:'pending',reason:'FINAL_QA_BYTE_ORIGINAL_REQUIRED'};
             await put(path.join(directory,byteQaFilename(scenario)),observation);
             return readByteQa(args,repairSources);
@@ -3730,8 +3737,20 @@ export async function preflightFinalQaRepair(specPath, scenario, requestedFiles)
   if(image.inspection.state!=='COMPLETE'||image.activation.activeAttempt!==null
     ||image.activation.activationId!==failed.activationId||!same(await finalQaTestedWork(image),failed.testedWork))
     return unavailable('FINAL_QA_WORK_CHANGED');
-  const approved=approvedFinalQaCases(image).find(item=>item.scenario===scenario);
+  const cases=approvedFinalQaCases(image);
+  const approved=cases.find(item=>item.scenario===scenario);
   if(!approved?.repairFiles?.length)return unavailable('REPAIR_NOT_APPROVED_IN_PLAN');
+  // Do not create a repair owner that would strand a typed original which
+  // has not yet concluded on this QA basis (for example after interruption).
+  if(cases.some(item=>item.byteQa)){
+    const location=await namespaceFor(image.context,{create:false});
+    const directory=path.join(location.namespace,'final-qa-v1');
+    for(const item of cases.filter(item=>item.byteQa)){
+      const result=await readByteQa({directory,image,activation:image.activation,work:failed.testedWork,
+        selector:byteQaSelector({item,member:item})});
+      if(!['observed','failed'].includes(result.status))return unavailable('FINAL_QA_BYTE_ORIGINAL_REQUIRED');
+    }
+  }
   if(requestedFiles.some(file=>!approved.repairFiles.includes(file)))return unavailable('REPAIR_PATH_OUTSIDE_APPROVED_SCOPE');
   const manifest=image.observedByDelivery.get(approved.deliveryId)?.manifest;
   const preimage=requestedFiles.slice().sort(order).map(file=>manifest?.entries.find(entry=>entry.path===file));

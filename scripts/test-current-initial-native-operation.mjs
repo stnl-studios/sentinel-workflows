@@ -39,7 +39,7 @@ const run=promisify(execFile);
 const repo=path.resolve('.');
 const operationCli=path.join(repo,'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
 const digest=bytes=>`sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,byteQaSecond=false,finalQaDistinct=false,finalQaBusiness=false,finalQaCompanion=null,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
+async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,byteQaSecond=false,byteQaOnly=false,finalQaDistinct=false,finalQaBusiness=false,finalQaCompanion=null,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
   const root=await fs.mkdtemp(path.join(scratchRoot,'stnl Initial test '));
   await run('git',['-C',root,'init','-q']);
   await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
@@ -124,6 +124,8 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
   if(finalQaSecond)await fs.writeFile(path.join(root,'src/pay-rules.txt'),'Restricted payment rules.\n');
   if(byteQaSecond)for(const leaf of ['left.json','right.json'])
     await fs.writeFile(path.join(root,'other',leaf),'{"payment":"paid"}\n');
+  if(byteQaOnly)for(const leaf of ['left.json','right.json','extra.json'])
+    await fs.writeFile(path.join(root,'src',leaf),'{"payment":"paid"}\n');
   const before=await inspectCurrentExecution(specPath);
   const {context}=await resolveCurrentExecutionContext(specPath);
   const artifacts=new Map([...initialArtifacts({form:kind})].filter(([name])=>!single||!name.includes('slice-02')).map(([name,bytes])=>{
@@ -198,6 +200,9 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
         :finalQaDistinct
          ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","check":"verification-02"}\n'
          :'- Final QA: {"scenario":"TR-002","criterion":"AC-001","manual":true}\n');
+    if(byteQaOnly&&name==='plan.md')content=content.trimEnd()+'\n'
+      +'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","builtin":"bytes-equal-v1","files":["src/left.json","src/right.json"]}\n'
+      +'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","builtin":"bytes-equal-v1","files":["src/left.json","src/extra.json"]}\n';
     if(finalQaCompanion&&name==='plan.md')content+='- Final QA companion: '+JSON.stringify(finalQaCompanion)+'\n';
     return [name,Buffer.from(content)];
   }));
@@ -217,7 +222,8 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
   }
   await run('git',['-C',root,'add','.gitignore',path.relative(root,authorityPath),'src/pay.test.mjs',
     ...(independentAreas?['other/pay.test.mjs']:[]),
-    ...(otherInput?['src/other.txt']:[]),...(finalQaSecond?['src/pay-rules.txt']:[]),...(byteQaSecond?['other/left.json','other/right.json']:[])]);
+    ...(otherInput?['src/other.txt']:[]),...(finalQaSecond?['src/pay-rules.txt']:[]),...(byteQaSecond?['other/left.json','other/right.json']:[]),
+    ...(byteQaOnly?['src/left.json','src/right.json','src/extra.json']:[])]);
   await run('git',['-C',root,'-c','user.name=Sentinel','-c','user.email=sentinel@example.invalid',
     'commit','-qm','fixture baseline']);
   return {root,specPath,preparationRoot,review};
@@ -5268,6 +5274,16 @@ test('independent proof only uses its own module and counter',async()=>{
   const preflight=async(scenario,files)=>JSON.parse((await run(process.execPath,
     [operationCli,'preflight-final-qa-repair','--spec-path',f.specPath,'--scenario',scenario,'--files-json',JSON.stringify(files)],
     {env:{...process.env,...desktopSitesGit}})).stdout);
+  if(reuse){
+    const pathB=first.checks[1].receipt;
+    const bytes=await fs.readFile(pathB);
+    await fs.unlink(pathB);
+    assert.deepEqual(await preflight('TR-001',['src/pay.mjs']),
+      {state:'REPAIR_NOT_ELIGIBLE',reason:'FINAL_QA_BYTE_ORIGINAL_REQUIRED',scenario:'TR-001'});
+    const resumed=await finalQa();
+    assert.equal(resumed.checks[1].status,'observed','the missing original can still be captured before any repair owner exists');
+    assert.deepEqual(await fs.readFile(pathB),bytes);
+  }
   const repair=await preflight('TR-001',['src/pay.mjs']);
   assert.deepEqual(repair,{...source,state:'REPAIR_SCOPE_VERIFIED',deliveryId:DELIVERY_IDS[0],
     files:[{path:'src/pay.mjs',sha256:digest(await fs.readFile(path.join(f.root,'src/pay.mjs')))}]});
@@ -5619,6 +5635,31 @@ for(const event of [{type:'thread.started',thread_id:'fixture'},{type:'turn.star
     }
   }
 
+});
+
+test('a missing typed original cannot mix QA bases after a revision change',async t=>{
+  const f=await fixture({kind:'lifecycle',single:true,closeReady:true,productRefs:true,byteQaOnly:true});
+  t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+  await installCurrentInitial(f);
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+  await bConclude(f,'VALIDATE_SLICE');
+  const finalQa=async()=>JSON.parse((await run(process.execPath,
+    [operationCli,'final-qa','--spec-path',f.specPath],{env:{...process.env,...desktopSitesGit}})).stdout);
+  const initial=await finalQa();
+  assert.equal(initial.state,'QA_OBSERVED');
+  const head=initial.checks[0].testedWork[0].revision;
+  const first=await fs.readFile(initial.checks[0].receipt);
+  await fs.unlink(initial.checks[1].receipt);
+  await run('git',['-C',f.root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+    'commit','--allow-empty','-m','Advance unchanged fixture work']);
+  const shifted=await finalQa();
+  assert.equal(shifted.state,'QA_UNRESOLVED');
+  assert.equal(shifted.checks[1].reason,'FINAL_QA_BYTE_ORIGINAL_REQUIRED');
+  await assert.rejects(fs.lstat(initial.checks[1].receipt),{code:'ENOENT'});
+  assert.deepEqual(await fs.readFile(initial.checks[0].receipt),first);
+  const newHead=(await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim();
+  await run('git',['-C',f.root,'update-ref','HEAD',head,newHead]);
+  assert.deepEqual(await finalQa(),initial,'an incomplete run can finish on its original basis');
 });
 
 test('fresh SPEC CLOSE refuses NEEDS_FIX until the approved APPLY and fresh validation chain passes',async t=>{
