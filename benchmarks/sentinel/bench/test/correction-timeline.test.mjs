@@ -117,3 +117,11 @@ test('checkpoint-only observations stay separate and are not counted as provider
   assert.equal(r.rows.length,4);
   assert.deepEqual(r.checkpointReads,[{action:read.action,checkpoint:read.checkpoint,code:read.code,outcome:read.outcome}]);
 });
+
+test('conflicting old history cannot hide a previously observed validation receipt',()=>{
+  const input=trace();
+  input.snapshots.push({...input.snapshots[2],beforeAuthority:current('APPLY_FINDINGS',[pass])});
+  const r=buildCorrectionTimeline(input);
+  assert.equal(r.rows.find(x=>x.turnId==='pass').formalEvidence,null);
+  assert.ok(r.gaps.some(g=>g.code==='IDENTITY_CONFLICT'));
+});

@@ -22,10 +22,15 @@ function metric(value){
 }
 export function buildCycleReport({usage,events=[]}={}){
  const groups=new Map(),gaps=[];
- const get=(threadId,turnId)=>{const k=key(threadId,turnId);if(!groups.has(k))groups.set(k,{threadId,turnId,usage:[],events:[]});return groups.get(k);};
+ const get=(threadId,turnId)=>{const k=key(threadId,turnId);if(!groups.has(k))groups.set(k,{threadId,turnId,usage:[],events:[],responseConflicts:new Set()});return groups.get(k);};
  for(const [index,cycle]of (usage?.cycles??[]).entries()){
   if(!identity(cycle?.threadId,cycle?.turnId)){gaps.push({code:'USAGE_CYCLE_IDENTITY_MISSING',index});continue;}
   get(cycle.threadId,cycle.turnId).usage.push(cycle);
+ }
+ for (const response of usage?.responses??[]) {
+  if (!identity(response?.threadId,response?.turnId) || !Array.isArray(response.conflicts)) continue;
+  const fields=response.conflicts.filter(field=>TOKEN_FIELDS.includes(field));
+  if (fields.length) for (const field of fields) get(response.threadId,response.turnId).responseConflicts.add(field);
  }
  for(const [index,row]of events.entries()){
   const p=row?.payload,q=p?.params;
@@ -60,6 +65,10 @@ export function buildCycleReport({usage,events=[]}={}){
    if(distinct.length>1)issues.push({code:'CONFLICTING_CYCLE_USAGE',field});
    else if(tokens[field].value===null)issues.push({code:'MISSING_CYCLE_USAGE',field});
    else if(!tokens[field].complete)issues.push({code:'PARTIAL_CYCLE_USAGE',field});
+   if(group.responseConflicts.has(field)){
+    tokens[field].complete=false;
+    issues.push({code:'CONFLICTING_RESPONSE_USAGE',field});
+   }
   }
   const reportedCompleteness=TOKEN_FIELDS.every(f=>tokens[f].complete)?'complete':TOKEN_FIELDS.some(f=>tokens[f].value!==null)?'partial':'missing';
   const completeness=status==='completed'?reportedCompleteness:reportedCompleteness==='missing'?'missing':'partial';if(status!=='completed'&&reportedCompleteness!=='missing')issues.push({code:'UNFINISHED_TURN_USAGE_MAY_BE_UNREPORTED'});

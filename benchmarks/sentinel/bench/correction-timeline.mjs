@@ -94,12 +94,12 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
     const handoff = ready(snap?.beforeAuthority)?.normalHandoff;
     const stage = contextConflicts ? null : snap?.stage ?? cycle?.stage ?? null;
     const readback = snap?.nativeSourceIndex != null || linked.dispatches.some(d=>d.event==='wait-dispatched'||d.event==='settlement-dispatched');
-    const previouslySeen = (proof,index) => validSnapshots.some(row=>row.index<index&&
-      [row.beforeAuthority,row.afterAuthority].some(a=>['deliveries','completed'].some(k=>
+    const previouslySeen = (proof,index,specPath) => snapshots.some(row=>validCount(row?.index)&&row.index<index&&
+      [row.beforeAuthority,row.afterAuthority].some(a=>a?.specPath===specPath&&['deliveries','completed'].some(k=>
         (ready(a)?.[k]??[]).some(d=>d.formalStatus==='PASS'&&sameProof(d,proof)))));
     const proofs = contextConflicts || readback || !snap ? [] : trajectory.linkedValidationProofs.filter(p=>
       p.observedAfter === snap.index && p.source.threadId === threadId && p.source.turnId === turnId &&
-      !previouslySeen(p,snap.index));
+      !previouslySeen(p,snap.index,snap.beforeAuthority?.specPath));
     const proof = proofs.length === 1 ? proofs[0] : null;
     if (proofs.length > 1) gaps.push({source:'formal-verdict',key,code:'TURN_HAS_MULTIPLE_PROOFS'});
     const bindings = [...(verifiedAttempts.get(key)?.values()??[])];
