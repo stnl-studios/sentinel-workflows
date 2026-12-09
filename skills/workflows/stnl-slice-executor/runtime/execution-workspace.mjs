@@ -3,7 +3,7 @@
 import {createHash} from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
-import {parseStrictJson,readOwnedFile,hasOwnedAllocationEnvelope,resolveExecutionFilesystemRoots,normalizeExecutionFilesystemPolicy} from "./execution-publication.mjs";
+import {parseStrictJson,readOwnedFile,readBoundedOwnedFile,hasOwnedAllocationEnvelope,resolveExecutionFilesystemRoots,normalizeExecutionFilesystemPolicy} from "./execution-publication.mjs";
 export {resolveExecutionFilesystemContext} from "./execution-publication.mjs";
 
 const HASH_DOMAIN = Buffer.from("stnl-requirements-authority-v1\0", "utf8");
@@ -70,7 +70,7 @@ async function assertNoSymlinkComponents(filePath, label) {
   }
 }
 
-export async function resolveCurrentExecutionContext(specPath, {filesystemContext = null} = {}) {
+export async function resolveCurrentExecutionContext(specPath, {filesystemContext = null, limits} = {}) {
   const requested = path.resolve(String(specPath));
   await assertNoSymlinkComponents(requested, 'SPEC_PATH');
   const metadata = await lstatOrNull(requested);
@@ -93,15 +93,15 @@ export async function resolveCurrentExecutionContext(specPath, {filesystemContex
   let selected = metadata.isDirectory() ? physical : path.dirname(physical);
   while (true) {
     const parent = path.dirname(selected);
-    const siblingNames = new Set(await fs.readdir(parent));
+    const siblingNames = limits?null:new Set(await fs.readdir(parent));
     const markers = [`${selected}.copy.json`, `${selected}.publication.json`, `${selected}.owner.json`];
     const generated = /^\.stnl-execution-(?:stage|backup)-([a-f0-9-]{36})$/u.exec(path.basename(selected));
     if (generated) markers.push(path.join(parent, `.stnl-execution-publication-${generated[1]}.json`));
     for (const marker of markers) {
-      if (!siblingNames.has(path.basename(marker))) continue;
+      if (siblingNames?!siblingNames.has(path.basename(marker)):!await lstatOrNull(marker)) continue;
       let record;
-      try { record = parseStrictJson((await readOwnedFile(marker)).bytes.toString('utf8')); }
-      catch { const error = new ExecutionContractError('allocation root identity is uncertain; preserve it', [marker]); error.code = 'TEMP_ROOT_UNPROVEN'; throw error; }
+      try { record = parseStrictJson((await (limits?readBoundedOwnedFile(marker,limits.maxBytes):readOwnedFile(marker))).bytes.toString('utf8')); }
+      catch (cause) { if(cause.code==='PREVIEW_LIMIT')throw cause; const error = new ExecutionContractError('allocation root identity is uncertain; preserve it', [marker]); error.code = 'TEMP_ROOT_UNPROVEN'; throw error; }
       if (!hasOwnedAllocationEnvelope(record, marker)) continue;
       const roots = [record.candidate, record.stage, record.backup, record.retentionRoot].filter(Boolean);
       if (roots.some(root => pathIsWithin(physical, root))) {

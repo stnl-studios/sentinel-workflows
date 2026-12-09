@@ -60,6 +60,17 @@ export async function readBoundedOwnedFile(file, maxBytes) {
   const result = await readFileWithLinks(file, [1], observed.size);
   return {...result,bytes:Buffer.from(result.bytes)};
 }
+export async function listBoundedDirectory(directory,maxEntries=Infinity){
+  if(!Number.isFinite(maxEntries))return fs.readdir(directory,{withFileTypes:true});
+  const entries=[];
+  for await(const entry of await fs.opendir(directory)){
+    if(entries.length>=maxEntries)
+      throw Object.assign(new Error('Preview inventory exceeds entry limit'),{code:'PREVIEW_LIMIT'});
+    entries.push(entry);
+  }
+  return entries;
+}
+
 // The same physical owner binding is consumed by the operational controller
 // and lifecycle's read-only retirement inventory. This proves identity only;
 // terminality and dispensability remain the consuming producer's obligation.
@@ -1636,7 +1647,7 @@ export async function captureExecutionTree(root, {maxBytes = Infinity, maxEntrie
   const files = [];
   let remaining = maxBytes;
   async function walk(directory, prefix = '') {
-    for (const entry of (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+    for (const entry of (await listBoundedDirectory(directory,maxEntries-files.length)).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
       if(files.length>=maxEntries)throw Object.assign(new Error('Preview inventory exceeds entry limit'),{code:'PREVIEW_LIMIT'});
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const target = path.join(directory, entry.name); const item = await fs.lstat(target);

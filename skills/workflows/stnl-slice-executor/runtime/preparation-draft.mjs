@@ -10,7 +10,7 @@ import {canonicalPreparationInventory} from './execution-preparation-current.mjs
 import {serializePlanPathClaims} from './serialize-plan-paths.mjs';
 import {resolveCurrentExecutionContext} from './execution-workspace.mjs';
 import {portablePlanApprovalBytes,verifyPortablePlanApproval,verifyPortablePlanSource} from './portable-plan-approval.mjs';
-import {captureExecutionTree,readOwnedFile,readBoundedOwnedFile,writeNew,parseStrictJson,withExecutionPublicationLock,assertNoPendingExecutionPublication,syncLockParent,preparationRegistryPath,validatePreparationRegistry,persistAllocation} from './execution-publication.mjs';
+import {captureExecutionTree,readOwnedFile,readBoundedOwnedFile,listBoundedDirectory,writeNew,parseStrictJson,withExecutionPublicationLock,assertNoPendingExecutionPublication,syncLockParent,preparationRegistryPath,validatePreparationRegistry,persistAllocation} from './execution-publication.mjs';
 const artifact=name=>/^(?:plan|tasks)\.md$|^(?:plans|tasks)\/slice-[0-9]{2,}\.md$/u.test(name);
 const hash=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
 const fail=(message)=>{throw Object.assign(new Error(message),{code:'STALE_APPROVAL'});};
@@ -26,7 +26,7 @@ const lstatMaybe=file=>fs.lstat(file).catch(error=>{if(error.code==='ENOENT')ret
 function specClaimPath(owned){
  return path.join(path.dirname(path.dirname(owned.root)),`draft-directory-${hash(Buffer.from(specDraftRoot(owned))).slice(7)}.json`);
 }
-async function specClaim(owned,{create=false}={}){
+async function specClaim(owned,{create=false,limits}={}){
  const root=specDraftRoot(owned),file=specClaimPath(owned),parent=path.dirname(file);
  if(root===owned.marker.filesystemContext.productRoot)fail('Give this SPEC its own directory before creating Plan and Tasks');
  const physical=await directoryIdentity(parent);
@@ -60,12 +60,12 @@ async function specClaim(owned,{create=false}={}){
    await syncLockParent(parent);
   }
  }
- if(!equal(await read(file),expected))fail('Plan and Tasks directory is already bound to another SPEC or was replaced');
+ if(!equal(parseStrictJson((await readPreviewFile(file,limits)).bytes.toString('utf8')),expected))fail('Plan and Tasks directory is already bound to another SPEC or was replaced');
  return expected.draftIdentity;
 }
 async function canonicalArtifacts(root,limits){
  const owner=await directoryIdentity(root),files=new Map();
- if((await fs.readdir(root)).some(name=>reservedDraftEntries.includes(name.toLowerCase())&&!reservedDraftEntries.includes(name)))fail('Case-conflicting reserved draft entry');
+ if((await listBoundedDirectory(root,limits?.maxEntries)).some(({name})=>reservedDraftEntries.includes(name.toLowerCase())&&!reservedDraftEntries.includes(name)))fail('Case-conflicting reserved draft entry');
  for(const name of ['plan.md','tasks.md']){
   const file=path.join(root,name);
   if(await lstatMaybe(file))files.set(name,(await readPreviewFile(file,limits)).bytes);
@@ -201,7 +201,7 @@ async function restoreInitialDraftIds(owned,retiredCapture){
  await syncLockParent(path.dirname(owned.root));
 }
 export async function preparationDraftPaths(options){
- const {workspace}=await resolveCurrentExecutionContext(options.specPath,{filesystemContext:options.filesystemContext??null});
+ const {workspace}=await resolveCurrentExecutionContext(options.specPath,{filesystemContext:options.filesystemContext??null,limits:options.limits});
  const candidateRoot=await fs.realpath(options.candidateExecutionRoot);
  const legacy=path.join(path.dirname(workspace.authorityPath),path.parse(workspace.authorityPath).name+'-planning-draft-'+path.basename(candidateRoot));
  // Read existing approvals in place. New controls live with their technical allocation.
@@ -324,15 +324,15 @@ async function copy(files,root,scratch,{editableSource=null}={}){
  }
 }
 async function draftBinding(owned,{allowInitializing=false,limits}={}){
- const link=await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root});
+ const link=await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root,limits});
  const binding=parseStrictJson((await readPreviewFile(link,limits)).bytes.toString('utf8'));
  const keys=['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath',...(binding.initializing===true?['initializing']:[]),...(binding.layout===specLayout?['layout',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])];
  if(binding.resumeDecisionSha256!==undefined&&(!/^sha256:[a-f0-9]{64}$/u.test(binding.resumeDecisionSha256)||binding.rollbackPredecessor||binding.initializing||owned.marker.operation!=='PLAN'))fail('Invalid canonical recovery binding');
  if(binding.initializing===true&&!allowInitializing)fail('Draft initialization is incomplete; retry create before editing or capture');
  if(!equal(Object.keys(binding).sort(),keys.sort())||binding.format!=='stnl-editable-draft-v1'
-  ||binding.draftRoot!==(binding.layout===specLayout?specDraftRoot(owned):((await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root})).endsWith('.draft.owner.json')?draftPath(owned):legacyDraftPath(owned)))||binding.candidateExecutionRoot!==owned.root||binding.specPath!==owned.marker.specPath
+  ||binding.draftRoot!==(binding.layout===specLayout?specDraftRoot(owned):((await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root,limits})).endsWith('.draft.owner.json')?draftPath(owned):legacyDraftPath(owned)))||binding.candidateExecutionRoot!==owned.root||binding.specPath!==owned.marker.specPath
   ||!equal(binding.draftIdentity,await directoryIdentity(binding.draftRoot)))fail('Draft allocation or physical identity differs');
- if(binding.layout===specLayout)await specClaim(owned);
+ if(binding.layout===specLayout)await specClaim(owned,{limits});
  return binding;
 }
 // Cross-checkout recovery deliberately starts without execution authority. It
@@ -753,13 +753,13 @@ async function approvePreparationDraftLocked(options){
 }
 async function assertDraftCapture(options,limits){
  const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,{...options,limits});
- const binding=await draftBinding(owned,{limits}),bytes=(await readPreviewFile(await capturePath(options),limits)).bytes,snapshot=parseStrictJson(bytes.toString('utf8'));
+ const binding=await draftBinding(owned,{limits}),bytes=(await readPreviewFile(await capturePath({...options,limits}),limits)).bytes,snapshot=parseStrictJson(bytes.toString('utf8'));
  if(!equal(Object.keys(snapshot).sort(),['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath','requirementsAuthority','artifacts',...(binding.layout===specLayout?['layout','sourceArtifacts',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])].sort())||snapshot.resumeDecisionSha256!==binding.resumeDecisionSha256||!equal(snapshot.rollbackPredecessor,binding.rollbackPredecessor)||snapshot.format!=='stnl-draft-capture-v1'||snapshot.layout!==binding.layout||!equal(snapshot.draftIdentity,binding.draftIdentity)||snapshot.candidateExecutionRoot!==owned.root||snapshot.draftRoot!==binding.draftRoot||snapshot.specPath!==owned.marker.specPath)fail('Capture allocation differs');
  const expected=JSON.stringify(snapshot.artifacts);
  const authored=await editableArtifacts(binding,limits);
  const sourceMatches=binding.layout===specLayout?equal(snapshot.sourceArtifacts,sourceManifest(authored)):expected===JSON.stringify(manifest(authored));
  if(!sourceMatches||expected!==JSON.stringify(manifest(await artifactsAt(owned.root,{technical:true,limits}))))fail('Draft or technical snapshot changed after capture');
- return {candidateExecutionRoot:owned.root,captureSha256:hash(bytes),snapshotPath:await capturePath(options),artifacts:snapshot.artifacts,
+ return {candidateExecutionRoot:owned.root,captureSha256:hash(bytes),snapshotPath:await capturePath({...options,limits}),artifacts:snapshot.artifacts,
   ...(binding.resumeDecisionSha256?{resumeDecisionSha256:binding.resumeDecisionSha256}:{})};
 }
 // Visual handoff reads the existing capture without recording approval.

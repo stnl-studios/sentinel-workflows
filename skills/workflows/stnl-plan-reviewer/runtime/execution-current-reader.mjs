@@ -6,7 +6,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {resolveCurrentExecutionContext,projectCurrentRequirements,isIgnoredMetadata} from './execution-workspace.mjs';
-import {readOwnedFile,readBoundedOwnedFile} from './execution-publication.mjs';
+import {readOwnedFile,readBoundedOwnedFile,listBoundedDirectory} from './execution-publication.mjs';
 import {parseCurrentJson,validateCurrentActivation,validateCurrentCandidate,validateCurrentImage,resolveLogicalProductClaim,currentTerminalProjection,validateCurrentAbortDisposition,currentEvidenceLastAttempt} from './execution-current.mjs';
 import {validateCurrentPreparation} from './execution-preparation-current.mjs';
 import {inspectCurrentEvidence,inspectPostConversionEvidence,validateCurrentEvidenceCarriers,
@@ -84,7 +84,7 @@ async function capturedDocuments(workspace,{maxBytes=Infinity,maxEntries=Infinit
     if (directory!==null) {
       if (!directory.isDirectory() || directory.isSymbolicLink()) fail('UNSAFE_PATH','shared is not a real directory','integrity',shared);
       sharedIdentity=identity(directory);
-      const listed=(await fs.readdir(shared,{withFileTypes:true})).filter(item=>!isIgnoredMetadata(item.name));
+      const listed=(await listBoundedDirectory(shared,maxEntries)).filter(item=>!isIgnoredMetadata(item.name));
       if (listed.some(item=>item.isSymbolicLink() || !item.isFile() || !item.name.endsWith('.md')))
         fail('INVALID_CURRENT_IMAGE','shared has a foreign entry','integrity',shared);
       sharedNames=listed.map(item=>item.name).sort(ordinal);
@@ -108,7 +108,7 @@ async function compareDocuments(workspace,before,limits) {
 }
 // Use the same owned documentary reader as capture without inspecting execution.
 export async function inspectCurrentDocumentaryAuthority(specPath,limits,filesystemContext=null) {
-  const {workspace,context}=await resolveCurrentExecutionContext(specPath,{filesystemContext});
+  const {workspace,context}=await resolveCurrentExecutionContext(specPath,{filesystemContext,limits});
   const boundaries=await physicalBoundaries(context);
   const before=await capturedDocuments(workspace,limits);
   const projected=projectCurrentRequirements({workspace,files:before.entries});
