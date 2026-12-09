@@ -186,7 +186,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       .replaceAll('Ship pay.','Reject invalid batch imports without changing stored data.');
     if(finalQa && name==='plan.md')content=content.trimEnd()+'\n'
       +(finalQaSecond
-        ?'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01","repairFiles":["src/pay.mjs"]}\n'
+        ?'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01","repairFiles":["src/pay.mjs","src/pay-rules.txt"]}\n'
         :'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01"}\n')
       +(finalQaSecond
         ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-02","check":"verification-01"}\n'
@@ -5224,7 +5224,10 @@ test('independent proof only uses its own module and counter',async()=>{
 });
 `);
   await installCurrentInitial(f);
-  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\nexport const paymentStatus=status=>status==="settled"?"paid":"pending";\n')});
+  await bConclude(f,'EXECUTE_SLICE',{edit:async()=>{
+    await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\nexport const paymentStatus=status=>status==="settled"?"paid":"pending";\n');
+    await fs.writeFile(path.join(f.root,'src/pay-rules.txt'),'Restricted payment rules.\n');
+  }});
   const firstPass=await bConclude(f,'VALIDATE_SLICE');
   assert.equal(firstPass.image.inspection.deliveries[0].formalStatus,'PASS');
   await bConclude(f,'EXECUTE_SLICE',{slice:'slice-02',
@@ -5349,7 +5352,10 @@ test('independent proof only uses its own module and counter',async()=>{
   await run('git',['-C',f.root,'update-ref','HEAD',source.testedWork[0].revision,staleHead]);
   if(interruption==='before'){
     await fs.writeFile(proposalFile,JSON.stringify({...proposal,diagnosis:'A different proposed diagnosis.',
-      edits:[{path:candidatePath,bytesBase64:Buffer.from('export const pay=()=>"paid";\n').toString('base64')}]}));
+      edits:[
+        {path:'src/pay-rules.txt',bytesBase64:Buffer.from('Proposed replacement payment rules.\n').toString('base64')},
+        {path:candidatePath,bytesBase64:Buffer.from('export const pay=()=>"paid";\n').toString('base64')},
+      ]}));
     const discarded=await stage();
     assert.equal(discarded.state,'AWAITING_REPAIR_REVIEW');
     const command=async(name,args=[])=>JSON.parse((await run(process.execPath,
