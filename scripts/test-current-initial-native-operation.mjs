@@ -121,6 +121,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
   if(independentAreas){await fs.mkdir(path.join(root,'other'));await fs.copyFile(path.join(root,'src/pay.test.mjs'),path.join(root,'other/pay.test.mjs'));}
   if(blockedInput){await fs.mkdir(path.join(root,'docs'));await fs.writeFile(path.join(root,'docs/qa.html'),'QA pending\n');}
   if(otherInput) await fs.writeFile(path.join(root,'src/other.txt'),'independent input\n');
+  if(finalQaSecond)await fs.writeFile(path.join(root,'src/pay-rules.txt'),'Restricted payment rules.\n');
   const before=await inspectCurrentExecution(specPath);
   const {context}=await resolveCurrentExecutionContext(specPath);
   const artifacts=new Map([...initialArtifacts({form:kind})].filter(([name])=>!single||!name.includes('slice-02')).map(([name,bytes])=>{
@@ -186,7 +187,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       .replaceAll('Ship pay.','Reject invalid batch imports without changing stored data.');
     if(finalQa && name==='plan.md')content=content.trimEnd()+'\n'
       +(finalQaSecond
-        ?'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01","repairFiles":["src/pay.mjs"]}\n'
+        ?'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01","repairFiles":["src/pay.mjs","src/pay-rules.txt"]}\n'
         :'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","check":"verification-01"}\n')
       +(finalQaSecond
         ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-02","check":"verification-01"}\n'
@@ -212,7 +213,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
   }
   await run('git',['-C',root,'add','.gitignore',path.relative(root,authorityPath),'src/pay.test.mjs',
     ...(independentAreas?['other/pay.test.mjs']:[]),
-    ...(otherInput?['src/other.txt']:[])]);
+    ...(otherInput?['src/other.txt']:[]),...(finalQaSecond?['src/pay-rules.txt']:[])]);
   await run('git',['-C',root,'-c','user.name=Sentinel','-c','user.email=sentinel@example.invalid',
     'commit','-qm','fixture baseline']);
   return {root,specPath,preparationRoot,review};
@@ -5347,6 +5348,28 @@ test('independent proof only uses its own module and counter',async()=>{
   // The prior empty commit did not edit files or the index.
   const staleHead=(await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim();
   await run('git',['-C',f.root,'update-ref','HEAD',source.testedWork[0].revision,staleHead]);
+  if(interruption==='before'){
+    await fs.writeFile(proposalFile,JSON.stringify({...proposal,diagnosis:'A different proposed diagnosis.',
+      edits:[
+        {path:'src/pay-rules.txt',bytesBase64:Buffer.from('Proposed replacement payment rules.\n').toString('base64')},
+        {path:candidatePath,bytesBase64:Buffer.from('export const pay=()=>"paid";\n').toString('base64')},
+      ]}));
+    const discarded=await stage();
+    assert.equal(discarded.state,'AWAITING_REPAIR_REVIEW');
+    const command=async(name,args=[])=>JSON.parse((await run(process.execPath,
+      [operationCli,name,'--spec-path',f.specPath,'--candidate-sha256',discarded.candidateSha256,...args],
+      {env:{...process.env,...desktopSitesGit}})).stdout);
+    const {request}=await command('reserve-final-qa-repair-review');
+    await command('bind-final-qa-repair-review',['--dispatch-id',request.dispatchId,'--agent-id','native/rejected-reviewer']);
+    const file=path.join(f.root,'tmp','repair-rejection.json');
+    await fs.writeFile(file,JSON.stringify({agentId:'native/rejected-reviewer',status:'completed',finalResponse:JSON.stringify({
+      format:'stnl-final-qa-repair-review-v2',candidateSha256:discarded.candidateSha256,dispatchId:request.dispatchId,
+      failureReceiptSha256:source.receiptSha256,activationId:source.activationId,decision:'rejected',
+      rationale:'This candidate does not preserve the payment status interface.',
+    })})+'\n');
+    assert.equal((await command('capture-final-qa-repair-review',['--tool-result-file',file])).state,'REPAIR_REVIEW_REJECTED');
+    await assert.rejects(()=>command('apply-final-qa-repair'),error=>JSON.parse(error.stdout).code==='STALE_APPROVAL');
+  }
   const reviewFile=path.join(f.root,'tmp','repair-review.json');
   const operation=async(command,args=[])=>JSON.parse((await run(process.execPath,
     [operationCli,command,'--spec-path',f.specPath,'--candidate-sha256',staged.candidateSha256,...args],
@@ -5464,6 +5487,96 @@ fs.rename=async (from,to)=>{
   assert.equal(await fs.readFile(counter,'utf8'),'check\ncheck\ncheck\ncheck\ncheck\n');
   assert.deepEqual(await fs.readFile(receipt),originalA);
   assert.deepEqual(await fs.readFile(first.checks[1].receipt),originalB);
+  if (interruption==='before') {
+    await fs.writeFile(successor.checks[0].receipt,freshBytes);
+    await fs.writeFile(successor.checks[1].receipt,freshB);
+    const runbook=path.join(repo,'skills/workflows/stnl-spec-test-runbook/runtime');
+    const inspection=await (await import(pathToFileURL(path.join(runbook,'lib/core.mjs')))).inspectWorkspace(f.specPath,'SPEC',{});
+    const manifestFile=path.join(f.root,'tmp','repair-runbook-manifest.json');
+    const reportFile=path.join(f.root,'tmp','repair-runbook-readback.json');
+    const acceptance=inspection.mandatory_sources.find(file=>file.endsWith('/acceptance-criteria.md'));
+    const manifest={contract_version:1,title:'QA after reviewed repair',summary:'Synthetic research fixture',
+      scope:inspection.scope,configuration:inspection.configuration,
+      sources:inspection.mandatory_sources.map(file=>({
+        path:path.relative(inspection.source_root,file).split(path.sep).join('/'),role:'spec',
+        ids:file===acceptance?[...new Set(newReport.checks.map(row=>row.criterion))]:[],
+      })),
+      scenarios:newReport.checks.map(row=>({
+        id:row.scenario,title:'Check '+row.scenario,objective:'Verify payment status',domain:'Payments',
+        types:['acceptance'],criticality:'high',initial_status:'not_run',origins:[{kind:'acceptance',ref:row.criterion}],
+        preconditions:['Synthetic payment implementations'],steps:[{action:'Check payment status',expected:'Returns paid'}],
+        evidence:['Recorded Final QA receipt'],approval_criteria:['Payment status recorded'],final_result:{
+          outcome:'passed',reason:'Fixture observed the expected payment status',receipt_sha256:row.receiptSha256,
+        },
+      })),
+    };
+    await fs.writeFile(reportFile,JSON.stringify(newReport));
+    await fs.writeFile(manifestFile,JSON.stringify(manifest));
+    const readReview=(await import(pathToFileURL(path.join(runbook,'generate-runbook.mjs')))).readRunbookReviewEvidence;
+    assert.equal((await readReview(f.specPath,manifestFile,{},reportFile))?.finalQa,'passed');
+    const host=path.join(f.root,'tmp','repair-fixture-codex.mjs');
+    const hostHome=path.join(f.root,'tmp','repair-fixture-codex-home');
+    await fs.mkdir(hostHome);
+    await fs.writeFile(host,String.raw`#!${process.execPath}
+const fs=await import('node:fs');
+if(process.argv.slice(2).join(' ')==='login status')process.exit(0);
+const request=JSON.parse(fs.readFileSync(0,'utf8').split('\n').at(-1));
+const response={targetSha256:request.targetSha256,verdict:'clean',summary:'Synthetic quality review.',findings:[]};
+for(const event of [{type:'thread.started',thread_id:'fixture'},{type:'turn.started'},
+  {type:'item.completed',item:{id:'item_1',type:'agent_message',text:JSON.stringify(response)}},
+  {type:'turn.completed'}])console.log(JSON.stringify(event));
+`,{mode:0o700});
+    const cli=(file,args)=>run(process.execPath,[file,...args],{env:{...process.env,...desktopSitesGit}});
+    const review=JSON.parse((await cli(path.join(runbook,'review-runbook.mjs'),[
+      f.specPath,manifestFile,reportFile,'--host','codex','--executable',host,'--home',hostHome,
+    ]).catch(error=>{throw new Error(error.stdout||error.stderr||error.message,{cause:error});})).stdout);
+    assert.equal(review.state,'AWAITING_HUMAN_CLOSE');
+    const publisher=path.join(repo,'skills/workflows/stnl-spec-lifecycle-manager/runtime/publish-spec-lifecycle.mjs');
+    const close=()=>cli(publisher,['CLOSE',path.dirname(f.specPath),'--review-manifest',manifestFile,
+      '--review-qa-report',reportFile]);
+    const namespace=path.dirname(applied.publicationPath);
+    const unknown=path.join(namespace,'final-qa-repair-'+'0'.repeat(64)+'.json');
+    await fs.writeFile(unknown,'{}\n');
+    await assert.rejects(close,/CLOSE.*(?:foreign|unproven|repair)/u);
+    assert.equal((await captureCurrentExecution(f.specPath)).inspection.state,'COMPLETE');
+    await fs.unlink(unknown);
+    const repairNames=(await fs.readdir(namespace)).filter(name=>/^final-qa-(?:repair|review)-/u.test(name));
+    assert.equal(repairNames.length,10);
+    const binding='final-qa-review-'+staged.candidateSha256.slice(7)+'.binding.json';
+    const bindingFile=path.join(namespace,binding);
+    const savedBinding=await fs.readFile(bindingFile);
+    await fs.writeFile(bindingFile,JSON.stringify({...JSON.parse(savedBinding),agentId:'unrelated-agent'})+'\n');
+    await assert.rejects(close,/CLOSE.*(?:blocked|unproven|repair)/u);
+    assert.equal((await captureCurrentExecution(f.specPath)).inspection.state,'COMPLETE');
+    await fs.writeFile(bindingFile,savedBinding);
+    const settlement=await fs.readFile(applied.publicationPath);
+    await fs.writeFile(applied.publicationPath,JSON.stringify({...JSON.parse(settlement),extra:true})+'\n');
+    await assert.rejects(close,/CLOSE.*(?:blocked|unproven|repair)/u);
+    assert.equal((await captureCurrentExecution(f.specPath)).inspection.state,'COMPLETE');
+    await fs.writeFile(applied.publicationPath,settlement);
+    const rejectedReceipt=repairNames.find(name=>name.endsWith('.receipt.json')
+      &&name!=='final-qa-review-'+staged.candidateSha256.slice(7)+'.receipt.json');
+    const rejectedFile=path.join(namespace,rejectedReceipt);
+    const rejectedBytes=await fs.readFile(rejectedFile);
+    await fs.unlink(rejectedFile);
+    await assert.rejects(close,/CLOSE.*(?:blocked|unproven|repair)/u);
+    assert.equal((await captureCurrentExecution(f.specPath)).inspection.state,'COMPLETE');
+    await fs.writeFile(rejectedFile,rejectedBytes);
+    const preserved=await Promise.all([
+      ...repairNames.map(name=>path.join(namespace,name)),receipt,first.checks[1].receipt,
+      successor.checks[0].receipt,successor.checks[1].receipt,
+    ].map(async name=>[path.relative(namespace,name),await fs.readFile(name)]));
+    const closed=JSON.parse((await close()).stdout);
+    assert.equal(closed.publication,'confirmed');
+    assert.equal(closed.cleanup,'complete');
+    const archive=JSON.parse(await fs.readFile(closed.historicalArchive,'utf8'));
+    for(const [name,bytes] of preserved){
+      const entry=archive.entries.find(({role})=>role.path===name);
+      assert.ok(entry,name);
+      assert.deepEqual(Buffer.from(entry.bytesBase64,'base64'),bytes,name);
+    }
+  }
+
 });
 
 test('fresh SPEC CLOSE refuses NEEDS_FIX until the approved APPLY and fresh validation chain passes',async t=>{
