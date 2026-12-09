@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { readOwnedFile, parseStrictJson } from './execution-publication.mjs';
 import { assertCompletedRunnerReceipt, executeRunnerVerification } from './runner-verification.mjs';
 
-export async function continueFinalQaCheck({ readAdmission, outputFile, readOnly = false, restrictedNode = false }) {
+export async function continueFinalQaCheck({ readAdmission, outputFile, readOnly = false, restrictedNode = false, startGuard }) {
   const admission = await readAdmission();
   if (admission?.state !== 'COMPLETE' || !admission.coveredByApprovedPlan) {
     return { status: 'pending', reason: admission?.reason??'FINAL_QA_NOT_ADMITTED' };
@@ -47,7 +47,7 @@ export async function continueFinalQaCheck({ readAdmission, outputFile, readOnly
       return { status: 'observed', observation: recorded };
     }
     const observation = await executeRunnerVerification({
-      verification, outputFile, invocationBinding: binding, observeState, restrictedEnvironment:restrictedNode,
+      verification, outputFile, invocationBinding: binding, observeState, restrictedEnvironment:restrictedNode, startGuard,
     });
     // Exit is a check observation, not a formal acceptance verdict.
     if (!matchesBinding(observation)) return { status: 'pending', reason: 'FINAL_QA_RECEIPT_UNRESOLVED' };

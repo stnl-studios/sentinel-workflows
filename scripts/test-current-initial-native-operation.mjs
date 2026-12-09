@@ -39,7 +39,7 @@ const run=promisify(execFile);
 const repo=path.resolve('.');
 const operationCli=path.join(repo,'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
 const digest=bytes=>`sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,byteQaSecond=false,byteQaOnly=false,finalQaDistinct=false,finalQaBusiness=false,finalQaCompanion=null,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
+async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,byteQaSecond=false,byteQaOnly=false,byteQaMixed=false,finalQaDistinct=false,finalQaBusiness=false,finalQaCompanion=null,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
   const root=await fs.mkdtemp(path.join(scratchRoot,'stnl Initial test '));
   await run('git',['-C',root,'init','-q']);
   await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
@@ -202,7 +202,9 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
          :'- Final QA: {"scenario":"TR-002","criterion":"AC-001","manual":true}\n');
     if(byteQaOnly&&name==='plan.md')content=content.trimEnd()+'\n'
       +'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","builtin":"bytes-equal-v1","files":["src/left.json","src/right.json"]}\n'
-      +'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","builtin":"bytes-equal-v1","files":["src/left.json","src/extra.json"]}\n';
+      +(byteQaMixed
+        ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","check":"verification-01"}\n'
+        :'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","builtin":"bytes-equal-v1","files":["src/left.json","src/extra.json"]}\n');
     if(finalQaCompanion&&name==='plan.md')content+='- Final QA companion: '+JSON.stringify(finalQaCompanion)+'\n';
     return [name,Buffer.from(content)];
   }));
@@ -5637,8 +5639,9 @@ for(const event of [{type:'thread.started',thread_id:'fixture'},{type:'turn.star
 
 });
 
-test('a missing typed original cannot mix QA bases after a revision change',async t=>{
-  const f=await fixture({kind:'lifecycle',single:true,closeReady:true,productRefs:true,byteQaOnly:true});
+for(const byteQaMixed of [false,true])
+test(`a missing ${byteQaMixed?'executable':'typed'} original cannot mix QA bases after a revision change`,async t=>{
+  const f=await fixture({kind:'lifecycle',single:true,closeReady:true,productRefs:true,byteQaOnly:true,byteQaMixed});
   t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   await installCurrentInitial(f);
   await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
@@ -5654,7 +5657,7 @@ test('a missing typed original cannot mix QA bases after a revision change',asyn
     'commit','--allow-empty','-m','Advance unchanged fixture work']);
   const shifted=await finalQa();
   assert.equal(shifted.state,'QA_UNRESOLVED');
-  assert.equal(shifted.checks[1].reason,'FINAL_QA_BYTE_ORIGINAL_REQUIRED');
+  assert.equal(shifted.checks[1].reason,byteQaMixed?'FINAL_QA_CHECK_UNAVAILABLE':'FINAL_QA_BYTE_ORIGINAL_REQUIRED');
   await assert.rejects(fs.lstat(initial.checks[1].receipt),{code:'ENOENT'});
   assert.deepEqual(await fs.readFile(initial.checks[0].receipt),first);
   const newHead=(await run('git',['-C',f.root,'rev-parse','HEAD'])).stdout.trim();

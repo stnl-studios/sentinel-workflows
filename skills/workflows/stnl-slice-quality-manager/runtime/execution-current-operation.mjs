@@ -3551,19 +3551,25 @@ function approvedFinalQaCases(image) {
   });
 }
 
+async function existingByteQaMatches(args,cases,names){
+  for(const name of names.filter(name=>/^TR-[0-9]{3,}\.bytes\.json$/u.test(name))){
+    const own=cases.find(item=>item.byteQa&&byteQaFilename(item.scenario)===name);
+    if(!own)return false;
+    const prior=await readByteQa({...args,selector:byteQaSelector({item:own,member:own})});
+    if(!['observed','failed'].includes(prior.status))return false;
+  }
+  return true;
+}
+
 // A typed original must be established on the first stable QA basis.
 async function mayObserveOriginalByteQa(location,args,cases){
   const {directory,work}=args;
   const names=await fs.readdir(location.namespace);
   if(names.some(name=>/^(?:final-qa-(?:repair|review)-|\.sentinel-repair-)/u.test(name)))return false;
-  for(const name of await fs.readdir(directory)){
-    if(/^TR-[0-9]{3,}\.bytes\.json$/u.test(name)){
-      const own=cases.find(item=>item.byteQa&&byteQaFilename(item.scenario)===name);
-      if(!own)return false;
-      const prior=await readByteQa({...args,selector:byteQaSelector({item:own,member:own})});
-      if(!['observed','failed'].includes(prior.status))return false;
-      continue;
-    }
+  const receipts=await fs.readdir(directory);
+  if(!await existingByteQaMatches(args,cases,receipts))return false;
+  for(const name of receipts){
+    if(/^TR-[0-9]{3,}\.bytes\.json$/u.test(name))continue;
     if(!/^TR-[0-9]{3,}\.json$/u.test(name))return false;
     const prior=parseCurrentJson((await readBoundedOwnedFile(path.join(directory,name),4*1024*1024)).bytes.toString('utf8'));
     const binding=prior.executionContext?.invocation?.binding;
@@ -3661,6 +3667,13 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
     const receipt=successor?.receipt??path.join(directory,scenario+'.json');
     const result=await continueFinalQaCheck({
       outputFile:receipt,readOnly,restrictedNode:multi,
+      // Only fence the executable start, never the duration of the check.
+      // Both producers settle their initial basis under the same lease.
+      ...(hasByteQa?{startGuard:action=>withExecutionPublicationLock(workspace,async()=>{
+        if(!successor&&!await existingByteQaMatches({directory,image,activation:image.activation,work},
+          cases,await fs.readdir(directory)))fail('EVIDENCE_STALE','Existing Final QA receipt pins another QA basis');
+        return action();
+      })}:{}),
       async readAdmission(){
         await assertNoPendingExecutionPublication(workspace);
         const current=await quiet(specPath);
@@ -3673,6 +3686,7 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
         try{now=await finalQaTestedWork(current);}
         catch(error){if(multi)return {state:'PENDING',reason:'FINAL_QA_REPOSITORY_UNPROVEN'};throw error;}
         if(pinned&&!same(now,pinned))return {state:'PENDING',reason:'FINAL_QA_REPOSITORY_UNPROVEN'};
+        if(hasByteQa&&!same(now,work))return {state:'PENDING',reason:'FINAL_QA_WORK_CHANGED'};
         if(successor) {
           const currentSuccessor=await deriveFinalQaSuccessor({directory,image:current,activation:current.activation,scenario,criterion,work:now},repairSources);
           if(currentSuccessor?.receipt!==receipt||!same(now,work))return {state:'PENDING'};
