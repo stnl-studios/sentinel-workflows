@@ -125,3 +125,15 @@ test('conflicting old history cannot hide a previously observed validation recei
   assert.equal(r.rows.find(x=>x.turnId==='pass').formalEvidence,null);
   assert.ok(r.gaps.some(g=>g.code==='IDENTITY_CONFLICT'));
 });
+
+test('an exact corrective validation is not a wait and can produce the fresh formal receipt',()=>{
+  const input=trace();
+  input.snapshots[3]={...input.snapshots[3],index:4,nativeSourceIndex:3,beforeAuthority:uncertain};
+  input.snapshots.splice(3,0,{index:3,...id('validation-initial'),stage:'VALIDATE_SLICE',slice,
+    beforeAuthority:current('VALIDATE_SLICE'),afterAuthority:uncertain});
+  input.recovery.push({event:'dispatched',action:'CORRECT_NATIVE_COVERAGE',...id('pass'),...scope,activationId,sourceIndex:3});
+  const r=buildCorrectionTimeline(input);
+  assert.equal(r.rows.find(x=>x.turnId==='pass').formalEvidence?.evidenceSha256,pass.evidenceSha256);
+  input.recovery.at(-1).deliveryId='different-delivery';
+  assert.equal(buildCorrectionTimeline(input).rows.find(x=>x.turnId==='pass').formalEvidence,null);
+});

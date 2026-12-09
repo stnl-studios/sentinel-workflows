@@ -93,7 +93,15 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
     if (linked.dispatches.length > 1) gaps.push({source:'recovery-dispatch',key,code:'TURN_HAS_MULTIPLE_ACTIONS'});
     const handoff = ready(snap?.beforeAuthority)?.normalHandoff;
     const stage = contextConflicts ? null : snap?.stage ?? cycle?.stage ?? null;
-    const readback = snap?.nativeSourceIndex != null || linked.dispatches.some(d=>d.event==='wait-dispatched'||d.event==='settlement-dispatched');
+    const nativeSource = snap?.nativeSourceIndex == null ? null : one(bySnapshotIndex,snap.nativeSourceIndex);
+    const nativeOrigin = ready(nativeSource?.beforeAuthority);
+    const correctiveValidation = stage==='VALIDATE_SLICE' && dispatch?.event==='dispatched' &&
+      dispatch.action==='CORRECT_NATIVE_COVERAGE' && nativeSource &&
+      dispatch.sourceIndex===snap.nativeSourceIndex && dispatch.slice===snap.slice &&
+      nonempty(dispatch.activationId) && dispatch.activationId===nativeOrigin?.activationId &&
+      nonempty(dispatch.deliveryId) && dispatch.deliveryId===nativeOrigin?.normalHandoff?.deliveryId;
+    const readback = (snap?.nativeSourceIndex != null && !correctiveValidation) ||
+      linked.dispatches.some(d=>d.event==='wait-dispatched'||d.event==='settlement-dispatched');
     const previouslySeen = (proof,index,specPath) => snapshots.some(row=>validCount(row?.index)&&row.index<index&&
       [row.beforeAuthority,row.afterAuthority].some(a=>a?.specPath===specPath&&['deliveries','completed'].some(k=>
         (ready(a)?.[k]??[]).some(d=>d.formalStatus==='PASS'&&sameProof(d,proof)))));
