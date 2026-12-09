@@ -137,3 +137,10 @@ test('an exact corrective validation is not a wait and can produce the fresh for
   input.recovery.at(-1).deliveryId='different-delivery';
   assert.equal(buildCorrectionTimeline(input).rows.find(x=>x.turnId==='pass').formalEvidence,null);
 });
+
+test('the lifecycle file and its canonical SPEC directory cannot hide an earlier receipt',()=>{
+  const input=trace();
+  const prior={...current('APPLY_FINDINGS',[pass]),specPath:specPath+'/feature_spec.md'};
+  input.snapshots[2].beforeAuthority=prior;
+  assert.equal(buildCorrectionTimeline(input).rows.find(x=>x.turnId==='pass').formalEvidence,null);
+});

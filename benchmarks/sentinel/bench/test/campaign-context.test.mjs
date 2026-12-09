@@ -149,6 +149,8 @@ test('SIMULATED read-only wait permits progress only when authority confirms, ne
   assert.equal(result.status,publish?'PASS':'BLOCKED');
   if(!publish){assert.equal(result.errorCode,'OWNER_UNCERTAIN');assert.equal(result.failure.domain,'sentinel-boundary');assert.equal(result.turns,0);}
   assert.deepEqual(result.automaticRecovery.map(r=>r.event),['planned','observed']);
+  const saved=JSON.parse(fs.readFileSync(path.join(f.m.evidence,'result-latest.json'),'utf8'));
+  assert.deepEqual(saved.correctionTimeline,result.correctionTimeline);
   const [read]=result.correctionTimeline.checkpointReads;
   assert.equal(read.action,'RECHECK_AUTHORITY');
   assert.equal(read.checkpoint,result.automaticRecovery[1].checkpoint);

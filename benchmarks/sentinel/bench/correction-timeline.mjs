@@ -1,4 +1,4 @@
-import {buildTrajectoryReport} from './trajectory-report.mjs';
+import {buildTrajectoryReport,canonicalSpec} from './trajectory-report.mjs';
 
 const nonempty = value => typeof value === 'string' && value.length > 0;
 const validHash = value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
@@ -103,11 +103,11 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
     const readback = (snap?.nativeSourceIndex != null && !correctiveValidation) ||
       linked.dispatches.some(d=>d.event==='wait-dispatched'||d.event==='settlement-dispatched');
     const previouslySeen = (proof,index,specPath) => snapshots.some(row=>validCount(row?.index)&&row.index<index&&
-      [row.beforeAuthority,row.afterAuthority].some(a=>a?.specPath===specPath&&['deliveries','completed'].some(k=>
+      [row.beforeAuthority,row.afterAuthority].some(a=>canonicalSpec(a?.specPath)===specPath&&['deliveries','completed'].some(k=>
         (ready(a)?.[k]??[]).some(d=>d.formalStatus==='PASS'&&sameProof(d,proof)))));
     const proofs = contextConflicts || readback || !snap ? [] : trajectory.linkedValidationProofs.filter(p=>
       p.observedAfter === snap.index && p.source.threadId === threadId && p.source.turnId === turnId &&
-      !previouslySeen(p,snap.index,snap.beforeAuthority?.specPath));
+      !previouslySeen(p,snap.index,canonicalSpec(snap.beforeAuthority?.specPath)));
     const proof = proofs.length === 1 ? proofs[0] : null;
     if (proofs.length > 1) gaps.push({source:'formal-verdict',key,code:'TURN_HAS_MULTIPLE_PROOFS'});
     const bindings = [...(verifiedAttempts.get(key)?.values()??[])];
@@ -124,8 +124,8 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
           dispatch.slice === snap.slice && nonempty(dispatch.deliveryId) && dispatch.deliveryId === sourceHandoff.deliveryId &&
           nonempty(dispatch.activationId) && dispatch.activationId === ready(source.beforeAuthority)?.activationId &&
           nonempty(dispatch.agentId) &&
-          nonempty(source.beforeAuthority?.specPath) &&
-          [source.afterAuthority,snap.beforeAuthority,snap.afterAuthority].every(a=>a?.specPath===source.beforeAuthority.specPath)) {
+          canonicalSpec(source.beforeAuthority?.specPath) &&
+          [source.afterAuthority,snap.beforeAuthority,snap.afterAuthority].every(a=>canonicalSpec(a?.specPath)===canonicalSpec(source.beforeAuthority.specPath))) {
         const candidates = [...(verifiedAttempts.get(sourceKey)?.values()??[])].filter(b=>b.agentPath===dispatch.agentId);
         if (candidates.length === 1 && (bindings.length === 0 ||
             bindings.length === 1 && fingerprint(bindings[0]) === fingerprint(candidates[0]))) {
