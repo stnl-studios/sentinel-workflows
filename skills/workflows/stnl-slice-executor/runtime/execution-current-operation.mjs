@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import {resolveFinalQaSelectors} from './final-qa-selectors.mjs';
+import {readFinalQaCompanions} from './final-qa-repository-contract.mjs';
+import {captureFinalQaCompanions,restrictFinalQaVerification} from './final-qa-repositories.mjs';
 
 // EC-1 native/manual S2 controller. The current-image, evidence and publication
 // modules own their respective parsers and validators; this file only binds
@@ -3500,7 +3502,19 @@ async function finalQaTestedWork(current) {
     fail('EVIDENCE_STALE','final QA repository or revision is unavailable');
   const observed=[...current.observedByDelivery].map(([id,value])=>[id,currentEvidenceValueSha256(value.manifest)]);
   if(!observed.length)fail('EVIDENCE_STALE','final QA has no observable approved work');
-  return [{repository,revision,approvedWork:current.activation.normativeSha256,inputs:observed}];
+  const approvedWork=current.activation.normativeSha256;
+  const preparation=parseCurrentJson(Buffer.from(current.files.get('approved-preparation.json')).toString('utf8'));
+  const companionGit=async(root,args)=>(await run('/usr/bin/git',['--no-optional-locks','--literal-pathspecs',
+    '-c','protocol.allow=never','-c','core.hooksPath=/dev/null','-C',root,...args],
+    {encoding:'buffer',timeout:6000,maxBuffer:2*1024*1024+4096,env:{PATH:'/usr/bin:/bin',LC_ALL:'C',
+      GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_NO_REPLACE_OBJECTS:'1',
+      GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0'}})).stdout;
+  const work=await captureFinalQaCompanions(repository,readFinalQaCompanions(preparation),approvedWork,companionGit);
+  if(work.length) {
+    const {stdout:again}=await run('git',['-C',repository,'rev-parse','--verify','HEAD^{commit}'],{timeout:10000,maxBuffer:16384});
+    if(again.trim()!==revision)fail('EVIDENCE_STALE','Primary repository changed while observing companion work');
+  }
+  return [{repository,revision,approvedWork,inputs:observed},...work];
 }
 
 function validFinalQaRepairPath(file) {
@@ -3544,21 +3558,35 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
   const cases=approvedFinalQaCases(image);
   if(!cases.length)return {state:'NOT_PLANNED',checks:[]};
   const repairSources=cases.filter(item=>item.repairFiles?.length);
+  const preparation=parseCurrentJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
+  const multi=readFinalQaCompanions(preparation).length>0;
   if(hasUntrustedGitAuthorityOverride(process.env))
     fail('TEMP_ROOT_UNPROVEN','Git repository/index/configuration overrides are not accepted. Retry this same worktree from a fresh trusted project terminal that does not inject Git overrides; if the host adds them again, contact its operator. Do not change global Git settings.');
+  const unavailable=()=>({...(readOnly?{format:'stnl-final-qa-report-v1'}:{}),state:'QA_UNRESOLVED',
+    reason:'FINAL_QA_REPOSITORY_UNPROVEN',checks:[]});
+  let pinned=null;
+  if(multi){
+    try{pinned=await finalQaTestedWork(image);}catch{return unavailable();}
+  }
   const location=await namespaceFor(image.context,{create:!readOnly});
   const workspace=executionWorkspaceFromContext(image.context,{filesystemContext:location.filesystemContext});
   await assertNoPendingExecutionPublication(workspace);
   const directory=path.join(location.namespace,'final-qa-v1');
   if(!readOnly) {try {await fs.mkdir(directory,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}}
   const directoryIdentity=await maybe(directory)?identity(await realDirectory(directory)):null;
-  const testedWork=readOnly?await finalQaTestedWork(image):null;
+  const testedWork=readOnly?(pinned??await finalQaTestedWork(image)):null;
   const results=[];
   for(const item of cases){
-    const {scenario,criterion,verification}=item;
+    const {scenario,criterion}=item;
+    let {verification}=item;
     if(item.manual){results.push({scenario,criterion,status:'pending',reason:'MANUAL_QA_REQUIRED',...(readOnly?{testedWork}:{})});continue;}
     if(readOnly&&!directoryIdentity){results.push({scenario,criterion,status:'pending',reason:'FINAL_QA_NOT_RUN',testedWork});continue;}
-    const work=testedWork??await finalQaTestedWork(image);
+    const work=testedWork??pinned??await finalQaTestedWork(image);
+    if(multi){
+      try{verification=await restrictFinalQaVerification({verification,primary:image.context.productRoot,
+        entries:image.observedByDelivery.get(item.deliveryId)?.manifest.entries??[],companions:work.slice(1),nodeExecutable:process.execPath});}
+      catch{results.push({scenario,criterion,status:'pending',reason:'FINAL_QA_REPOSITORY_UNPROVEN',...(readOnly?{testedWork}:{})});continue;}
+    }
     const successor=await deriveFinalQaSuccessor({directory,image,activation:image.activation,scenario,criterion,work},repairSources);
     if(successor) {
       try {assertCompletedRunnerReceipt(successor.prior,{verification,outputFile:successor.priorFile,
@@ -3573,7 +3601,7 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
     }
     const receipt=successor?.receipt??path.join(directory,scenario+'.json');
     const result=await continueFinalQaCheck({
-      outputFile:receipt,readOnly,
+      outputFile:receipt,readOnly,restrictedNode:multi,
       async readAdmission(){
         await assertNoPendingExecutionPublication(workspace);
         const current=await quiet(specPath);
@@ -3582,7 +3610,10 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
           fail('OWNER_UNCERTAIN','final QA receipt directory changed');
         if(current.inspection.state!=='COMPLETE'||current.activation.activeAttempt!==null
           ||!same(current.activationBytes,image.activationBytes))return {state:'PENDING'};
-        const now=await finalQaTestedWork(current);
+        let now;
+        try{now=await finalQaTestedWork(current);}
+        catch(error){if(multi)return {state:'PENDING',reason:'FINAL_QA_REPOSITORY_UNPROVEN'};throw error;}
+        if(pinned&&!same(now,pinned))return {state:'PENDING',reason:'FINAL_QA_REPOSITORY_UNPROVEN'};
         if(successor) {
           const currentSuccessor=await deriveFinalQaSuccessor({directory,image:current,activation:current.activation,scenario,criterion,work:now},repairSources);
           if(currentSuccessor?.receipt!==receipt||!same(now,work))return {state:'PENDING'};
@@ -3599,9 +3630,11 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
   if(readOnly){
     const current=await quiet(specPath);
     const found=await namespaceFor(current.context,{filesystemContext:location.filesystemContext});
+    let currentWork;
+    try{currentWork=await finalQaTestedWork(current);}catch(error){if(multi)return unavailable();throw error;}
     if(current.inspection.state!=='COMPLETE'||!same(current.activationBytes,image.activationBytes)
       ||!same(found.filesystemBinding,location.filesystemBinding)
-      ||!same(await finalQaTestedWork(current),testedWork))
+      ||!same(currentWork,testedWork))
       return {state:'QA_UNRESOLVED',reason:'FINAL_QA_WORK_CHANGED',checks:[]};
   }
   return {...(readOnly?{format:'stnl-final-qa-report-v1'}:{}),state:results.some(result=>result.status!=='observed')?'QA_UNRESOLVED':'QA_OBSERVED',checks:results};

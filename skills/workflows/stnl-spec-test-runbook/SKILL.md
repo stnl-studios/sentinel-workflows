@@ -87,7 +87,7 @@ For an automatic receipt with exit zero, compare the actual observation with the
 
 ## Review after approved final QA
 
-An approved workflow that requires a final Runbook hands off to one structured, read-only review per changed repository. Ordinary `GENERATE_RUNBOOK` does not start a reviewer. Once all required QA cases have current evidence, use the same ephemeral SPEC manifest and freshly read QA report:
+An approved workflow that requires a final Runbook hands off to one structured, read-only review per changed repository. An explicitly approved Final QA companion contributes the exact current repository, revision and file evidence; use its approved base, not the primary repo base. Do not discover neighboring repos or count old integration evidence after either repository changes. Ordinary `GENERATE_RUNBOOK` does not start a reviewer. Once all required QA cases have current evidence, use the same ephemeral SPEC manifest and freshly read QA report:
 
 ```text
 node "<SKILL_ROOT>/runtime/review-runbook.mjs" SPEC_PATH MANIFEST_JSON FINAL_QA_REPORT_JSON --host codex --executable ABSOLUTE_CODEX_PATH --home ISOLATED_REVIEW_HOME

@@ -117,8 +117,8 @@ export async function coordinateNativeReview({directory, readCurrent, adapter}) 
   return {state:'AWAITING_HUMAN_CLOSE',runbookSha256:initial.runbookSha256,reviews:statuses};
 }
 
-// The current execution model admits one physical product repository. This
-// boundary only accepts that root and tested HEAD from verified final QA.
+// Accept only the primary repository and explicitly authorized companions
+// whose exact evidence was rechecked by final QA.
 // The host still has to supply exact scope/origin evidence for the diff;
 // a caller-provided green summary cannot enter this route.
 export async function reviewCurrentRunbook({
@@ -131,13 +131,26 @@ export async function reviewCurrentRunbook({
     directory:location, adapter,
     readCurrent: async () => {
       const qa = await readRunbookReviewEvidence(specPath, manifestPath, options, finalReportPath);
-      if (!qa || qa.testedWork.length !== 1 || !Array.isArray(qa.reviewWitness)) return null;
-      const {repository, revision, approvedWork} = qa.testedWork[0];
-      const descriptor = await describe({repository, revision, approvedWork, changes: qa.reviewWitness, reviewMaterialRoot: qa.reviewMaterialRoot});
-      if (descriptor?.repositoryId !== repository || descriptor?.head !== revision
-          || (descriptor.diffSha256 !== null) !== (qa.reviewWitness.length > 0)) return null;
-      return { finalQa: qa.finalQa, runbookSha256: qa.runbookSha256,
-        approvedScopeSha256: approvedWork, repositories: [descriptor] };
+      if (!qa || !Array.isArray(qa.testedWork) || !qa.testedWork.length || !Array.isArray(qa.reviewWitness)) return null;
+      const primary=qa.testedWork[0];
+      const companions=qa.companionReviews??[];
+      if(companions.length!==qa.testedWork.length-1)return null;
+      const repositories=[];
+      for(const [index,work] of qa.testedWork.entries()){
+        const {repository,revision,approvedWork}=work;
+        const companion=index===0?null:companions[index-1];
+        if(approvedWork!==primary.approvedWork||index>0
+          &&(companion.repository!==repository||companion.base!==work.reviewBase||!Array.isArray(companion.changes)))return null;
+        const changes=companion?.changes??qa.reviewWitness;
+        const descriptor=await describe({repository,revision,approvedWork,changes,reviewMaterialRoot:qa.reviewMaterialRoot,
+          ...(companion?{approvedBase:companion.base}:{})});
+        if(descriptor?.repositoryId!==repository||descriptor?.head!==revision
+          ||(companion&&descriptor.base!==companion.base)
+          ||(descriptor.diffSha256!==null)!==(changes.length>0))return null;
+        repositories.push(descriptor);
+      }
+      return { finalQa:qa.finalQa,runbookSha256:qa.runbookSha256,
+        approvedScopeSha256:primary.approvedWork,repositories };
     },
   });
 }

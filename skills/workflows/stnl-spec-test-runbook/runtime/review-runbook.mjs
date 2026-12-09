@@ -21,7 +21,8 @@ export async function runRunbookReview({
   specPath, manifestPath, finalReportPath, options,
   host, executable, home, base = null, reportOnly = false,
 }) {
-  let target=null,scratchRoot=null,hostConfig=null,missingDirectory=false,sourceBase=null;
+  const targets=new Map(), bases=new Map();
+  let scratchRoot=null,hostConfig=null,missingDirectory=false;
   try{
     return await reviewCurrentRunbook({
       specPath,manifestPath,finalReportPath,options,
@@ -40,17 +41,20 @@ export async function runRunbookReview({
         }
         return directory;
       },
-      describe:async ({repository,revision,changes})=>{
-        sourceBase??=base??revision;
+      describe:async ({repository,revision,changes,approvedBase})=>{
+        if(!bases.has(repository))bases.set(repository,approvedBase??base??revision);
+        const sourceBase=bases.get(repository);
+        if(approvedBase&&approvedBase!==sourceBase)return null;
         const input={repository,head:revision,base:sourceBase,changes};
         const verified=await verifyBoundReviewFiles(input);
         if(verified.diffSha256===null)return {repositoryId:repository,base:sourceBase,head:revision,diffSha256:null,
           instructionsSha256:'sha256:'+createHash('sha256').update('[]').digest('hex')};
-        if(!target){
+        if(!targets.has(repository)){
           if(missingDirectory)return null;
-          scratchRoot=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'stnl-review-snapshot-'));
-          target=await materializeBoundReviewTarget({scratchRoot,...input});
+          scratchRoot??=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'stnl-review-snapshot-'));
+          targets.set(repository,await materializeBoundReviewTarget({scratchRoot,...input}));
         }
+        const target=targets.get(repository);
         if(target.diffSha256!==verified.diffSha256)return null;
         // Recheck both the live witness and the detached packet, including instructions.
         await readBoundReviewPacket(target);
@@ -64,6 +68,8 @@ export async function runRunbookReview({
           catch{return false;}
         },
         review:async ({binding,targetSha256})=>{
+          const target=targets.get(binding.repositoryId);
+          if(!target)return null;
           const packet=await readBoundReviewPacket(target);
           if(binding.diffSha256!==target.diffSha256||binding.instructionsSha256!==target.instructionsSha256)return null;
           const result=await runStructuredReviewHost({...hostConfig,packet,targetSha256,paths:target.paths});

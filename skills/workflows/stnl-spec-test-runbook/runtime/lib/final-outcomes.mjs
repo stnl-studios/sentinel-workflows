@@ -9,6 +9,8 @@ import { readOwnedFile, resolveExecutionFilesystemRoots } from '../execution-pub
 import path from 'node:path';
 import { readTestedRevision } from './tested-revision.mjs';
 import { deriveFinalQaSuccessor } from '../final-qa-successor.mjs';
+import { readFinalQaCompanions } from '../final-qa-repository-contract.mjs';
+import { observeFinalQaCompanions } from '../final-qa-repositories.mjs';
 
 export async function readCurrentFinalQaReport(specPath, report, { includeReviewWitness = false } = {}) {
   // This is a projection of evidence at the reported revision, not a CLOSE
@@ -26,18 +28,23 @@ export async function readCurrentFinalQaReport(specPath, report, { includeReview
   const roots = await resolveExecutionFilesystemRoots(executionWorkspaceFromContext(image.context));
   const revision = await readTestedRevision(roots.productRoot);
   if (revision === null) return { checks: [] };
+  const declarations=readFinalQaCompanions(preparation);
+  const approvedWork=activation.normativeSha256;
+  const expectedPrimary={repository:image.context.productRoot,revision,approvedWork,inputs:observed};
+  let testedCompanions=null;
+  let authenticatedCompanions=false;
   const checks = [];
   for (const item of approved) {
     const { scenario, criterion } = item;
     if (!/^TR-[0-9]{3,}$/u.test(scenario)) return { checks: [] };
     const rows = report.checks.filter(row => row.scenario === scenario && row.criterion === criterion);
     const row = rows[0];
-    const work = row?.testedWork?.[0];
-    const current = rows.length === 1 && Array.isArray(row.testedWork) && row.testedWork.length === 1
-      && work?.repository === image.context.productRoot && work.revision === revision
-      && work.approvedWork === activation.normativeSha256 && observed.length
-      && canonicalJson(work.inputs) === canonicalJson(observed);
+    const current = rows.length === 1 && Array.isArray(row.testedWork) && row.testedWork.length===declarations.length+1
+      && observed.length && canonicalJson(row.testedWork[0]) === canonicalJson(expectedPrimary);
     if (!current) return { checks: [] };
+    const companions=row.testedWork.slice(1);
+    if(testedCompanions===null)testedCompanions=companions;
+    if(canonicalJson(companions)!==canonicalJson(testedCompanions))return {checks:[]};
     if (row.status === 'observed' || row.status === 'failed') {
       try {
         const directory = path.join(roots.materialRoot, 'final-qa-v1');
@@ -48,11 +55,13 @@ export async function readCurrentFinalQaReport(specPath, report, { includeReview
         if (item.manual === true || receipt.status !== 'completed' || receipt.format !== 'stnl-runner-execution-v2'
             || receipt.executionContext?.invocation?.outputFile !== receiptPath
             || binding?.purpose !== 'approved-final-qa' || binding.scenario !== scenario || binding.criterion !== criterion
+            || (declarations.length>0 && binding.isolation!=='node-permission-v1')
             || canonicalJson(binding.testedWork) !== canonicalJson(row.testedWork)
             || currentEvidenceValueSha256(receipt) !== row.receiptSha256
             || !Number.isInteger(receipt.checks?.[0]?.exit)
             || receipt.checks[0].exit !== row.exit
             || (row.exit === 0) !== (row.status === 'observed')) throw new Error('receipt does not match the readback');
+        if(declarations.length)authenticatedCompanions=true;
       } catch {
         checks.push({ scenario, criterion, testedWork: row.testedWork, reason: 'STALE_OR_MISMATCHED_RESULT' });
         continue;
@@ -63,8 +72,13 @@ export async function readCurrentFinalQaReport(specPath, report, { includeReview
         reason: item.manual === true ? 'MANUAL_QA_REQUIRED' : row.reason === 'FINAL_QA_NOT_RUN' ? row.reason : 'FINAL_QA_RECEIPT_UNRESOLVED' });
     }
   }
+  if(declarations.length&&(!authenticatedCompanions
+    ||!await observeFinalQaCompanions(roots.productRoot,declarations,approvedWork,testedCompanions??[],readTestedRevision)))
+    return {checks:[]};
+  const companionReviews=includeReviewWitness&&testedCompanions?.map(({repository,reviewBase,changes})=>({repository,base:reviewBase,changes}));
   return await readTestedRevision(roots.productRoot) === revision
-    ? { checks, ...(includeReviewWitness ? { reviewWitness: image.reviewWitness, reviewMaterialRoot: roots.materialRoot } : {}) }
+    ? { checks, ...(includeReviewWitness ? { reviewWitness: image.reviewWitness, reviewMaterialRoot: roots.materialRoot,
+      ...(companionReviews?.length?{companionReviews}:{}) } : {}) }
     : { checks: [] };
 }
 

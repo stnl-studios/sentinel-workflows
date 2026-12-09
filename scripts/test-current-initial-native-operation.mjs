@@ -39,7 +39,7 @@ const run=promisify(execFile);
 const repo=path.resolve('.');
 const operationCli=path.join(repo,'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
 const digest=bytes=>`sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,finalQaDistinct=false,finalQaBusiness=false,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
+async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,finalQaDistinct=false,finalQaBusiness=false,finalQaCompanion=null,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
   const root=await fs.mkdtemp(path.join(scratchRoot,'stnl Initial test '));
   await run('git',['-C',root,'init','-q']);
   await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
@@ -101,7 +101,10 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
           .replace('Writing records incrementally can leave partial data after rejection.','Combining projected and actual rows can inflate the actual total.')
           .replace('Check that the original data remains byte-for-byte unchanged on rejection.','Reject non-integer units and compare the two report totals independently.')
         : replacement;
-      await fs.writeFile(file,before.replace(original,businessRule));
+      const integrationRule=finalQaCompanion&&name==='shared/acceptance-criteria.md'&&replacement.startsWith('Given existing data')
+        ? 'The producer contract must be consumed by the client for the same account. The observed units must equal 3.'
+        : businessRule;
+      await fs.writeFile(file,before.replace(original,integrationRule));
     }
   }
 
@@ -146,7 +149,11 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       if(productRefs)recipe.checks[0].inputs=[{kind:'product',path:
         finalQaSecond&&name.includes('slice-02')?'../../../../other/pay.mjs':'../../../../src/pay.mjs'}];
       if(inputTest)recipe.checks[0].args[1].file.kind='input';
-      if(finalQaDistinct) {
+      if(finalQaCompanion) {
+        const first=recipe.checks[0];
+        recipe.checks=['reject','read'].map((name,i)=>({...first,id:'verification-0'+(i+1),
+          args:[{file:{kind:'product',path:'../../../../src/companion-'+name+'.mjs'}}]}));
+      } else if(finalQaDistinct) {
         const first=recipe.checks[0];
         const select=(id,title)=>({...first,id,args:[first.args[0],{literal:'--test-name-pattern='+title},...first.args.slice(1)]});
         recipe.checks=[select('verification-01','rejects_invalid_import'),select('verification-02','accepts_valid_import')];
@@ -186,6 +193,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
         :finalQaDistinct
          ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","check":"verification-02"}\n'
          :'- Final QA: {"scenario":"TR-002","criterion":"AC-001","manual":true}\n');
+    if(finalQaCompanion&&name==='plan.md')content+='- Final QA companion: '+JSON.stringify(finalQaCompanion)+'\n';
     return [name,Buffer.from(content)];
   }));
   const projected=projectInitialPreparation({context,requirementsAuthority:before.requirementsAuthority,artifacts});
@@ -4808,6 +4816,177 @@ export function report(rows,account){
       assert.equal((await requestReview()).reason,'CURRENT_RUNBOOK_PASS_REQUIRED');
       assert.equal(dispatched,1,'stale evidence cannot launch another review');
     }
+  });
+});
+
+test('Native Final QA binds an approved companion and rejects stale cross-repo evidence', async t=>{
+  const scratch=path.join(repo,'tmp');await fs.mkdir(scratch,{recursive:true});
+  const {readRunbookReviewEvidence}=await import('../skills/workflows/stnl-spec-test-runbook/runtime/generate-runbook.mjs');
+  const {reviewCurrentRunbook}=await import('../skills/workflows/stnl-spec-test-runbook/runtime/lib/native-review.mjs');
+  const runtime=path.join(repo,'skills/workflows/stnl-spec-test-runbook/runtime');
+  const helper=path.join(repo,'skills/workflows/stnl-slice-quality-manager/runtime/execution-current-operation.mjs');
+  const {inspectWorkspace}=await import(pathToFileURL(path.join(runtime,'lib/core.mjs')));
+  const env={...process.env,...desktopSitesGit,STNL_QA_FIXTURE_HOST_ONLY:'must-not-reach-the-check'};
+  const git=async(root,args)=>(await run('git',['-C',root,'-c','user.name=Multi fixture','-c','user.email=fixture@example.invalid',...args])).stdout.trim();
+  for(const expected of ['failed','passed'])await t.test(expected,async branch=>{
+    const root=await fs.mkdtemp(path.join(scratch,'qa-multi-'));
+    branch.after(async()=>{await fs.rm(root,{recursive:true,force:true});});
+    const B=path.join(root,'producer'),C=path.join(root,'neighbor');
+    for(const directory of [B,C]){await fs.mkdir(directory);await git(directory,['init','-q']);}
+    async function commitContract(directory,version,units){
+      await fs.writeFile(path.join(directory,'contract.json'),JSON.stringify({version,units})+'\n');
+      await git(directory,['add','contract.json']);await git(directory,['commit','-qm','Set producer contract']);
+      return await git(directory,['rev-parse','HEAD']);
+    }
+    const cRevision=await commitContract(C,42,999);
+    await fs.writeFile(path.join(B,'.gitmodules'),'[submodule "hidden"]\n  path = hidden-link\n  url = ./not-used\n');
+    await git(B,['add','.gitmodules']);
+    await git(B,['config','submodule.hidden.ignore','all']);
+    const base=await commitContract(B,0,3);
+    const bRevision=await commitContract(B,expected==='passed'?1:2,3);
+    const f=await fixture({kind:'lifecycle',single:true,productRefs:true,closeReady:true,finalQa:true,finalQaDistinct:true,
+      finalQaCompanion:{directory:'producer',base,paths:['contract.json']},scratchRoot:root});
+    const detachedControl=await fs.readFile(path.join(C,'contract.json'),'utf8');
+    await fs.writeFile(path.join(f.root,'src/companion-reject.mjs'),`
+import assert from 'node:assert/strict';
+import {acceptContract} from './pay.mjs';
+assert.equal(acceptContract({version:1,units:'3'}),null);
+`);
+    await fs.writeFile(path.join(f.root,'src/companion-read.mjs'),`
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import {acceptContract} from './pay.mjs';
+assert.equal(acceptContract({version:1,units:3}),3);
+const producer=JSON.parse(await fs.readFile(new URL('../../producer/contract.json',import.meta.url)));
+assert.equal(producer.units,3);
+if(process.permission){
+  assert.equal(process.env.STNL_QA_FIXTURE_HOST_ONLY,undefined,'do not inherit unrelated host variables');
+  await assert.rejects(fs.readFile(new URL('../../neighbor/contract.json',import.meta.url)),{code:'ERR_ACCESS_DENIED'});
+  await assert.rejects(fs.readFile(new URL('../../producer/not-approved.json',import.meta.url)),{code:'ERR_ACCESS_DENIED'});
+  console.log('UNAPPROVED_INPUTS_DENIED');
+}
+console.log('INTEGRATION '+JSON.stringify({actual:acceptContract(producer)}));
+`);
+    await fs.writeFile(path.join(B,'not-approved.json'),'{}\n'); // untracked, never a declared input
+    await installCurrentInitial(f);
+    const executed=await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),`
+export const pay=()=>'paid';
+export const acceptContract=row=>row.version===1&&Number.isInteger(row.units)?row.units:null;
+`)});
+    assert.equal(executed.measured.commands.length,2);
+    assert.ok(executed.measured.commands.every(check=>check.exit===0));
+    assert.equal((await bConclude(f,'VALIDATE_SLICE')).image.inspection.state,'COMPLETE');
+    const args=[helper,'final-qa','--spec-path',f.specPath];
+    const qa=async(report=false)=>JSON.parse((await run(process.execPath,[...args,...(report?['--report-only']:[])],{env})).stdout);
+    assert.equal((await qa()).state,'QA_OBSERVED');
+    const readback=await qa(true),[rejected,integrated]=readback.checks;
+    assert.deepEqual(readback.checks.map(x=>x.testedWork.map(y=>y.repository)),[[f.root,B],[f.root,B]]);
+    assert.equal(integrated.testedWork[1].revision,bRevision);
+    const receipt=JSON.parse(await fs.readFile(integrated.receipt,'utf8'));
+    assert.match(receipt.checks[0].stdout,/UNAPPROVED_INPUTS_DENIED/u);
+    const observed=JSON.parse(receipt.checks[0].stdout.match(/INTEGRATION (\{[^}]+\})/u)[1]);
+    assert.equal(observed.actual,expected==='passed'?3:null);
+    const inspection=await inspectWorkspace(f.specPath,'SPEC',{});
+    const manifest={contract_version:1,title:'Synthetic producer and consumer',summary:'A consumes the explicit producer contract.',
+      scope:inspection.scope,configuration:inspection.configuration,
+      sources:inspection.mandatory_sources.map(file=>({path:path.relative(inspection.source_root,file).split(path.sep).join('/'),
+        role:'spec',ids:file.endsWith('/acceptance-criteria.md')?['AC-001']:[]})),
+      scenarios:readback.checks.map(row=>({id:row.scenario,title:row===rejected?'Reject invalid rows':'Consume the real producer contract',
+        objective:'Validate the approved import',domain:'Import',types:['acceptance'],criticality:'high',initial_status:'not_run',
+        origins:[{kind:'acceptance',ref:'AC-001'}],preconditions:['Two approved repositories'],
+        steps:[{action:'Run the selected check',expected:row===rejected?'Reject invalid units':'Actual is 3'}],
+        evidence:['Exact current scope and receipt'],approval_criteria:['Match the approved result'],
+        final_result:{outcome:row===rejected||observed.actual===3?'passed':'failed',
+          reason:row===rejected?'Invalid units rejected':'Expected actual=3; observed actual='+observed.actual,
+          receipt_sha256:row.receiptSha256}})),
+    };
+    const manifestFile=path.join(f.root,'tmp','multi-manifest.json'),reportFile=path.join(f.root,'tmp','multi-report.json');
+    await fs.writeFile(manifestFile,JSON.stringify(manifest));
+    const save=async value=>fs.writeFile(reportFile,JSON.stringify(value));
+    await save(readback);
+    const render=async()=>JSON.parse((await run(process.execPath,[path.join(runtime,'generate-runbook.mjs'),f.specPath,manifestFile,'{}',reportFile],{env})).stdout);
+    assert.equal((await render()).final_qa,expected);
+    const directory=path.join(f.root,'tmp','controlled-review');await fs.mkdir(directory);
+    const calls=[];
+    const review=(interrupted=false)=>reviewCurrentRunbook({specPath:f.specPath,manifestPath:manifestFile,finalReportPath:reportFile,directory,
+      describe:async({repository,revision,approvedBase,changes})=>({repositoryId:repository,base:approvedBase??revision,
+        head:revision,diffSha256:changes.length?digest(JSON.stringify(changes)):null,instructionsSha256:digest('instructions')}),
+      adapter:{available:async()=>true,async review({binding,targetSha256}){
+        calls.push(binding.repositoryId);
+        if(interrupted&&binding.repositoryId===B)return null;
+        return {targetSha256,host:'codex',terminal:'completed',invocationId:'multi-'+calls.length,
+          verdict:'clean',outputSha256:digest(binding.repositoryId)};
+      }}});
+    if(expected==='failed'){
+      assert.equal((await review()).reason,'CURRENT_RUNBOOK_PASS_REQUIRED');
+      assert.deepEqual(calls,[]);
+      return;
+    }
+    const proof=await readRunbookReviewEvidence(f.specPath,manifestFile,{},reportFile);
+    assert.deepEqual(proof.companionReviews.map(x=>[x.repository,x.changes.map(y=>y.path)]),[[B,['contract.json']]]);
+    const injected=structuredClone(readback);
+    for(const row of injected.checks)row.testedWork.push({...row.testedWork[1],repository:C,revision:cRevision});
+    await save(injected);
+    assert.equal((await review()).reason,'CURRENT_RUNBOOK_PASS_REQUIRED');
+    assert.deepEqual(calls,[]);
+    await save(readback);
+
+    // Exercise the production CLI materializer and receipt readback, with a
+    // controlled native executable which counts the actual isolated packets.
+    const host=path.join(f.root,'tmp','fixture-codex.mjs'),home=path.join(f.root,'tmp','fixture-home'),log=path.join(f.root,'tmp','review-packets');
+    await fs.mkdir(home);
+    await fs.writeFile(host,String.raw`#!${process.execPath}
+const fs=await import('node:fs');
+if(process.argv.slice(2).join(' ')==='login status')process.exit(0);
+const req=JSON.parse(fs.readFileSync(0,'utf8').split('\n').at(-1));
+const name=req.patch.includes('src/pay.mjs')?'A':req.patch.includes('contract.json')?'B':'unknown';
+fs.appendFileSync(${JSON.stringify(log)},name+'\n');
+const response={targetSha256:req.targetSha256,verdict:'clean',summary:'Exact fixture patch',findings:[]};
+for(const event of [{type:'thread.started',thread_id:name},{type:'turn.started'},
+  {type:'item.completed',item:{id:'answer',type:'agent_message',text:JSON.stringify(response)}},{type:'turn.completed'}])console.log(JSON.stringify(event));
+`,{mode:0o700});
+    const reviewArgs=[path.join(runtime,'review-runbook.mjs'),f.specPath,manifestFile,reportFile];
+    const executeReview=async flags=>{
+      try{return JSON.parse((await run(process.execPath,[...reviewArgs,...flags],{env})).stdout);}
+      catch(error){throw new Error(error.stdout??error.message,{cause:error});}
+    };
+    const settled=await executeReview(['--host','codex','--executable',host,'--home',home]);
+    assert.equal(settled.state,'AWAITING_HUMAN_CLOSE');
+    assert.deepEqual(settled.reviews.map(x=>x.repositoryId).sort(),[f.root,B].sort());
+    assert.deepEqual((await fs.readFile(log,'utf8')).trim().split('\n').sort(),['A','B']);
+    assert.ok((await executeReview(['--report-only'])).reviews.every(x=>x.reused));
+    const contractPath=path.join(B,'contract.json'),exactBytes=await fs.readFile(contractPath);
+    await fs.appendFile(contractPath,' ');
+    assert.equal((await render()).final_qa,'unresolved','unstaged B input drift also invalidates the receipt');
+    assert.equal((await qa(true)).reason,'FINAL_QA_REPOSITORY_UNPROVEN');
+    assert.equal((await review()).reason,'CURRENT_RUNBOOK_PASS_REQUIRED');
+    await fs.writeFile(contractPath,exactBytes);
+    const publisher=path.join(repo,'skills/workflows/stnl-spec-lifecycle-manager/runtime/publish-spec-lifecycle.mjs');
+    const close=()=>run(process.execPath,[publisher,'CLOSE',path.dirname(f.specPath),
+      '--review-manifest',manifestFile,'--review-qa-report',reportFile],{env});
+    await git(B,['commit','--allow-empty','-qm','Advance only B']);
+    assert.equal((await render()).final_qa,'unresolved');
+    assert.equal((await review()).reason,'CURRENT_RUNBOOK_PASS_REQUIRED');
+    assert.equal((await qa(true)).checks[0].status,'pending');
+    await assert.rejects(close(),/CLOSE structured review blocked/u);
+    assert.equal(await git(C,['rev-parse','HEAD']),cRevision);
+    assert.equal(await fs.readFile(path.join(C,'contract.json'),'utf8'),detachedControl);
+    assert.deepEqual(calls,[]);
+    assert.equal((await fs.readFile(log,'utf8')).trim().split('\n').length,2);
+    await git(B,['reset','--hard',bRevision]); // fixture only: restore the exact tested revision
+    await git(B,['update-index','--add','--cacheinfo','160000,'+cRevision+',hidden-link']);
+    await git(B,['commit','-qm','Introduce out-of-scope gitlink']);
+    assert.equal((await qa(true)).reason,'FINAL_QA_REPOSITORY_UNPROVEN','ignored gitlink changes are not hidden');
+    await git(B,['reset','--hard',bRevision]);
+    const blocked=await review(true);
+    assert.equal(blocked.state,'NATIVE_REVIEW_PENDING');
+    assert.equal(blocked.reason,'NATIVE_REVIEW_CONCLUSION_UNPROVEN');
+    assert.equal((await review(true)).reason,'REVIEW_ALREADY_STARTED');
+    assert.equal(calls.filter(x=>x===B).length,1);
+    assert.deepEqual(calls,[B],'an interrupted first review cannot release the next repository');
+    const closed=JSON.parse((await close()).stdout);
+    assert.equal(closed.publication,'confirmed'); // explicit test close only
+    assert.equal((await fs.readFile(log,'utf8')).trim().split('\n').length,2);
   });
 });
 

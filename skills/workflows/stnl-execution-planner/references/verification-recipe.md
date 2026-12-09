@@ -58,6 +58,28 @@ When requested in scope, add explicit rows to **Global Risks and Integration** b
 
 Each executable row selects an exact check in an already reviewed recipe and an acceptance criterion owned by that slice. Scenario IDs link results, not authority. Keep stable scenario mapping when generating the Runbook. No shell command, arbitrary path, skipped-as-passed status, or new operation is inferred. Manual rows remain pending. This entry covers the authenticated product repository; any other repository lacking admitted evidence remains visibly pending. Bound receipt files in the existing excluded execution namespace are durable observations, not scratch for cleanup while acceptance is open. A missing completion for a started receipt does not authorize replay. A zero exit is an observation, not a substitute for checking expected outcomes. Before approval, state the observable output or invariant each required criterion needs (e.g., 7 projected and 3 actual in a report, not 10 actual). The reviewer should be able to name a wrong result the check would reject or expose for an explicit QA judgment. If the recipe cannot expose it, revise the proof or retain a pending manual case.
 
+For the two-repository pilot, the approved plan may also declare one
+physical sibling checkout. Name its exact pre-change Git commit and the
+files affected by the diff or read by the integration check:
+
+```text
+- Final QA companion: {"directory":"producer","base":"0123456789012345678901234567890123456789","paths":["contract.json"]}
+```
+
+The primary stays the normal execution root. The companion must be a
+separate full Git checkout under the same parent, with committed changes
+and current tracked inputs matching its tested HEAD. The case's existing
+reviewed recipe must be a direct Node `.mjs` check and consume the named companion
+input. A supported Node permission runtime grants only exact tested file
+reads for that slice and declared companion, without directory wildcards,
+writes or child-process execution. This is an input guard for reviewed
+checks, not a sandbox for malicious code. Unsupported runtimes/recipes
+remain pending. The row does not synthesize a new product command or
+authorize implementation in the companion.
+Do not admit another neighbor implicitly. Both repositories are bound to
+QA evidence; an unavailable identity, changed revision, or changed declared
+file blocks reuse. This pilot does not combine companion QA with late repair.
+
 A reviewed automated row may include an optional, explicit list of files
 eligible for late repair, for example `"repairFiles":["src/pay.mjs"]`.
 Use up to eight exact existing product paths relative to the repository
