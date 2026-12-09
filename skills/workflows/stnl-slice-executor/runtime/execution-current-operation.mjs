@@ -3562,7 +3562,7 @@ async function existingByteQaMatches(args,cases,names){
 }
 
 // A typed original must be established on the first stable QA basis.
-async function mayObserveOriginalByteQa(location,args,cases){
+async function mayStartOriginalFinalQa(location,args,cases){
   const {directory,work}=args;
   const names=await fs.readdir(location.namespace);
   if(names.some(name=>/^(?:final-qa-(?:repair|review)-|\.sentinel-repair-)/u.test(name)))return false;
@@ -3632,12 +3632,12 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
             await assertCurrent();
             const latest=await readByteQa(args,repairSources);
             if(latest.reason!=='FINAL_QA_NOT_RUN')return latest;
-            if(!await mayObserveOriginalByteQa(location,args,cases))
+            if(!await mayStartOriginalFinalQa(location,args,cases))
               return {status:'pending',reason:'FINAL_QA_BYTE_ORIGINAL_REQUIRED'};
             const observation=await observeByteQa(args);
             if(!observation||json(observation).length>4*1024*1024)return {status:'pending',reason:'FINAL_QA_BYTE_INPUT_UNPROVEN'};
             await assertCurrent();
-            if(!await mayObserveOriginalByteQa(location,args,cases))
+            if(!await mayStartOriginalFinalQa(location,args,cases))
               return {status:'pending',reason:'FINAL_QA_BYTE_ORIGINAL_REQUIRED'};
             await put(path.join(directory,byteQaFilename(scenario)),observation);
             return readByteQa(args,repairSources);
@@ -3670,8 +3670,8 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
       // Only fence the executable start, never the duration of the check.
       // Both producers settle their initial basis under the same lease.
       ...(hasByteQa?{startGuard:action=>withExecutionPublicationLock(workspace,async()=>{
-        if(!successor&&!await existingByteQaMatches({directory,image,activation:image.activation,work},
-          cases,await fs.readdir(directory)))fail('EVIDENCE_STALE','Existing Final QA receipt pins another QA basis');
+        if(!successor&&!await mayStartOriginalFinalQa(location,{directory,image,activation:image.activation,work},cases))
+          fail('EVIDENCE_STALE','Existing Final QA receipt pins another QA basis');
         return action();
       })}:{}),
       async readAdmission(){
