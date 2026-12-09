@@ -118,6 +118,8 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
           assert.ok(await fs.stat(control("release-formal")));}assert.equal(pay(),"paid");});
       `:'test("AC-001",()=>assert.equal(pay(),"paid"));\n')
     :`import test from "node:test";import fs from "node:fs";test("AC-001",()=>{const file=new URL("./pay.mjs",import.meta.url);${staleMode==='once'?'if(!fs.existsSync(file))':''}fs.appendFileSync(file,"// verifier mutation\\n");});\n`);
+  if(byteQaMixed)await fs.appendFile(path.join(root,'src/pay.test.mjs'),
+    "\ntest('large original Final QA receipt',()=>{if(process.env.STNL_LARGE_QA_FIXTURE==='1')console.log(String.fromCharCode(92).repeat(2300000));});\n");
   if(independentAreas){await fs.mkdir(path.join(root,'other'));await fs.copyFile(path.join(root,'src/pay.test.mjs'),path.join(root,'other/pay.test.mjs'));}
   if(blockedInput){await fs.mkdir(path.join(root,'docs'));await fs.writeFile(path.join(root,'docs/qa.html'),'QA pending\n');}
   if(otherInput) await fs.writeFile(path.join(root,'src/other.txt'),'independent input\n');
@@ -154,6 +156,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       if(productRefs)recipe.checks[0].inputs=[{kind:'product',path:
         finalQaSecond&&name.includes('slice-02')?'../../../../other/pay.mjs':'../../../../src/pay.mjs'}];
       if(inputTest)recipe.checks[0].args[1].file.kind='input';
+      if(byteQaMixed)recipe.checks.push({...recipe.checks[0],id:'verification-02'});
       if(finalQaCompanion) {
         const first=recipe.checks[0];
         recipe.checks=['reject','read'].map((name,i)=>({...first,id:'verification-0'+(i+1),
@@ -204,6 +207,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       +'- Final QA: {"scenario":"TR-001","criterion":"AC-001","slice":"slice-01","builtin":"bytes-equal-v1","files":["src/left.json","src/right.json"]}\n'
       +(byteQaMixed
         ?'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","check":"verification-01"}\n'
+          +'- Final QA: {"scenario":"TR-003","criterion":"AC-001","slice":"slice-01","check":"verification-02"}\n'
         :'- Final QA: {"scenario":"TR-002","criterion":"AC-001","slice":"slice-01","builtin":"bytes-equal-v1","files":["src/left.json","src/extra.json"]}\n');
     if(finalQaCompanion&&name==='plan.md')content+='- Final QA companion: '+JSON.stringify(finalQaCompanion)+'\n';
     return [name,Buffer.from(content)];
@@ -5647,9 +5651,14 @@ test(`a missing ${byteQaMixed?'executable':'typed'} original cannot mix QA bases
   await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
   await bConclude(f,'VALIDATE_SLICE');
   const finalQa=async()=>JSON.parse((await run(process.execPath,
-    [operationCli,'final-qa','--spec-path',f.specPath],{env:{...process.env,...desktopSitesGit}})).stdout);
+    [operationCli,'final-qa','--spec-path',f.specPath],{env:{...process.env,...desktopSitesGit,
+      ...(byteQaMixed?{STNL_LARGE_QA_FIXTURE:'1'}:{})}})).stdout);
   const initial=await finalQa();
   assert.equal(initial.state,'QA_OBSERVED');
+  if(byteQaMixed){
+    assert.equal(initial.checks[2].status,'observed','later check can read an earlier valid large receipt');
+    assert.ok((await fs.stat(initial.checks[1].receipt)).size>4*1024*1024);
+  }
   const head=initial.checks[0].testedWork[0].revision;
   const first=await fs.readFile(initial.checks[0].receipt);
   await fs.unlink(initial.checks[1].receipt);

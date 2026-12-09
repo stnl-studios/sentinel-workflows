@@ -3571,7 +3571,9 @@ async function mayStartOriginalFinalQa(location,args,cases){
   for(const name of receipts){
     if(/^TR-[0-9]{3,}\.bytes\.json$/u.test(name))continue;
     if(!/^TR-[0-9]{3,}\.json$/u.test(name))return false;
-    const prior=parseCurrentJson((await readBoundedOwnedFile(path.join(directory,name),4*1024*1024)).bytes.toString('utf8'));
+    // A Final QA recipe has one check. Its two 4 MiB streams can expand
+    // up to sixfold in JSON; reuse the receipt without a smaller read cap.
+    const prior=parseCurrentJson((await readBoundedOwnedFile(path.join(directory,name),64*1024*1024)).bytes.toString('utf8'));
     const binding=prior.executionContext?.invocation?.binding;
     if(prior.format!=='stnl-runner-execution-v2'||prior.status!=='completed'
       ||binding?.purpose!=='approved-final-qa'||binding.scenario+'.json'!==name||!same(binding.testedWork,work))return false;
