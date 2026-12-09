@@ -4845,7 +4845,8 @@ test('Native Final QA binds an approved companion and rejects stale cross-repo e
   const {inspectWorkspace}=await import(pathToFileURL(path.join(runtime,'lib/core.mjs')));
   const env={...process.env,...desktopSitesGit,STNL_QA_FIXTURE_HOST_ONLY:'must-not-reach-the-check'};
   const git=async(root,args)=>(await run('git',['-C',root,'-c','user.name=Multi fixture','-c','user.email=fixture@example.invalid',...args])).stdout.trim();
-  for(const expected of ['failed','passed'])await t.test(expected,async branch=>{
+  for(const mode of ['failed','passed','finding'])await t.test(mode,async branch=>{
+    const expected=mode==='failed'?'failed':'passed';
     const root=await fs.mkdtemp(path.join(scratch,'qa-multi-'));
     branch.after(async()=>{await fs.rm(root,{recursive:true,force:true});});
     const B=path.join(root,'producer'),C=path.join(root,'neighbor');
@@ -4923,6 +4924,13 @@ export const acceptContract=row=>row.version===1&&Number.isInteger(row.units)?ro
     await save(readback);
     const render=async()=>JSON.parse((await run(process.execPath,[path.join(runtime,'generate-runbook.mjs'),f.specPath,manifestFile,'{}',reportFile],{env})).stdout);
     assert.equal((await render()).final_qa,expected);
+    const {readReviewEvidence}=await import('./read-review-evidence.mjs');
+    const diagnostic=await readReviewEvidence({specPath:f.specPath,manifestPath:manifestFile,finalReportPath:reportFile});
+    assert.equal(diagnostic.finalRunbook.status,'observed');
+    assert.equal(diagnostic.finalRunbook.observedFailedScenarios,expected==='failed'?1:0);
+    assert.equal(diagnostic.finalRunbook.observations.length,2);
+    assert.deepEqual(diagnostic.finalRunbook.observations.map(row=>row.evidenceSha256),readback.checks.map(row=>row.receiptSha256));
+    assert.equal(diagnostic.finalDiffReview.status,'unobserved','no persisted diff review, even when Runbook passed');
     const directory=path.join(f.root,'tmp','controlled-review');await fs.mkdir(directory);
     const calls=[];
     const review=(interrupted=false)=>reviewCurrentRunbook({specPath:f.specPath,manifestPath:manifestFile,finalReportPath:reportFile,directory,
@@ -4958,23 +4966,58 @@ if(process.argv.slice(2).join(' ')==='login status')process.exit(0);
 const req=JSON.parse(fs.readFileSync(0,'utf8').split('\n').at(-1));
 const name=req.patch.includes('src/pay.mjs')?'A':req.patch.includes('contract.json')?'B':'unknown';
 fs.appendFileSync(${JSON.stringify(log)},name+'\n');
-const response={targetSha256:req.targetSha256,verdict:'clean',summary:'Exact fixture patch',findings:[]};
+const found=${mode==='finding'}&&name==='B';
+const response={targetSha256:req.targetSha256,verdict:found?'findings':'clean',summary:'Exact fixture patch',
+  findings:found?[{path:'contract.json',line:1,message:'Synthetic unresolved contract review finding.'}]:[]};
 for(const event of [{type:'thread.started',thread_id:name},{type:'turn.started'},
   {type:'item.completed',item:{id:'answer',type:'agent_message',text:JSON.stringify(response)}},{type:'turn.completed'}])console.log(JSON.stringify(event));
 `,{mode:0o700});
     const reviewArgs=[path.join(runtime,'review-runbook.mjs'),f.specPath,manifestFile,reportFile];
     const executeReview=async flags=>{
       try{return JSON.parse((await run(process.execPath,[...reviewArgs,...flags],{env})).stdout);}
-      catch(error){throw new Error(error.stdout??error.message,{cause:error});}
+      catch(error){
+        if(mode==='finding'&&error.stdout)return JSON.parse(error.stdout);
+        throw new Error(error.stdout??error.message,{cause:error});
+      }
     };
     const settled=await executeReview(['--host','codex','--executable',host,'--home',home]);
-    assert.equal(settled.state,'AWAITING_HUMAN_CLOSE');
+    assert.equal(settled.state,mode==='finding'?'NATIVE_REVIEW_PENDING':'AWAITING_HUMAN_CLOSE');
+    if(mode==='finding')assert.equal(settled.reason,'NATIVE_REVIEW_FINDINGS');
     assert.deepEqual(settled.reviews.map(x=>x.repositoryId).sort(),[f.root,B].sort());
     assert.deepEqual((await fs.readFile(log,'utf8')).trim().split('\n').sort(),['A','B']);
     assert.ok((await executeReview(['--report-only'])).reviews.every(x=>x.reused));
+    const inspectDiagnostic=()=>readReviewEvidence({specPath:f.specPath,manifestPath:manifestFile,finalReportPath:reportFile});
+    const completedDiagnostic=await inspectDiagnostic();
+    assert.equal(completedDiagnostic.finalDiffReview.status,'observed');
+    assert.equal(completedDiagnostic.finalDiffReview.findingCount,mode==='finding'?1:0);
+    assert.equal(completedDiagnostic.finalDiffReview.observations.length,2);
+    assert.equal(JSON.stringify(completedDiagnostic).includes('Synthetic unresolved'),false);
+    assert.deepEqual(await inspectDiagnostic(),completedDiagnostic,'readback is stable and has no extra dispatch');
+    if(mode==='finding'){
+      const publisher=path.join(repo,'skills/workflows/stnl-spec-lifecycle-manager/runtime/publish-spec-lifecycle.mjs');
+      await assert.rejects(run(process.execPath,[publisher,'CLOSE',path.dirname(f.specPath),
+        '--review-manifest',manifestFile,'--review-qa-report',reportFile],{env}),/CLOSE structured review blocked/u);
+      assert.equal((await fs.readFile(log,'utf8')).trim().split('\n').length,2);
+      return;
+    }
+    const settlement=path.join(proof.reviewMaterialRoot,'structured-review-v1',
+      completedDiagnostic.finalDiffReview.observations[0].targetSha256.slice(7)+'.completed.json');
+    const originalSettlement=await fs.readFile(settlement);
+    const legacy=JSON.parse(originalSettlement);
+    delete legacy.native.findings; delete legacy.native.summary;
+    await fs.writeFile(settlement,JSON.stringify(legacy)+'\n');
+    const verdictOnly=await inspectDiagnostic();
+    assert.equal(verdictOnly.finalDiffReview.status,'partial');
+    assert.equal(verdictOnly.finalDiffReview.findingCount,null);
+    await fs.writeFile(settlement,JSON.stringify({...legacy,intentSha256:digest('foreign receipt')})+'\n');
+    assert.equal((await inspectDiagnostic()).finalDiffReview.status,'unobserved');
+    await fs.writeFile(settlement,originalSettlement);
     const contractPath=path.join(B,'contract.json'),exactBytes=await fs.readFile(contractPath);
     await fs.appendFile(contractPath,' ');
     assert.equal((await render()).final_qa,'unresolved','unstaged B input drift also invalidates the receipt');
+    const staleDiagnostic=await inspectDiagnostic();
+    assert.equal(staleDiagnostic.finalRunbook.status,'unobserved');
+    assert.equal(staleDiagnostic.finalDiffReview.status,'unobserved');
     assert.equal((await qa(true)).reason,'FINAL_QA_REPOSITORY_UNPROVEN');
     assert.equal((await review()).reason,'CURRENT_RUNBOOK_PASS_REQUIRED');
     await fs.writeFile(contractPath,exactBytes);
@@ -5568,7 +5611,13 @@ fs.rename=async (from,to)=>{
       assert.deepEqual((await readCurrentFinalQaReport(f.specPath,conflicting)).checks,[]);
       const reordered={...newReport,checks:newReport.checks.slice().reverse()};
       assert.deepEqual((await readCurrentFinalQaReport(f.specPath,reordered)).checks,projected.checks);
-      const {generateRunbook}=await import(pathToFileURL(path.join(runbook,'generate-runbook.mjs')));
+      const {generateRunbook,readRunbookDiagnosticEvidence}=await import(pathToFileURL(path.join(runbook,'generate-runbook.mjs')));
+      const diagnostic=await readRunbookDiagnosticEvidence(f.specPath,manifestFile,{},reportFile);
+      const independent=diagnostic.rows.find(row=>row.scenario===newReport.checks[1].scenario);
+      assert.equal(independent.evidenceType,'native-reuse-proof');
+      assert.equal(independent.evidenceSha256,newReport.checks[1].receiptSha256);
+      assert.equal(independent.sourceReceiptSha256,newReport.checks[1].sourceReceiptSha256);
+      assert.notEqual(independent.evidenceSha256,independent.sourceReceiptSha256);
       const generated=await generateRunbook(f.specPath,manifestFile,{},reportFile);
       assert.match(await fs.readFile(generated.output,'utf8'),/Reused result|Resultado reaproveitado/u);
       const operands=['left.json','right.json'].map(name=>path.join(f.root,'other',name));

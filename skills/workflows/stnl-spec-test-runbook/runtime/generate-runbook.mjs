@@ -52,6 +52,7 @@ async function inspectRunbookEvidence(specPath, manifestPath, optionsValue, fina
   let reviewWitness = null;
   let reviewMaterialRoot = null;
   let companionReviews = [];
+  let verifiedQaChecks = [];
   let finalQa = { verdict: "unresolved", rows: [] };
   if (finalReportPath !== null) {
     await requireEphemeral(finalReportPath, "final QA report");
@@ -62,6 +63,7 @@ async function inspectRunbookEvidence(specPath, manifestPath, optionsValue, fina
         reviewWitness = current.reviewWitness ?? null;
         reviewMaterialRoot = current.reviewMaterialRoot ?? null;
         companionReviews = current.companionReviews ?? [];
+        verifiedQaChecks = current.checks ?? [];
         return current;
       },
       async source => {
@@ -77,7 +79,7 @@ async function inspectRunbookEvidence(specPath, manifestPath, optionsValue, fina
         }
       });
   }
-  return { inspection, manifest, finalQa, manualEvidence, reviewWitness, reviewMaterialRoot, companionReviews };
+  return { inspection, manifest, finalQa, manualEvidence, reviewWitness, reviewMaterialRoot, companionReviews, verifiedQaChecks };
 }
 
 // Read the same evidence again from its authoritative sources. This neither
@@ -100,6 +102,38 @@ export async function readRunbookReviewEvidence(specPath, manifestPath, optionsV
       manifest, finalQa, reviewWitness, ...(companionReviews.length?{companionReviews}:{}), manual: [...manualEvidence.entries()],
     })).digest("hex"),
   };
+}
+
+// Diagnostic projection only. Publish neither HTML nor a new QA verdict.
+export async function readRunbookDiagnosticEvidence(specPath, manifestPath, optionsValue = {}, finalReportPath = null) {
+  const { inspection, finalQa, manualEvidence, verifiedQaChecks } =
+    await inspectRunbookEvidence(specPath, manifestPath, optionsValue, finalReportPath);
+  if (inspection.scope.kind !== "SPEC" || !finalQa.rows.length) return null;
+  return { verdict: finalQa.verdict, rows: projectRunbookDiagnosticRows(finalQa.rows, verifiedQaChecks, manualEvidence) };
+}
+
+export function projectRunbookDiagnosticRows(rows, verifiedQaChecks, manualEvidence) {
+  const checked = new Map(verifiedQaChecks.map(row => [row.scenario, row]));
+  const sha256 = value => typeof value === "string" && /^sha256:[a-f0-9]{64}$/u.test(value);
+  return rows.map(({scenario, criterion, required, outcome, evidence, testedWork, provenance}) => {
+    const row = {scenario, criterion, required, outcome};
+    const current = checked.get(scenario);
+    if (!testedWork || current?.criterion !== criterion) return row;
+    if (current.status === "observed" || current.status === "failed" || current.status === "reused") {
+      if (!sha256(evidence) || current.receiptSha256 !== evidence) return row;
+      if (current.status === "reused") {
+        if (provenance !== "reused" || !sha256(current.sourceReceiptSha256)) return row;
+        return {...row, evidenceSha256:evidence, evidenceType:"native-reuse-proof", reused:true,
+          sourceReceiptSha256:current.sourceReceiptSha256};
+      }
+      return {...row, evidenceSha256:evidence, evidenceType:"native-receipt", reused:false};
+    }
+    if (current.reason !== "MANUAL_QA_REQUIRED") return row;
+    const manual = manualEvidence.get(evidence);
+    if (manual?.scenario !== scenario || manual?.criterion !== criterion || manual?.outcome !== outcome) return row;
+    return {...row, evidenceSha256:"sha256:" + createHash("sha256").update(canonicalJson(manual)).digest("hex"),
+      evidenceType:"manual-observation", reused:false};
+  });
 }
 
 export async function generateRunbook(specPath, manifestPath, optionsValue = {}, finalReportPath = null) {

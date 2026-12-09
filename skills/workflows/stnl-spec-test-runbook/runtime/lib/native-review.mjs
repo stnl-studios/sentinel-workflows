@@ -113,7 +113,7 @@ export async function coordinateNativeReview({directory, readCurrent, adapter}) 
     statuses.push({repositoryId:binding.repositoryId,...native,reused:false});
   }
   if(!await currentMatches())return blocked('REVIEW_TARGET_CHANGED',statuses);
-  if(statuses.some(review=>review.verdict==='findings'))return blocked('NATIVE_REVIEW_FINDINGS',statuses);
+  if(statuses.some(review=>review.verdict==='findings'))return {...blocked('NATIVE_REVIEW_FINDINGS',statuses),runbookSha256:initial.runbookSha256};
   return {state:'AWAITING_HUMAN_CLOSE',runbookSha256:initial.runbookSha256,reviews:statuses};
 }
 

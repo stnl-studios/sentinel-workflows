@@ -123,3 +123,35 @@ A bancada usa o estado oficial e o checkpoint observado, não o nome do caso, pa
 Para uma operação já aberta, a bancada preserva o recibo de `begin` e usa `resume` oficial para conferir o mesmo handle. Ela não abre outro owner nem repete publicação ou verificação já concluída para compensar um recibo ausente. Se a identidade, a autorização da ação ou os efeitos pendentes não puderem ser comprovados, conserva o checkpoint e informa o motivo. O comando público de retomada de processo interrompido continua restrito; uma parada sem prova de quiescência não autoriza nova execução.
 
 Nos resultados, uma consulta, uma espera, um despacho e a conclusão observada são eventos diferentes. A conclusão de um turno não é aprovação: `PASS` ainda exige o fechamento oficial e aceitação independente. Os testes determinísticos cobrem retornos pendentes, provas recusadas, correção no mesmo checkpoint e recusas por estado incerto; não certificam a disponibilidade nem o comportamento do modelo ao vivo.
+
+### Review evidence is separate from campaign PASS
+
+Each case result's `reviewEvidence` separates planning review, formal slice
+validation, Final Runbook and final scoped diff review. The campaign records
+independent draft-revision requests and new, linked formal PASS evidence. It
+does not infer a clean planning review from activation, nor count reasons as
+findings. It does not run or certify Final Runbook or final diff review merely
+because the campaign oracle passed. Those cells stay **unobserved**.
+
+For an explicit workflow with native evidence (not a campaign result), read
+the two final stages separately using its exact SPEC, ephemeral manifest and
+current native Final QA report:
+
+```sh
+node scripts/read-review-evidence.mjs SPEC MANIFEST FINAL_QA_REPORT
+```
+
+Optional positional arguments are the same Runbook options JSON and an
+explicit primary diff base used for the original review, if applicable.
+The diagnostic rechecks these inputs, reads existing review receipts without
+invoking a reviewer, and emits counts and proof identifiers rather than raw
+findings. A failed scenario counts as a failed scenario, not as a diff
+finding. A clean scoped diff review reports zero findings; an absent or
+unproven result does not. A bare verdict without detailed findings cannot
+establish a count. Keep this diagnostic with the workflow it describes; do
+not use a case name to join it to another campaign.
+
+Correction, validation and process turns are attributed separately and are
+not additive. Duration is observed turn time, not pure edit time or a measure
+of time saved. Missing costs are null and do not imply zero or a free run.
+Neither projection changes workflow gates, review verdicts or CLOSE.
