@@ -2346,6 +2346,13 @@ async function captureCloseOperationalInventory(target,transactionId,{historical
   const selected=names.filter(name=>!own.has(name));
   const image=await lexists(path.join(target,'execution'))?await captureCurrentExecution(path.join(target,'feature_spec.md')):null;
   if(image!==null&&image.inspection.state!=='COMPLETE')fail('CLOSE retirement requires current integral COMPLETE',target);
+  const repairNames=selected.filter(name=>/^final-qa-(?:repair|review)-/u.test(name));
+  let repairArtifacts=new Map();
+  if(repairNames.length){
+    const {readSettledRepairArtifacts}=await import('../../../stnl-spec-test-runbook/runtime/review-runbook.mjs');
+    repairArtifacts=await readSettledRepairArtifacts(materialParent(target),repairNames,image);
+    if(repairArtifacts===null)fail('CLOSE retirement preserves foreign or unproven Final QA repair material',materialParent(target));
+  }
   const proofs=[];
   if(image!==null)for(const [name,bytes] of image.files)if(/^evidence\/[^/]+\.json$/u.test(name)){
     const bundle=parseStrictJson(Buffer.from(bytes).toString('utf8')),objects=new Map(bundle.objects.map(item=>[item.id,Buffer.from(item.bytesBase64,'base64')]));
@@ -2363,6 +2370,7 @@ async function captureCloseOperationalInventory(target,transactionId,{historical
     if(file===roots.preparationRegistry){const registry=validatePreparationRegistry(await json(file),workspace);if(registry.allocations.length)fail('CLOSE retirement has pending preparation allocations',file);continue;}
     if(file===roots.operationRegistry){const registry=await json(file);exactKeys(registry,['format','executionRoot','operations'],'CLOSE operation registry',file);if(registry.format!=='stnl-current-operation-registry-v1'||registry.executionRoot!==roots.executionRoot||!Array.isArray(registry.operations)||registry.operations.length)fail('CLOSE retirement has an active or uncertain operation registry',file);continue;}
     if(file===roots.readinessAttestation){await validateReadinessAttestation(target,file);continue;}
+    if(repairArtifacts.has(name))continue;
     if(name==='structured-review-v1'||name==='final-qa-v1'){
       if(image===null)fail('CLOSE preserves review material without official execution',file);
       const preparation=parseStrictJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
@@ -2528,6 +2536,8 @@ async function captureCloseOperationalInventory(target,transactionId,{historical
     const actual=(await fs.readdir(file)).sort(compareCodePoints);if(actual.length!==allowed.size||actual.some(name=>!allowed.has(name)))fail('CLOSE retirement preserves extra or unique operation material',file);
   }
   const rows=await captureRetirementRoles(materialParent(target),{names:selected});
+  for(const [name,sha256] of repairArtifacts)if(!rows.some(row=>row.path===name&&row.kind==='file'&&row.sha256===sha256))
+    fail('CLOSE Final QA repair bytes changed during inventory',path.join(materialParent(target),name));
   if(compactAsciiJson(names)!==compactAsciiJson((await fs.readdir(materialParent(target))).sort(compareCodePoints)))fail('CLOSE retirement namespace changed during inventory',materialParent(target));
   return rows;
 }
@@ -2557,11 +2567,14 @@ async function prepareCloseTerminalRetirement(target,transaction,ownership,execu
   await verifyLifecycleCloseArchive(roots,transaction.transactionId,transaction.closeBinding.historicalArchive,transaction.closeBinding.operationalInventory);
   await validateSourceIdentity(backup,transaction,ownership);
   await validateCandidateIdentity(target,transaction,ownership);
-  const selected=[...new Set(transaction.closeBinding.operationalInventory.map(row=>row.path.split('/')[0]))].sort(compareCodePoints);
-  const current=await captureRetirementRoles(materialParent(target),{names:selected});
-  if(compactAsciiJson(current)!==compactAsciiJson(transaction.closeBinding.operationalInventory))fail('CLOSE operational inventory changed after admission',materialParent(target));
+  const selected=new Set(transaction.closeBinding.operationalInventory.map(row=>row.path.split('/')[0]));
   await assertOwnedJournal(target,transaction);
   const roles=await captureRetirementRoles(materialParent(target));
+  // The witness must seal the same bytes that actually went into the
+  // archive. Compare the operational subset of this exact terminal scan.
+  const current=roles.filter(row=>selected.has(row.path.split('/')[0]));
+  if(compactAsciiJson(current)!==compactAsciiJson(transaction.closeBinding.operationalInventory))
+    fail('CLOSE operational inventory changed after admission',materialParent(target));
   const ownNames=new Set([...selected,path.basename(lockPath(target)),path.basename(journalPath(target)),path.basename(ownershipPath(target,transaction.transactionId)),transaction.backupName]);
   if(roles.some(row=>!ownNames.has(row.path.split('/')[0])))fail('CLOSE terminal inventory has unbound controls or foreign material',materialParent(target));
   const witness={format:'stnl-lifecycle-terminal-retirement-v1',transactionId:transaction.transactionId,

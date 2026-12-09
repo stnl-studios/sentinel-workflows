@@ -10,6 +10,7 @@ import {currentEvidenceValueSha256} from './current-evidence-state.mjs';
 
 const sha=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
 const isSha=value=>typeof value==='string'&&/^sha256:[0-9a-f]{64}$/u.test(value);
+const validAgent=id=>typeof id==='string'&&id===id.trim()&&id.length>0&&id.length<=1024&&!/[\x00-\x1f\x7f]/u.test(id);
 const read=async filename=>{
   const before=await fs.lstat(filename);
   if(!before.isFile()||before.size>4*1024*1024)throw new Error('oversized or non-regular final QA authority');
@@ -18,7 +19,7 @@ const read=async filename=>{
   return {bytes:owned.bytes,value:parseCurrentJson(owned.bytes.toString('utf8'))};
 };
 
-async function deriveRepairSuccessor({directory,image,activation,scenario,criterion,work}) {
+export async function deriveRepairSuccessor({directory,image,activation,scenario,criterion,work}) {
   if(!/^TR-[0-9]{3,}$/u.test(scenario)||image.inspection.state!=='COMPLETE'
     ||activation.activeAttempt!==null||!Array.isArray(work)||work.length!==1)return null;
   try {
@@ -31,19 +32,32 @@ async function deriveRepairSuccessor({directory,image,activation,scenario,criter
       ||!Number.isSafeInteger(prior.checks[0].exit)||prior.checks[0].exit===0)return null;
     const priorSha=currentEvidenceValueSha256(prior),key=priorSha.slice(7);
     const namespace=path.dirname(directory);
-    const {value:publication}=await read(path.join(namespace,'final-qa-repair-applied-'+key+'.json'));
-    const {bytes:intentBytes,value:intent}=await read(path.join(namespace,'final-qa-repair-intent-'+key+'.json'));
+    const artifactDigests=new Map();
+    const artifact=async name=>{
+      const owned=await read(path.join(namespace,name));
+      artifactDigests.set(name,sha(owned.bytes));
+      return owned;
+    };
+    const {bytes:publicationBytes,value:publication}=await artifact('final-qa-repair-applied-'+key+'.json');
+    const {bytes:intentBytes,value:intent}=await artifact('final-qa-repair-intent-'+key+'.json');
     const candidate=publication.candidateSha256;
     if(!isSha(candidate)||publication.format!=='stnl-final-qa-repair-applied-v1'
       ||intent.format!=='stnl-final-qa-repair-intent-v2'||intent.candidateSha256!==candidate
       ||sha(intentBytes)!==publication.intentSha256||!equal(publication.source,intent.source)
       ||intent.review?.format!=='stnl-final-qa-repair-review-v2'||!isSha(intent.reviewReceiptSha256)||intent.review.decision!=='approved'
       ||intent.review.candidateSha256!==candidate||intent.review.failureReceiptSha256!==priorSha)return null;
-    const reviewBase=path.join(namespace,'final-qa-review-'+candidate.slice(7));
-    const {bytes:reviewBytes,value:review}=await read(reviewBase+'.receipt.json');
+    // Match the producer's sealed settlement, not just fields used to
+    // locate the successor, so unknown or divergent bytes are never archived.
+    const expectedPublication={format:'stnl-final-qa-repair-applied-v1',intentSha256:sha(intentBytes),
+      candidateSha256:intent.candidateSha256,source:intent.source,changedWork:intent.expectedWork,
+      nextAction:intent.nextAction,file:intent.file,beforeSha256:intent.beforeSha256,
+      afterSha256:intent.afterSha256,sourceSequence:intent.sourceSequence};
+    if(!publicationBytes.equals(Buffer.from(JSON.stringify(expectedPublication)+'\n','utf8')))return null;
+    const reviewBase='final-qa-review-'+candidate.slice(7);
+    const {bytes:reviewBytes,value:review}=await artifact(reviewBase+'.receipt.json');
     if(sha(reviewBytes)!==intent.reviewReceiptSha256||review.format!=='stnl-final-qa-repair-review-receipt-v1'
       ||!equal(review.review,intent.review)||review.tool?.status!=='completed')return null;
-    const {bytes:packetBytes,value:packet}=await read(path.join(namespace,'final-qa-repair-'+candidate.slice(7)+'.json'));
+    const {bytes:packetBytes,value:packet}=await artifact('final-qa-repair-'+candidate.slice(7)+'.json');
     const source=publication.source,action=publication.nextAction;
     const change=packet.changes?.[0];
     if(sha(packetBytes)!==candidate||packet.format!=='stnl-final-qa-repair-candidate-v1'||packet.changes.length!==1
@@ -62,15 +76,27 @@ async function deriveRepairSuccessor({directory,image,activation,scenario,criter
       ||change.beforeSha256!==intent.beforeSha256||change.beforeSha256!==publication.beforeSha256
       ||change.afterSha256!==intent.afterSha256||change.afterSha256!==publication.afterSha256
       ||!equal(work,publication.changedWork))return null;
+    const {bytes:requestBytes,value:request}=await artifact(reviewBase+'.request.json');
+    const {bytes:bindingBytes,value:reviewBinding}=await artifact(reviewBase+'.binding.json');
+    if(request.format!=='stnl-final-qa-repair-review-request-v1'||request.candidateSha256!==candidate
+      ||!validAgent(packet.proposerId)||request.proposerId!==packet.proposerId
+      ||!validAgent(request.dispatchId)||request.dispatchId!==intent.review.dispatchId
+      ||request.activationId!==source.activationId||request.failureReceiptSha256!==priorSha
+      ||reviewBinding.format!=='stnl-final-qa-repair-review-binding-v1'
+      ||reviewBinding.requestSha256!==sha(requestBytes)||reviewBinding.dispatchId!==request.dispatchId
+      ||!validAgent(reviewBinding.agentId)||reviewBinding.agentId===packet.proposerId||review.tool.agentId!==reviewBinding.agentId
+      ||review.requestSha256!==sha(requestBytes)||review.bindingSha256!==sha(bindingBytes)
+      ||typeof review.tool.finalResponse!=='string'||Buffer.byteLength(review.tool.finalResponse)>16*1024
+      ||!equal(parseCurrentJson(review.tool.finalResponse),review.review))return null;
     const operationId=activation.lastAttempt.operationRef?.operationId;
     if(typeof operationId!=='string'||!(/^[0-9a-f-]{36}$/u).test(operationId))return null;
-    const {value:base}=await read(path.join(namespace,operationId,'base.activation.json'));
-    if(base.activationId!==source.activationId||base.sequence!==intent.sourceSequence
+    const {bytes:baseBytes,value:base}=await read(path.join(namespace,operationId,'base.activation.json'));
+    if(sha(baseBytes)!==intent.activationSha256||base.activationId!==source.activationId||base.sequence!==intent.sourceSequence
       ||base.activeAttempt!==null||base.normativeSha256!==activation.normativeSha256)return null;
     const entry=image.observedByDelivery.get(source.deliveryId)?.manifest.entries
       .find(entry=>entry.path===change.path);
     if(entry?.kind!=='file'||entry.sha256!==change.afterSha256||entry.mode!==intent.mode)return null;
-    return {priorSha,priorFile,prior,priorBinding:binding,receipt:path.join(directory,scenario+'.from-'+key+'.json')};
+    return {priorSha,priorFile,prior,priorBinding:binding,artifactDigests,changedFile:change.path,slice:action.slice,receipt:path.join(directory,scenario+'.from-'+key+'.json')};
   } catch {
     // An absent, interrupted or uncertain lineage does not permit a replay.
     return null;
