@@ -48,3 +48,17 @@ test('parallel report uses measured accepted/complete intervals, not prep or ela
  const md=renderReport({id:'parallel',mode:'diagnostic',profile:{concurrency:3},planned:6,caseIds:['rename','query','import'],repetitions:2,results:[],dispatches,startedAt:5,finishedAt:30});
  assert.match(md,/Slots configurados: 3/);assert.match(md,/concluídos simultaneamente: 3/);assert.match(md,/Tempo de parede total: 25 ms/);
 });
+
+test('renders recovery timeline and checkpoint reads without treating provider completion as PASS',()=>{
+ const correctionTimeline={rows:[
+  {kind:'same-attempt-wait',stage:'VALIDATE_SLICE',slice:'slice-01',providerStatus:'completed',
+   durationMs:null,cycleGaps:[{code:'CONFLICTING_CYCLE_USAGE'}],observedUsage:{value:null}},
+  {kind:'findings-application',stage:'APPLY_FINDINGS',slice:'slice-01',observedUsage:{value:0,completeness:'partial'}}
+ ],checkpointReads:[{action:'REREAD_STAGE_INPUT',outcome:'EVIDENCE_READ'}]};
+ const report=renderReport({id:'timeline',mode:'diagnostic',caseIds:['rename'],planned:1,repetitions:1,
+  results:[{caseId:'rename',repetition:1,status:'BLOCKED',correctionTimeline}]});
+ assert.match(report,/Espera na mesma tentativa \| CONFLICTING_CYCLE_USAGE \| sem dado \| sem dado/);
+ assert.match(report,/Aplicação de correção .*0 \+ lacunas/);
+ assert.match(report,/Releitura de evidência \| EVIDENCE_READ/);
+ assert.doesNotMatch(report,/PASS formal novo/);
+});
