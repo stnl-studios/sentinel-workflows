@@ -131,7 +131,7 @@ test('an exact corrective validation is not a wait and can produce the fresh for
   input.snapshots[3]={...input.snapshots[3],index:4,nativeSourceIndex:3,beforeAuthority:uncertain};
   input.snapshots.splice(3,0,{index:3,...id('validation-initial'),stage:'VALIDATE_SLICE',slice,
     beforeAuthority:current('VALIDATE_SLICE'),afterAuthority:uncertain});
-  input.recovery.push({event:'dispatched',action:'CORRECT_NATIVE_COVERAGE',...id('pass'),...scope,activationId,sourceIndex:3});
+  input.recovery.push({event:'dispatched',action:'RESUME_NATIVE_OWNER',nextAction:'reserve-dispatch',...id('pass'),...scope,activationId,sourceIndex:3});
   const r=buildCorrectionTimeline(input);
   assert.equal(r.rows.find(x=>x.turnId==='pass').formalEvidence?.evidenceSha256,pass.evidenceSha256);
   input.recovery.at(-1).deliveryId='different-delivery';
@@ -141,6 +141,6 @@ test('an exact corrective validation is not a wait and can produce the fresh for
 test('the lifecycle file and its canonical SPEC directory cannot hide an earlier receipt',()=>{
   const input=trace();
   const prior={...current('APPLY_FINDINGS',[pass]),specPath:specPath+'/feature_spec.md'};
-  input.snapshots[2].beforeAuthority=prior;
+  input.snapshots.push({...input.snapshots[2],beforeAuthority:prior});
   assert.equal(buildCorrectionTimeline(input).rows.find(x=>x.turnId==='pass').formalEvidence,null);
 });

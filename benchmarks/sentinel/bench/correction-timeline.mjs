@@ -96,7 +96,7 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
     const nativeSource = snap?.nativeSourceIndex == null ? null : one(bySnapshotIndex,snap.nativeSourceIndex);
     const nativeOrigin = ready(nativeSource?.beforeAuthority);
     const correctiveValidation = stage==='VALIDATE_SLICE' && dispatch?.event==='dispatched' &&
-      dispatch.action==='CORRECT_NATIVE_COVERAGE' && nativeSource &&
+      dispatch.action==='RESUME_NATIVE_OWNER' && dispatch.nextAction==='reserve-dispatch' && nativeSource &&
       dispatch.sourceIndex===snap.nativeSourceIndex && dispatch.slice===snap.slice &&
       nonempty(dispatch.activationId) && dispatch.activationId===nativeOrigin?.activationId &&
       nonempty(dispatch.deliveryId) && dispatch.deliveryId===nativeOrigin?.normalHandoff?.deliveryId;
