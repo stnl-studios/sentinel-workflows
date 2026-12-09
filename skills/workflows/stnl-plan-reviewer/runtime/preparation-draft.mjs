@@ -65,7 +65,8 @@ async function specClaim(owned,{create=false,limits}={}){
 }
 async function canonicalArtifacts(root,limits){
  const owner=await directoryIdentity(root),files=new Map();
- if((await listBoundedDirectory(root,limits?.maxEntries)).some(({name})=>reservedDraftEntries.includes(name.toLowerCase())&&!reservedDraftEntries.includes(name)))fail('Case-conflicting reserved draft entry');
+ const names=limits?(await listBoundedDirectory(root,limits.maxEntries)).map(entry=>entry.name):await fs.readdir(root);
+ if(names.some(name=>reservedDraftEntries.includes(name.toLowerCase())&&!reservedDraftEntries.includes(name)))fail('Case-conflicting reserved draft entry');
  for(const name of ['plan.md','tasks.md']){
   const file=path.join(root,name);
   if(await lstatMaybe(file))files.set(name,(await readPreviewFile(file,limits)).bytes);
