@@ -34,8 +34,6 @@ const diagnosticCode = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,
 const DISPATCH = new Set(['dispatched','wait-dispatched','settlement-dispatched']);
 const REJECTION = row => nonempty(row?.itemId) && turnKey(row)
   ? JSON.stringify([row.threadId,row.turnId,row.itemId]) : null;
-const ACTION = row => nonempty(row?.action) && turnKey(row)
-  ? JSON.stringify([row.threadId,row.turnId,row.action]) : null;
 
 /** A diagnostic read of existing records, not a workflow or qualification verdict. */
 export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=[],rejections=[],threads=[]}={}) {
@@ -45,7 +43,7 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
   const bySnapshotTurn = indexRecords(snapshots,turnKey,gaps,'snapshot-turn');
   const bySnapshotIndex = indexRecords(snapshots,r=>validCount(r?.index)?r.index:null,gaps,'snapshot-index');
   const recoveryDispatches=recovery.filter(r=>DISPATCH.has(r?.event));
-  const byRecovery = indexRecords(recoveryDispatches,ACTION,gaps,'recovery-dispatch');
+  const byRecovery = indexRecords(recoveryDispatches,turnKey,gaps,'recovery-dispatch');
   // Conflicting details cannot establish the attempt, but dropping them must not
   // transform a known readback turn into a supposedly fresh validation.
   const waitTurns=new Set(recoveryDispatches.filter(r=>r.event==='wait-dispatched').map(turnKey).filter(Boolean));
@@ -76,15 +74,13 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
   }
 
   const groups = new Map();
-  for (const key of [...byCycle.keys(),...bySnapshotTurn.keys(),...waitTurns,...settlementTurns]) groups.set(key,{rejections:[],dispatches:[]});
-  for (const [source,field] of [[byRejection,'rejections'],[byRecovery,'dispatches']]) {
-    for (const [key] of source) {
-      const row = one(source,key);
-      if (!row) continue;
-      const turn = turnKey(row);
-      if (!groups.has(turn)) groups.set(turn,{rejections:[],dispatches:[]});
-      groups.get(turn)[field].push(row);
-    }
+  for (const key of [...byCycle.keys(),...bySnapshotTurn.keys(),...byRecovery.keys()]) groups.set(key,{rejections:[]});
+  for (const [key] of byRejection) {
+    const row = one(byRejection,key);
+    if (!row) continue;
+    const turn = turnKey(row);
+    if (!groups.has(turn)) groups.set(turn,{rejections:[]});
+    groups.get(turn).rejections.push(row);
   }
   const rows = [];
   for (const [key,linked] of groups) {
@@ -94,8 +90,9 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
     const snap = snapshotCandidate && one(bySnapshotIndex,snapshotCandidate.index) ? snapshotCandidate : null;
     const contextConflicts = Boolean(cycle?.stage && snap?.stage && cycle.stage !== snap.stage);
     if (contextConflicts) gaps.push({source:'cycle/snapshot',key,code:'STAGE_CONFLICT'});
-    const dispatch = linked.dispatches.length === 1 ? linked.dispatches[0] : null;
-    if (linked.dispatches.length > 1) gaps.push({source:'recovery-dispatch',key,code:'TURN_HAS_MULTIPLE_ACTIONS'});
+    const dispatchCandidate=one(byRecovery,key);
+    const dispatch=nonempty(dispatchCandidate?.action)?dispatchCandidate:null;
+    const dispatchUncertain=byRecovery.has(key)&&dispatch===null;
     const handoff = ready(snap?.beforeAuthority)?.normalHandoff;
     const stage = contextConflicts ? null : snap?.stage ?? cycle?.stage ?? null;
     const nativeSource = snap?.nativeSourceIndex == null ? null : one(bySnapshotIndex,snap.nativeSourceIndex);
@@ -110,13 +107,13 @@ export function buildCorrectionTimeline({caseId,cycles=[],snapshots=[],recovery=
     const previouslySeen = (proof,index,specPath) => snapshots.some(row=>validCount(row?.index)&&row.index<index&&
       [row.beforeAuthority,row.afterAuthority].some(a=>canonicalSpec(a?.specPath)===specPath&&['deliveries','completed'].some(k=>
         (ready(a)?.[k]??[]).some(d=>d.formalStatus==='PASS'&&sameProof(d,proof)))));
-    const proofs = contextConflicts || readback || !snap ? [] : trajectory.linkedValidationProofs.filter(p=>
+    const proofs = contextConflicts || dispatchUncertain || readback || !snap ? [] : trajectory.linkedValidationProofs.filter(p=>
       p.observedAfter === snap.index && p.source.threadId === threadId && p.source.turnId === turnId &&
       !previouslySeen(p,snap.index,canonicalSpec(snap.beforeAuthority?.specPath)));
     const proof = proofs.length === 1 ? proofs[0] : null;
     if (proofs.length > 1) gaps.push({source:'formal-verdict',key,code:'TURN_HAS_MULTIPLE_PROOFS'});
     const bindings = [...(verifiedAttempts.get(key)?.values()??[])];
-    let nativeAttempts = bindings.map(b=>b.attempt);
+    let nativeAttempts = dispatchUncertain ? [] : bindings.map(b=>b.attempt);
     let sameAttemptSource = null;
     if (dispatch?.event === 'wait-dispatched' && dispatch.action === 'WAIT_NATIVE_RESULT') {
       const source = one(bySnapshotIndex,dispatch.sourceIndex);

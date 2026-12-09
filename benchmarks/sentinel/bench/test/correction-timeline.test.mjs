@@ -158,3 +158,16 @@ test('conflicting wait or settlement details cannot turn a readback into a fresh
     assert.ok(timeline.gaps.some(g=>g.code==='IDENTITY_CONFLICT'));
   }
 });
+
+test('a valid wait cannot borrow an attempt when the same exact turn also has conflicting settlement',()=>{
+  const input=trace();
+  for (const agentId of ['/root/one','/root/two']) {
+    input.recovery.push({...id('wait'),event:'settlement-dispatched',action:'SETTLE_NATIVE_RESULT',agentId});
+  }
+  const timeline=buildCorrectionTimeline(input);
+  const row=timeline.rows.find(x=>x.turnId==='wait');
+  assert.equal(row.kind,'wait-observed');
+  assert.equal(row.sameAttemptSource,null);
+  assert.deepEqual(row.nativeAttempts,[]);
+  assert.ok(timeline.gaps.some(g=>g.code==='IDENTITY_CONFLICT'));
+});
