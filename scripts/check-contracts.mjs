@@ -393,7 +393,7 @@ function checkRunnerContract(contract, readmeFile, platform) {
   requirePattern(contract, /nunca o reverta automaticamente/iu, "R005_READ_ONLY", "runner may automatically revert workspace effects");
 
   const readme = read(readmeFile, "R002_REGISTRY");
-  for (const launcher of ["execution-continue.md", "slice-execute.md", "slice-apply-findings.md", "slice-validate.md"]) {
+  for (const launcher of ["execution-continue.md", "execution-final-qa.md", "slice-execute.md", "slice-apply-findings.md", "slice-validate.md"]) {
     if (!readme.includes(launcher)) reject("R012_README", `runner README omits launcher: ${launcher}`);
   }
   forbidPattern(readme, /stnl-execution-closer|OPERATION=CLOSE|EXECUTION_(?:APPROVED|BLOCKED)/u, "R012_README", "README retains the removed execution closer contract");
@@ -503,7 +503,7 @@ function checkLaunchers(root) {
   const actual = Object.fromEntries(fs.readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".md") && entry.name !== ".DS_Store" && !entry.name.startsWith("._"))
     .map((entry) => [entry.name.slice(0, -3), path.join(root, entry.name)]));
-  const expected = {...launcherSpecs, "execution-continue": null};
+  const expected = {...launcherSpecs, "execution-continue": null, "execution-final-qa": null};
   if (!keysEqual(actual, expected)) reject("L001_REGISTRY", `launcher registry mismatch; actual=${JSON.stringify(Object.keys(actual).sort())}`);
   for (const [name, spec] of Object.entries(launcherSpecs)) parseLauncher(actual[name], spec);
   const continuation = read(actual["execution-continue"], "L001_REGISTRY");
@@ -516,6 +516,17 @@ function checkLaunchers(root) {
   requirePattern(continuation, /estado salvo[^\n]*handle pendente[^\n]*não abra outra nem repita etapas com prova válida/u, category, "continuation must preserve pending ownership and valid evidence");
   requirePattern(continuation, /validação formal independente[^\n]*sem pedir confirmação[^\n]*não trate o check de implementação como PASS formal/u, category, "continuation must coordinate independent validation without redundant confirmation");
   requirePattern(continuation, /Runbook[^\n]*após COMPLETE[^\n]*Pare antes do CLOSE[^\n]*bloqueio real[^\n]*Não execute RECONCILE nem merge/u, category, "continuation must preserve the QA handoff and explicit boundaries");
+  requirePattern(continuation, /execution-final-qa\.md[^\n]*sem oferecer CLOSE/u, category, "slice chat must not offer CLOSE before required QA");
+
+  const qa = read(actual["execution-final-qa"], "L001_REGISTRY");
+  const finalQa = "L021_FINAL_QA";
+  if (JSON.stringify(qa.match(/\{\{[^}]+\}\}/gu)) !== '["{{SPEC_PATH}}"]' || qa.trimEnd().split("\n").length > 8)
+    reject(finalQa, "final QA must stay compact with only SPEC_PATH");
+  forbidPattern(qa, /^(?:Use `stnl-|OPERATION=|SLICE=|MODE=)/mu, finalQa, "final QA is a coordinator request");
+  requirePattern(qa, /COMPLETE atual[^\n]*Plan e nas Tasks aprovados\. Se faltar autorização, houver slice incompleta ou operação de slice pendente[^\n]*não inicie nem retome QA e não ofereça CLOSE[^\n]*Só após essa conferência[^\n]*mesmo QA já estiver pendente[^\n]*retome o handle existente antes de qualquer novo teste/u, finalQa, "QA must not start or offer CLOSE without admission");
+  requirePattern(qa, /testes obrigatórios[^\n]*revisão estruturada[^\n]*host isolado autorizado[^\n]*informe o bloqueio[^\n]*HTML não é prova[^\n]*mantenha a SPEC aberta/u, finalQa, "QA must require evidence and independent review");
+  requirePattern(qa, /Antes de oferecer ou executar CLOSE, exija AWAITING_HUMAN_CLOSE e confirme, por leitura, SPEC ativa e ready, COMPLETE atual e nenhuma operação pendente conhecida[^\n]*execute CLOSE somente se[^\n]*autorizou explicitamente[^\n]*mesma SPEC e este pedido de QA[^\n]*todas as condições foram verificadas[^\n]*verificações do publicador[^\n]*sozinho não autoriza fechar/u, finalQa, "QA must preserve the explicit decision and publisher gates");
+
 }
 
 function checkRepository(root) {
