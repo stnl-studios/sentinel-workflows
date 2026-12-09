@@ -119,7 +119,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       `:'test("AC-001",()=>assert.equal(pay(),"paid"));\n')
     :`import test from "node:test";import fs from "node:fs";test("AC-001",()=>{const file=new URL("./pay.mjs",import.meta.url);${staleMode==='once'?'if(!fs.existsSync(file))':''}fs.appendFileSync(file,"// verifier mutation\\n");});\n`);
   if(byteQaMixed)await fs.appendFile(path.join(root,'src/pay.test.mjs'),
-    "\ntest('large original Final QA receipt',()=>{if(process.env.STNL_LARGE_QA_FIXTURE==='1')console.log(String.fromCharCode(92).repeat(2300000));});\n");
+    "\ntest('large original Final QA receipt',()=>{if(process.env.STNL_LARGE_QA_FIXTURE==='1')console.log(String.fromCharCode(92).repeat(1400000));});\n");
   if(independentAreas){await fs.mkdir(path.join(root,'other'));await fs.copyFile(path.join(root,'src/pay.test.mjs'),path.join(root,'other/pay.test.mjs'));}
   if(blockedInput){await fs.mkdir(path.join(root,'docs'));await fs.writeFile(path.join(root,'docs/qa.html'),'QA pending\n');}
   if(otherInput) await fs.writeFile(path.join(root,'src/other.txt'),'independent input\n');
@@ -5654,7 +5654,15 @@ test(`a missing ${byteQaMixed?'executable':'typed'} original cannot mix QA bases
     [operationCli,'final-qa','--spec-path',f.specPath],{env:{...process.env,...desktopSitesGit,
       ...(byteQaMixed?{STNL_LARGE_QA_FIXTURE:'1'}:{})}})).stdout);
   const initial=await finalQa();
-  assert.equal(initial.state,'QA_OBSERVED');
+  if(initial.state!=='QA_OBSERVED'){
+    const a=initial.checks[0]?.receipt;
+    if(a)for(const name of await fs.readdir(path.dirname(a))){
+      const file=path.join(path.dirname(a),name);
+      const value=JSON.parse(await fs.readFile(file,'utf8'));
+      t.diagnostic(JSON.stringify({name,bytes:(await fs.stat(file)).size,status:value.status,interruption:value.interruption?.outcome,detail:value.interruption?.detail}));
+    }
+  }
+  assert.equal(initial.state,'QA_OBSERVED',JSON.stringify(initial));
   if(byteQaMixed){
     assert.equal(initial.checks[2].status,'observed','later check can read an earlier valid large receipt');
     assert.ok((await fs.stat(initial.checks[1].receipt)).size>4*1024*1024);
