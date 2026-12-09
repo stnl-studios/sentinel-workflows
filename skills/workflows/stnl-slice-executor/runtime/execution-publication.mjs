@@ -53,6 +53,24 @@ async function readFileWithLinks(file, links, maxBytes=Infinity) {
   } finally { await handle.close(); }
 }
 export async function readOwnedFile(file) { return readFileWithLinks(file, [1]); }
+// Opt-in read cap for portable views; normal publication reads are unchanged.
+export async function readBoundedOwnedFile(file, maxBytes) {
+  const observed = await fs.lstat(file);
+  if (observed.size > maxBytes) throw Object.assign(new Error('Preview input exceeds byte limit'),{code:'PREVIEW_LIMIT'});
+  const result = await readFileWithLinks(file, [1], observed.size);
+  return {...result,bytes:Buffer.from(result.bytes)};
+}
+export async function listBoundedDirectory(directory,maxEntries=Infinity){
+  if(!Number.isFinite(maxEntries))return fs.readdir(directory,{withFileTypes:true});
+  const entries=[];
+  for await(const entry of await fs.opendir(directory)){
+    if(entries.length>=maxEntries)
+      throw Object.assign(new Error('Preview inventory exceeds entry limit'),{code:'PREVIEW_LIMIT'});
+    entries.push(entry);
+  }
+  return entries;
+}
+
 // The same physical owner binding is consumed by the operational controller
 // and lifecycle's read-only retirement inventory. This proves identity only;
 // terminality and dispensability remain the consuming producer's obligation.
@@ -1621,19 +1639,25 @@ async function withPublicationLease(lease, action) {
   return result;
 }
 
-export async function captureExecutionTree(root) {
+export async function captureExecutionTree(root, {maxBytes = Infinity, maxEntries = Infinity} = {}) {
   await ancestry(root);
   const metadata = await stat(root);
   if (!metadata) return null;
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) fail('execution tree is not a real directory');
   const files = [];
+  let remaining = maxBytes;
   async function walk(directory, prefix = '') {
-    for (const entry of (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+    for (const entry of (await listBoundedDirectory(directory,maxEntries-files.length)).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+      if(files.length>=maxEntries)throw Object.assign(new Error('Preview inventory exceeds entry limit'),{code:'PREVIEW_LIMIT'});
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const target = path.join(directory, entry.name); const item = await fs.lstat(target);
       if (item.isSymbolicLink()) fail(`symlink in execution tree: ${relative}`);
       if (item.isDirectory()) { files.push({ path: relative, type: 'directory' }); await walk(target, relative); }
-      else { const captured = await readOwnedFile(target); files.push({ path: relative, type: 'file', sha256: digest(captured.bytes), mode: captured.mode }); }
+      else {
+        const captured = Number.isFinite(remaining)?await readBoundedOwnedFile(target,remaining):await readOwnedFile(target);
+        remaining-=captured.bytes.length;
+        files.push({ path: relative, type: 'file', sha256: digest(captured.bytes), mode: captured.mode });
+      }
     }
   }
   await walk(root);
@@ -1654,10 +1678,11 @@ async function officialManifest(root) {
 
 const validateActivation=validateCurrentActivation;
 
-export async function assertOwnedPreparationCandidate({ candidateExecutionRoot, specPath = null, resolveWorkspace }) {
+export async function assertOwnedPreparationCandidate({ candidateExecutionRoot, specPath = null, resolveWorkspace, limits }) {
   await ancestry(candidateExecutionRoot);
   const root = await fs.realpath(candidateExecutionRoot);
-  const marker = parseStrictJson((await readOwnedFile(`${root}.owner.json`)).bytes.toString('utf8'));
+  const ownerFile = `${root}.owner.json`;
+  const marker = parseStrictJson((await (limits?readBoundedOwnedFile(ownerFile,limits.maxBytes):readOwnedFile(ownerFile))).bytes.toString('utf8'));
   if(marker.format!=='stnl-preparation-allocation-v2' || !hasOwnedAllocationEnvelope(marker,`${root}.owner.json`)) fail('preparation allocation envelope differs');
   await assertPreparationAllocationRoot(marker);
   if (!['PLAN', 'REPLAN', 'REVIEW_PLAN'].includes(marker.operation)) fail('candidate preparation identity differs');
@@ -1667,11 +1692,11 @@ export async function assertOwnedPreparationCandidate({ candidateExecutionRoot, 
     if(selected.executionRoot!==workspace.executionRoot||selected.authorityPath!==workspace.authorityPath
       ||selected.specRoot!==workspace.specRoot)fail('candidate preparation identity differs');
   }
-  await assertRegisteredPreparationAllocation(workspace, marker);
-  if (!equal(marker.source, await captureExecutionTree(workspace.executionRoot))) fail('preparation source/CAS is stale');
+  await assertRegisteredPreparationAllocation(workspace, marker, limits);
+  if (!equal(marker.source, await captureExecutionTree(workspace.executionRoot,limits))) fail('preparation source/CAS is stale');
   if (marker.executionRoot !== workspace.executionRoot || inside(root, workspace.executionRoot)
     || inside(workspace.executionRoot, root) || (workspace.specRoot && inside(root, workspace.specRoot))) fail('preparation requires an isolated owned candidate');
-  await captureExecutionTree(root);
+  await captureExecutionTree(root,limits);
   return { root, marker, workspace };
 }
 
@@ -2019,20 +2044,21 @@ export function validatePreparationRegistry(record, workspace) {
   }
   return record;
 }
-export async function assertRegisteredPreparationAllocation(workspace, record) {
+export async function assertRegisteredPreparationAllocation(workspace, record, limits) {
   if (record.executionRoot !== workspace.executionRoot) fail('preparation belongs to another official execution');
   const roots = await resolveExecutionFilesystemRoots(workspace);
   if (!equal(record.filesystemContext, {productRoot:roots.productRoot,temporaryRoot:roots.temporaryRoot,excludedRoots:roots.excludedRoots})
     || !equal(record.filesystemBinding, preparationFilesystemBinding(roots))
     || path.dirname(record.candidate) !== roots.materialRoot) fail('preparation filesystem policy or material role differs');
   const file = await preparationRegistryPath(workspace);
+  const readRegistry=()=>limits?readBoundedOwnedFile(file,limits.maxBytes):readOwnedFile(file);
   let captured;
-  try { captured = await readOwnedFile(file); } catch (error) { fail(`preparation registry unavailable: ${error.message}`); }
+  try { captured = await readRegistry(); } catch (error) { if(error.code==='PREVIEW_LIMIT')throw error;fail(`preparation registry unavailable: ${error.message}`); }
   const registry = validatePreparationRegistry(parseStrictJson(captured.bytes.toString('utf8')), workspace);
   const binding = registry.allocations.find(entry => entry.allocationId === record.allocationId);
   if (!binding || !equal(binding, preparationBinding(record))) fail('preparation allocation producer association absent or differs');
   await assertPreparationAllocationRoot(record);
-  const after = await readOwnedFile(file);
+  const after = await readRegistry();
   if (!captured.bytes.equals(after.bytes) || !equal(captured.identity, after.identity)) fail('preparation registry changed during verification');
   return binding;
 }

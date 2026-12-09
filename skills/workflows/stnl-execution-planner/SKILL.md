@@ -24,6 +24,10 @@ Plan and Tasks must be visible together beside SPEC before independent review. T
 
 A failed capture/review preserves the original material. Never delete registry entries, approvals or snapshots manually to force reuse. For a changed or rejected capture, the explicit `revise` producer archives the former capture and approval byte-for-byte, invalidates approval first and reuses the same draft/allocation. If interrupted, rerun only that revision producer after checking its current state; it never publishes execution. Capture and approval must be performed again. This is revision of an unactivated preparation, not disposal of old allocations, migration or permission to edit live execution. Both programmatic publication APIs and the CLI require the explicit exact-byte approval. A missing draft association never grants permission. Synthetic test fixtures establish their own clearly labeled fixture approval; production code has no legacy bypass.
 
+## Preview alongside the existing approval
+
+Before asking for approval of a new or revised ordinary PLAN capture, run the [Plan preview](references/plan-preview.md) using the exact capture ID returned by capture. Present its local HTML alongside the complete captured Plan/Tasks and request the same explicit approval. The preview is not an approval or a substitute for the exact source. If the read detects drift, withhold the approval handoff and use the existing revision flow. A detached HTML remains a historical copy, never current authority.
+
 ## Purpose
 
 Run PLAN for an absent official execution, or the bounded current REPLAN described below. One author produces plan.md, every active plans/slice-NN.md, tasks.md and every active tasks/slice-NN.md together. Do not implement or approve your preparation. Use the local templates and references/workspace.md. Requirements authority: sha256:<64hex> and Plan revision: <positive integer> bind the existing canonical requirements fingerprint and normative revision. Runtime delivery IDs do not establish acceptance.
