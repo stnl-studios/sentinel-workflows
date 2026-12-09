@@ -121,6 +121,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
   if(independentAreas){await fs.mkdir(path.join(root,'other'));await fs.copyFile(path.join(root,'src/pay.test.mjs'),path.join(root,'other/pay.test.mjs'));}
   if(blockedInput){await fs.mkdir(path.join(root,'docs'));await fs.writeFile(path.join(root,'docs/qa.html'),'QA pending\n');}
   if(otherInput) await fs.writeFile(path.join(root,'src/other.txt'),'independent input\n');
+  if(finalQaSecond)await fs.writeFile(path.join(root,'src/pay-rules.txt'),'Restricted payment rules.\n');
   const before=await inspectCurrentExecution(specPath);
   const {context}=await resolveCurrentExecutionContext(specPath);
   const artifacts=new Map([...initialArtifacts({form:kind})].filter(([name])=>!single||!name.includes('slice-02')).map(([name,bytes])=>{
@@ -212,7 +213,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
   }
   await run('git',['-C',root,'add','.gitignore',path.relative(root,authorityPath),'src/pay.test.mjs',
     ...(independentAreas?['other/pay.test.mjs']:[]),
-    ...(otherInput?['src/other.txt']:[])]);
+    ...(otherInput?['src/other.txt']:[]),...(finalQaSecond?['src/pay-rules.txt']:[])]);
   await run('git',['-C',root,'-c','user.name=Sentinel','-c','user.email=sentinel@example.invalid',
     'commit','-qm','fixture baseline']);
   return {root,specPath,preparationRoot,review};
@@ -5224,10 +5225,7 @@ test('independent proof only uses its own module and counter',async()=>{
 });
 `);
   await installCurrentInitial(f);
-  await bConclude(f,'EXECUTE_SLICE',{edit:async()=>{
-    await fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\nexport const paymentStatus=status=>status==="settled"?"paid":"pending";\n');
-    await fs.writeFile(path.join(f.root,'src/pay-rules.txt'),'Restricted payment rules.\n');
-  }});
+  await bConclude(f,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(f.root,'src/pay.mjs'),'export const pay=()=>"paid";\nexport const paymentStatus=status=>status==="settled"?"paid":"pending";\n')});
   const firstPass=await bConclude(f,'VALIDATE_SLICE');
   assert.equal(firstPass.image.inspection.deliveries[0].formalStatus,'PASS');
   await bConclude(f,'EXECUTE_SLICE',{slice:'slice-02',
@@ -5531,7 +5529,7 @@ for(const event of [{type:'thread.started',thread_id:'fixture'},{type:'turn.star
     const cli=(file,args)=>run(process.execPath,[file,...args],{env:{...process.env,...desktopSitesGit}});
     const review=JSON.parse((await cli(path.join(runbook,'review-runbook.mjs'),[
       f.specPath,manifestFile,reportFile,'--host','codex','--executable',host,'--home',hostHome,
-    ])).stdout);
+    ]).catch(error=>{throw new Error(error.stdout||error.stderr||error.message,{cause:error});})).stdout);
     assert.equal(review.state,'AWAITING_HUMAN_CLOSE');
     const publisher=path.join(repo,'skills/workflows/stnl-spec-lifecycle-manager/runtime/publish-spec-lifecycle.mjs');
     const close=()=>cli(publisher,['CLOSE',path.dirname(f.specPath),'--review-manifest',manifestFile,
