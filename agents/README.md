@@ -46,7 +46,7 @@ A descoberta ocorre dentro da chamada automática ao runner; ela não cria um no
 
 ### Launchers
 
-Para executar um plano aprovado, copie [`execution-continue.md`](../templates/prompts/execution-continue.md). Para rodar **uma etapa isolada**, use [`slice-execute.md`](../templates/prompts/slice-execute.md), [`slice-apply-findings.md`](../templates/prompts/slice-apply-findings.md) ou [`slice-validate.md`](../templates/prompts/slice-validate.md).
+Para executar um plano aprovado, copie [`execution-continue.md`](../templates/prompts/execution-continue.md). Para rodar **uma etapa isolada**, use [`slice-execute.md`](../templates/prompts/slice-execute.md), [`slice-apply-findings.md`](../templates/prompts/slice-apply-findings.md) ou [`slice-validate.md`](../templates/prompts/slice-validate.md). Para o chat novo de QA final, use [execution-final-qa.md](../templates/prompts/execution-final-qa.md).
 
 Os prompts servem tanto no Codex quanto no Claude Code. Os contratos de transporte e os agentes de cada host continuam separados.
 

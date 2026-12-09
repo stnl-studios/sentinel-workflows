@@ -1,0 +1,6 @@
+Continue pelo QA final já aprovado desta SPEC como agente principal.
+SPEC_PATH={{SPEC_PATH}}
+
+Confirme o estado COMPLETE atual e o QA final no Plan e nas Tasks aprovados. Se faltar autorização, houver slice incompleta ou operação de slice pendente, não inicie nem retome QA e não ofereça CLOSE; indique o bloqueio. Só após essa conferência, se o mesmo QA já estiver pendente, retome o handle existente antes de qualquer novo teste; não duplique a operação. Não repita slices nem testes com evidência válida.
+Rode os testes obrigatórios previstos, registre os resultados no Runbook e faça a revisão estruturada por repositório alterado, usando o host isolado autorizado. Sem esse host, informe o bloqueio. Gerar ou marcar o HTML não é prova. Se faltar evidência ou houver falha ou revisão pendente, mantenha a SPEC aberta.
+Antes de oferecer ou executar CLOSE, exija AWAITING_HUMAN_CLOSE e confirme, por leitura, SPEC ativa e ready, COMPLETE atual e nenhuma operação pendente conhecida. Se estiver pronto, mostre os resultados e peça a decisão, ou execute CLOSE somente se o usuário já autorizou explicitamente para esta mesma SPEC e este pedido de QA e todas as condições foram verificadas. O CLOSE autorizado ainda passa pelas verificações do publicador. Este prompt sozinho não autoriza fechar. Não faça commit, push, merge nem RECONCILE.

@@ -24,7 +24,7 @@ test('installed workflow consumers carry the same bounded coordination contract'
     assert.equal(commonBody, expected, `${name} must not invent different continuation authority`);
     assert.match(body, /authorizes execution/u);
     assert.match(body, /request limited to planning, review, validation or one slice remains limited/u);
-    assert.match(body, /Stop before CLOSE/u);
+    assert.match(body, /Stop before CLOSE in ordinary continuation[^\n]*Only the separate final-QA chat/u);
     assert.match(body, /material requirement\/strategy change/u);
     assert.match(body, /automatic REPLAN, RECONCILE/u);
     assert.match(body, /resume that handle/u);
@@ -72,6 +72,8 @@ test('public instructions distinguish continuation from lifecycle RESUME and CLO
   assert.match(lifecycle, /“continue” does not itself authorize CLOSE/u);
   assert.match(lifecycle, /it is not MODE=RESUME/u);
   const prompt = await read('templates/prompts/execution-continue.md');
+  const finalQa = await read('templates/prompts/execution-final-qa.md');
+  assert.match(finalQa, /Este prompt sozinho não autoriza fechar/u);
   const guide = await read('docs/workflow-continue-example.md');
   assert.match(readme, /templates\/prompts\/execution-continue\.md/u);
   assert.match(guide, /templates\/prompts\/execution-continue\.md/u);

@@ -33,7 +33,7 @@ test('every human launcher is a compact registered entry shared across hosts', a
   const result = check(root);
   assert.equal(result.status, 0, result.stderr);
   const files = (await fs.readdir(root)).filter((name) => name.endsWith('.md'));
-  assert.equal(files.length, 15);
+  assert.equal(files.length, 16);
   for (const name of files) assert.ok((await fs.readFile(path.join(root, name), 'utf8')).split('\n').length <= 9, name);
 });
 
@@ -79,3 +79,26 @@ test('retired host duplicate fails registry validation', async (t) => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /CONTRACT_ERROR\[L001_REGISTRY\]/u);
 });
+
+for (const [label, from, to] of [
+  ['without execution admission', 'COMPLETE atual', 'PASS narrado'],
+  ['without pending-operation guard', ' ou operação de slice pendente', ''],
+  ['with inverted slice pending guard', 'ou operação de slice pendente', 'ou não houver operação de slice pendente'],
+  ['with recovery allowed before admission', 'não inicie nem retome QA', 'não inicie QA'],
+  ['without same-QA recovery', 'retome o handle existente antes de qualquer novo teste', 'inicie outro teste'],
+  ['without independent review', 'revisão estruturada', 'checagem livre'],
+  ['without verified closing readiness', 'exija AWAITING_HUMAN_CLOSE', 'confirme a geração do HTML'],
+  ['without explicit user authority', 'autorizou explicitamente', 'sugeriu'],
+  ['without read-only checks before both branches', ' e confirme, por leitura, SPEC ativa e ready, COMPLETE atual e nenhuma operação pendente conhecida', ''],
+  ['without publisher recheck', 'O CLOSE autorizado ainda passa pelas verificações do publicador.', ''],
+  ['without isolated review host', 'host isolado autorizado', 'host normal'],
+  ['with implicit closing authority', 'sozinho não autoriza fechar', 'sozinho autoriza fechar'],
+]) {
+  test(`final QA rejects ${label}`, async (t) => {
+    const root = await fixture(t);
+    await change(root, 'execution-final-qa.md', text => text.replace(from, to));
+    const result = check(root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /CONTRACT_ERROR\[L021_FINAL_QA\]/u);
+  });
+}

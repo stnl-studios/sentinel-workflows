@@ -6,7 +6,7 @@ Copie [`execution-continue.md`](../templates/prompts/execution-continue.md) no c
 
 1. **Planejamento:** prepare SPEC, Plan e Tasks e pare para aprovação.
 2. **Slices:** um coordenador avança por todas as slices aprovadas. Cada etapa nova de execução, validação independente ou correção admitida usa um agente limpo, com apenas o escopo e a evidência pertinentes. Se já existir uma operação pendente, respeite sua identidade e recupere o handle em vez de abrir outra. Registre o último PASS formal e a confirmação de `COMPLETE`. Se o Runbook estiver no plano, pare aqui, sem rodá-lo nesse chat.
-3. **Runbook:** abra um chat novo e envie `continue` com `SPEC_PATH={{SPEC_PATH}}`. O coordenador lê o estado salvo e inicia só os testes finais autorizados, sem pedir outro comando. Não relance slices concluídas nem repita testes com evidência válida. Sem PASS final ou com operação pendente, ainda não inicie os testes finais. Gerar o HTML não é executar testes; caso obrigatório que não rodou permanece pendente.
+3. **Runbook:** abra um chat novo e cole [execution-final-qa.md](../templates/prompts/execution-final-qa.md) com o mesmo `SPEC_PATH`. O coordenador lê o estado salvo e inicia só os testes finais autorizados, sem pedir outro comando. Não relance slices concluídas nem repita testes com evidência válida. Sem PASS final ou com operação pendente, ainda não inicie os testes finais. Gerar o HTML não é executar testes; caso obrigatório que não rodou permanece pendente.
 
 ## Distinção de RESUME
 
@@ -38,4 +38,8 @@ No HTML do Runbook, **Import results JSON** importa resultados para os cenários
 
 ### Revisão depois do QA final
 
-Quando o fluxo aprovado exigir Runbook, não ofereça CLOSE só porque o HTML foi gerado. Com os cenários obrigatórios comprovados, use a etapa de revisão estruturada da skill do Runbook: um parecer independente e somente leitura por repo alterado, no diff exato. Não rode `/review` em paralelo e não repita uma revisão válida. Se a revisão ou o ambiente não puder ser comprovado, mostre o bloqueio. Com tudo pronto, peça a decisão explícita de CLOSE, sem fechar automaticamente.
+Quando o fluxo aprovado exigir Runbook, não ofereça CLOSE só porque o HTML foi gerado. Com os cenários obrigatórios comprovados, use a etapa de revisão estruturada da skill do Runbook: um parecer independente e somente leitura por repo alterado, no diff exato. Não rode `/review` em paralelo e não repita uma revisão válida. Se a revisão ou o ambiente não puder ser comprovado, mostre o bloqueio. Com `AWAITING_HUMAN_CLOSE`, SPEC ativa e ready, `COMPLETE` atual e sem operação pendente conhecida, peça a decisão explícita de CLOSE. Se o usuário já autorizou o CLOSE para essa SPEC e esse pedido de QA, só use essa decisão depois de comprovar todas as condições do usuário. O publicador ainda confere seus próprios bloqueios durante o CLOSE autorizado; não faça uma publicação só pra verificar. O prompt de QA não autoriza CLOSE por si só.
+
+Se quiser autorizar o fechamento já no pedido de QA, acrescente ao prompt: “Autorizo o CLOSE desta SPEC somente se todos os testes obrigatórios passarem e a revisão estiver sem pendências.” Se a autorização ou qualquer prova faltar, não feche.
+
+**Pré-requisito da revisão estruturada:** use o executável e o perfil isolado, autenticado e autorizado para revisão, já configurados. Se o agente ainda não os conhece, informe no chat de QA os caminhos absolutos do executável e do perfil isolado (não envie credenciais). A sessão comum do Codex ou do Claude Code não substitui esse perfil. Sem um perfil autorizado, o agente registra o bloqueio da revisão e mantém a SPEC aberta, sem mexer na instalação.
