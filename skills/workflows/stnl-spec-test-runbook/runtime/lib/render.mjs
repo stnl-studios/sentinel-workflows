@@ -594,7 +594,7 @@ function finalQaSection(report, locale, messages) {
     MISSING_SCENARIO_BINDING: pt ? "Cenário não ligado ao critério aprovado" : "Scenario is not linked to its approved criterion",
   };
   const verdict = report.verdict === "unresolved" ? labels.unresolved : messages.statuses[report.verdict];
-  const rows = report.rows.map(row => `<li><strong>${escapeHtml(row.scenario)}</strong> · ${row.required ? labels.required : labels.extra} · ${messages.statuses[row.outcome]} · ${escapeHtml(row.evidence ?? reasons[row.reason] ?? row.reason ?? "")}${row.testedWork ? ` · <code>${escapeHtml(row.testedWork.map(work => work.revision).join(", "))}</code>` : ""}</li>`).join("");
+  const rows = report.rows.map(row => `<li><strong>${escapeHtml(row.scenario)}</strong> · ${row.required ? labels.required : labels.extra} · ${messages.statuses[row.outcome]} · ${escapeHtml([row.evidence, reasons[row.reason] ?? row.reason].filter(Boolean).join(" · "))}${row.testedWork ? ` · <code>${escapeHtml(row.testedWork.map(work => work.revision).join(", "))}</code>` : ""}</li>`).join("");
   return `<section id="final-qa" class="content-section" aria-labelledby="final-qa-title"><h2 id="final-qa-title">${labels.title}</h2><p><strong data-final-qa-verdict="${escapeHtml(report.verdict)}">${verdict}</strong></p>${rows ? `<ul>${rows}</ul>` : `<p>${labels.noProof}</p>`}</section>`;
 }
 
