@@ -10,6 +10,8 @@ import path from 'node:path';
 import { readTestedRevision } from './tested-revision.mjs';
 import { deriveFinalQaSuccessor, deriveRepairSuccessor, readRejectedRepairArtifacts } from '../final-qa-successor.mjs';
 import { readFinalQaCompanions } from '../final-qa-repository-contract.mjs';
+import { resolveFinalQaSelectors } from '../final-qa-selectors.mjs';
+import { byteQaFilename, byteQaSelector, readByteQa } from '../final-qa-byte-equality.mjs';
 import { observeFinalQaCompanions } from '../final-qa-repositories.mjs';
 
 export async function readCurrentFinalQaReport(specPath, report, { includeReviewWitness = false } = {}) {
@@ -24,6 +26,10 @@ export async function readCurrentFinalQaReport(specPath, report, { includeReview
     .filter(line => line.startsWith('- Final QA: '))
     .map(line => parseCurrentJson(line.slice('- Final QA: '.length)));
   const repairSources = approved.filter(item => Array.isArray(item.repairFiles) && item.repairFiles.length);
+  const builtins = new Map(approved.some(item => Object.hasOwn(item, 'builtin'))
+    ? resolveFinalQaSelectors(preparation).filter(item => item.builtin).map(row => [row.item.scenario, byteQaSelector(row)])
+    : []);
+
   const observed = [...image.observedByDelivery].map(([id, value]) => [id, currentEvidenceValueSha256(value.manifest)]);
   const roots = await resolveExecutionFilesystemRoots(executionWorkspaceFromContext(image.context));
   const revision = await readTestedRevision(roots.productRoot);
@@ -37,14 +43,23 @@ export async function readCurrentFinalQaReport(specPath, report, { includeReview
   for (const item of approved) {
     const { scenario, criterion } = item;
     if (!/^TR-[0-9]{3,}$/u.test(scenario)) return { checks: [] };
-    const rows = report.checks.filter(row => row.scenario === scenario && row.criterion === criterion);
+    const rows = report.checks.filter(row => row?.scenario === scenario);
     const row = rows[0];
-    const current = rows.length === 1 && Array.isArray(row.testedWork) && row.testedWork.length===declarations.length+1
+    const current = rows.length === 1 && row.criterion === criterion && Array.isArray(row.testedWork) && row.testedWork.length===declarations.length+1
       && observed.length && canonicalJson(row.testedWork[0]) === canonicalJson(expectedPrimary);
     if (!current) return { checks: [] };
     const companions=row.testedWork.slice(1);
     if(testedCompanions===null)testedCompanions=companions;
     if(canonicalJson(companions)!==canonicalJson(testedCompanions))return {checks:[]};
+    if (builtins.has(scenario)) {
+      const verified = await readByteQa({ directory: path.join(roots.materialRoot, 'final-qa-v1'), image, activation,
+        work: row.testedWork, selector: builtins.get(scenario) }, repairSources);
+      const sameObservation = row.status === verified.status && row.exit === verified.exit
+        && row.receiptSha256 === verified.receiptSha256 && row.sourceReceiptSha256 === verified.sourceReceiptSha256;
+      checks.push(sameObservation ? { ...verified, scenario, criterion, testedWork: row.testedWork }
+        : { scenario, criterion, testedWork: row.testedWork, reason: 'STALE_OR_MISMATCHED_RESULT' });
+      continue;
+    }
     if (row.status === 'observed' || row.status === 'failed') {
       try {
         const directory = path.join(roots.materialRoot, 'final-qa-v1');
@@ -75,6 +90,12 @@ export async function readCurrentFinalQaReport(specPath, report, { includeReview
   if(declarations.length&&(!authenticatedCompanions
     ||!await observeFinalQaCompanions(roots.productRoot,declarations,approvedWork,testedCompanions??[],readTestedRevision)))
     return {checks:[]};
+  if(builtins.size){
+    const current=await captureCurrentExecution(specPath);
+    const fresh=[...current.observedByDelivery].map(([id,value])=>[id,currentEvidenceValueSha256(value.manifest)]);
+    if(current.inspection.state!=='COMPLETE'||!Buffer.from(current.activationBytes).equals(Buffer.from(image.activationBytes))
+      ||canonicalJson(fresh)!==canonicalJson(observed))return {checks:[]};
+  }
   const companionReviews=includeReviewWitness&&testedCompanions?.map(({repository,reviewBase,changes})=>({repository,base:reviewBase,changes}));
   return await readTestedRevision(roots.productRoot) === revision
     ? { checks, ...(includeReviewWitness ? { reviewWitness: image.reviewWitness, reviewMaterialRoot: roots.materialRoot,
@@ -123,6 +144,30 @@ export async function readSettledRepairArtifacts(namespace, names, image) {
   return null;
 }
 
+// Identify only the original typed receipts carried into the terminal archive.
+// Acceptance and review are checked separately by the normal CLOSE gate.
+export async function readByteQaArchiveDigests(directory, image) {
+  const preparation = parseCurrentJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
+  if (!preparation.normativeProjection.global.risks.split(/\r?\n/u)
+      .some(line => line.startsWith('- Final QA: ') && Object.hasOwn(parseCurrentJson(line.slice(12)), 'builtin'))) return new Map();
+  const cases = resolveFinalQaSelectors(preparation);
+  if (readFinalQaCompanions(preparation).length || image.inspection.state !== 'COMPLETE') return null;
+  const activation = parseCurrentJson(Buffer.from(image.activationBytes).toString('utf8'));
+  const repository = image.context.productRoot, revision = await readTestedRevision(repository);
+  if (revision === null) return null;
+  const inputs = [...image.observedByDelivery].map(([id, value]) => [id, currentEvidenceValueSha256(value.manifest)]);
+  const work = [{ repository, revision, approvedWork: activation.normativeSha256, inputs }];
+  const repairSources = cases.filter(row => row.repairDeclared).map(row => row.item);
+  const digests = new Map();
+  for (const row of cases.filter(row => row.builtin)) {
+    const selector = byteQaSelector(row);
+    const found = await readByteQa({ directory, image, activation, work, selector }, repairSources);
+    if (!['observed', 'reused'].includes(found.status)) return null;
+    digests.set(byteQaFilename(selector.scenario), found.sourceReceiptSha256 ?? found.receiptSha256);
+  }
+  return await readTestedRevision(repository) === revision ? digests : null;
+}
+
 const outcomes = new Set(['passed', 'failed', 'skipped', 'blocked', 'not_run']);
 
 export function summarizeFinalQa(cases, observations) {
@@ -148,6 +193,7 @@ export function summarizeFinalQa(cases, observations) {
         return { ...base, outcome: 'blocked', reason: 'MISSING_EVIDENCE' };
       }
       return { ...base, outcome: result.outcome, evidence: result.evidence, testedWork,
+        ...(result.provenance === 'reused' ? { provenance: 'reused' } : {}),
         ...(result.outcome === 'failed' && result.reason ? { reason: result.reason } : {}) };
     }
     return {
@@ -185,10 +231,11 @@ export async function projectFinalQa(manifest, readReport, readManualEvidence) {
     }
     if (check.status === 'failed') {
       outcomes.push({ ...base, outcome: 'failed', evidence: check.receiptSha256 });
-    } else if (check.status === 'observed') {
+    } else if (check.status === 'observed' || check.status === 'reused') {
       outcomes.push(draft && ['passed', 'failed'].includes(draft.outcome)
           && typeof check.receiptSha256 === 'string' && draft.receipt_sha256 === check.receiptSha256
         ? { ...base, outcome: draft.outcome, evidence: check.receiptSha256,
+          ...(check.status === 'reused' ? { provenance: 'reused' } : {}),
           ...(draft.outcome === 'failed' ? { reason: draft.reason } : {}) }
         : { ...base, outcome: 'blocked', reason: 'UNREVIEWED_OBSERVATION' });
     } else if (check.reason === 'MANUAL_QA_REQUIRED') {

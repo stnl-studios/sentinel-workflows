@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {byteQaFilename,byteQaSelector,observeByteQa,readByteQa} from './final-qa-byte-equality.mjs';
 import {resolveFinalQaSelectors} from './final-qa-selectors.mjs';
 import {readFinalQaCompanions} from './final-qa-repository-contract.mjs';
 import {captureFinalQaCompanions,restrictFinalQaVerification} from './final-qa-repositories.mjs';
@@ -28,7 +29,7 @@ import {assertCompletedRunnerReceipt} from './runner-verification.mjs';
 import {executeRunnerVerification,verificationCommand} from './runner-verification.mjs';
 import {continueFinalQaCheck} from './final-qa-receipt.mjs';
 import {deriveFinalQaSuccessor} from './final-qa-successor.mjs';
-import {withExecutionPublicationLock,assertNoPendingExecutionPublication,readOwnedFile,writeNew,persistAllocation,captureExecutionTree,
+import {withExecutionPublicationLock,assertNoPendingExecutionPublication,readOwnedFile,readBoundedOwnedFile,writeNew,persistAllocation,captureExecutionTree,
   reserveCurrentExecutionOperation,publishCurrentExecutionOperation,abortCurrentExecutionOperation,copyCurrentCandidateTree,
   recoverCurrentExecutionOperation,restorePreActivationExecutionOperation,withCurrentNativeBindRecovery,finishCurrentExecutionCleanup,syncLockParent,publishExecutionUpdate,recoverDocumentaryResumptionPublication,lifecycleCommonLeaseBinding,withLifecycleRecoveryPublicationLock,assertExecutionPublicationLock} from './execution-publication.mjs';
 import {resolveExecutionFilesystemRoots,resolveExecutionFilesystemContext,ensureExecutionMaterialRoot,hasUntrustedGitAuthorityOverride,validateCurrentOperationAllocationBinding} from './execution-publication.mjs';
@@ -3525,7 +3526,8 @@ function validFinalQaRepairPath(file) {
 }
 function approvedFinalQaCases(image) {
   const preparation=parseCurrentJson(Buffer.from(image.files.get('approved-preparation.json')).toString('utf8'));
-  return resolveFinalQaSelectors(preparation).map(({item,member,delivery,repairDeclared,manual})=>{
+  return resolveFinalQaSelectors(preparation).map(({item,member,delivery,repairDeclared,manual,builtin})=>{
+    if(builtin)return {...byteQaSelector({item,member}),byteQa:true};
     if(manual)return {scenario:item.scenario,criterion:item.criterion,manual:true};
     const {resolved,areas,inputs}=verifyWorkObservation('initial-implementation',{context:image.context,delivery,slice:member.slice});
     const observed=image.observedByDelivery.get(member.deliveryId)?.manifest.entries??[];
@@ -3549,6 +3551,20 @@ function approvedFinalQaCases(image) {
   });
 }
 
+// A typed original must be established on the first stable QA basis.
+async function mayObserveOriginalByteQa(location,directory,work){
+  const names=await fs.readdir(location.namespace);
+  if(names.some(name=>/^(?:final-qa-(?:repair|review)-|\.sentinel-repair-)/u.test(name)))return false;
+  for(const name of await fs.readdir(directory)){
+    if(/^TR-[0-9]{3,}\.bytes\.json$/u.test(name))continue;
+    if(!/^TR-[0-9]{3,}\.json$/u.test(name))return false;
+    const prior=parseCurrentJson((await readBoundedOwnedFile(path.join(directory,name),4*1024*1024)).bytes.toString('utf8'));
+    const binding=prior.executionContext?.invocation?.binding;
+    if(prior.format!=='stnl-runner-execution-v2'||prior.status!=='completed'
+      ||binding?.purpose!=='approved-final-qa'||binding.scenario+'.json'!==name||!same(binding.testedWork,work))return false;
+  }
+  return true;
+}
 // Final QA is a separate continuation of the completed approved plan. It
 // selects only existing reviewed checks, not commands from the caller/Runbook.
 export async function continueFinalQa(specPath,{readOnly=false}={}) {
@@ -3574,7 +3590,8 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
   const directory=path.join(location.namespace,'final-qa-v1');
   if(!readOnly) {try {await fs.mkdir(directory,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}}
   const directoryIdentity=await maybe(directory)?identity(await realDirectory(directory)):null;
-  const testedWork=readOnly?(pinned??await finalQaTestedWork(image)):null;
+  const hasByteQa=cases.some(item=>item.byteQa);
+  const testedWork=readOnly||hasByteQa?(pinned??await finalQaTestedWork(image)):null;
   const results=[];
   for(const item of cases){
     const {scenario,criterion}=item;
@@ -3582,6 +3599,41 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
     if(item.manual){results.push({scenario,criterion,status:'pending',reason:'MANUAL_QA_REQUIRED',...(readOnly?{testedWork}:{})});continue;}
     if(readOnly&&!directoryIdentity){results.push({scenario,criterion,status:'pending',reason:'FINAL_QA_NOT_RUN',testedWork});continue;}
     const work=testedWork??pinned??await finalQaTestedWork(image);
+    if(item.byteQa){
+      const selector=byteQaSelector({item,member:item});
+      const args={directory,image,activation:image.activation,work,selector};
+      let result=await readByteQa(args,repairSources);
+      if(!readOnly&&result.reason==='FINAL_QA_NOT_RUN'){
+        result=await withExecutionPublicationLock(workspace,async()=>{
+          const assertCurrent=async()=>{
+            await assertNoPendingExecutionPublication(workspace);
+            const active=await quiet(specPath);
+            const found=await namespaceFor(active.context,{filesystemContext:location.filesystemContext});
+            if(!same(found.filesystemBinding,location.filesystemBinding)
+              ||!same(identity(await realDirectory(directory)),directoryIdentity)
+              ||active.inspection.state!=='COMPLETE'||active.activation.activeAttempt!==null
+              ||!same(active.activationBytes,image.activationBytes)||!same(await finalQaTestedWork(active),work))
+              fail('EVIDENCE_STALE','Final QA byte input changed');
+          };
+          try{
+            await assertCurrent();
+            const latest=await readByteQa(args,repairSources);
+            if(latest.reason!=='FINAL_QA_NOT_RUN')return latest;
+            if(!await mayObserveOriginalByteQa(location,directory,work))
+              return {status:'pending',reason:'FINAL_QA_BYTE_ORIGINAL_REQUIRED'};
+            const observation=await observeByteQa(args);
+            if(!observation||json(observation).length>4*1024*1024)return {status:'pending',reason:'FINAL_QA_BYTE_INPUT_UNPROVEN'};
+            await assertCurrent();
+            if(!await mayObserveOriginalByteQa(location,directory,work))
+              return {status:'pending',reason:'FINAL_QA_BYTE_ORIGINAL_REQUIRED'};
+            await put(path.join(directory,byteQaFilename(scenario)),observation);
+            return readByteQa(args,repairSources);
+          }catch{return {status:'pending',reason:'FINAL_QA_BYTE_INPUT_UNPROVEN'};}
+        });
+      }
+      results.push({scenario,criterion,...result,testedWork:work});
+      continue;
+    }
     if(multi){
       try{verification=await restrictFinalQaVerification({verification,primary:image.context.productRoot,
         entries:image.observedByDelivery.get(item.deliveryId)?.manifest.entries??[],companions:work.slice(1),nodeExecutable:process.execPath});}
@@ -3627,7 +3679,7 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
       testedWork:result.observation.executionContext.invocation.binding.testedWork,
       ...(readOnly?{receiptSha256:currentEvidenceValueSha256(result.observation)}:{})});
   }
-  if(readOnly){
+  if(readOnly||hasByteQa){
     const current=await quiet(specPath);
     const found=await namespaceFor(current.context,{filesystemContext:location.filesystemContext});
     let currentWork;
@@ -3637,7 +3689,7 @@ export async function continueFinalQa(specPath,{readOnly=false}={}) {
       ||!same(currentWork,testedWork))
       return {state:'QA_UNRESOLVED',reason:'FINAL_QA_WORK_CHANGED',checks:[]};
   }
-  return {...(readOnly?{format:'stnl-final-qa-report-v1'}:{}),state:results.some(result=>result.status!=='observed')?'QA_UNRESOLVED':'QA_OBSERVED',checks:results};
+  return {...(readOnly?{format:'stnl-final-qa-report-v1'}:{}),state:results.some(result=>!['observed','reused'].includes(result.status))?'QA_UNRESOLVED':'QA_OBSERVED',checks:results};
 }
 
 // Read-only source for a later repair decision. A nonzero exit proves an

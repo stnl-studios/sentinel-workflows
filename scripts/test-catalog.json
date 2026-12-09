@@ -67,6 +67,7 @@
     "scripts/test-execution-contract.mjs",
     "scripts/test-execution-filesystem-context.mjs",
     "scripts/test-external-sql-check.mjs",
+    "scripts/test-final-qa-byte-equality.mjs",
     "scripts/test-final-qa-selector-contract.mjs",
     "scripts/test-launcher-contract.mjs",
     "scripts/test-lifecycle-close-current.mjs",

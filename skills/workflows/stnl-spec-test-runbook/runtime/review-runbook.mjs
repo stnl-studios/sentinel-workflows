@@ -10,7 +10,7 @@ import { reviewCurrentRunbook } from './lib/native-review.mjs';
 import { readBoundReviewPacket, materializeBoundReviewTarget, verifyBoundReviewFiles } from './lib/review-target.mjs';
 import { describeStructuredReviewHost, checkStructuredReviewLogin, runStructuredReviewHost } from './lib/structured-review-host.mjs';
 
-export { readSettledRepairArtifacts } from './lib/final-outcomes.mjs';
+export { readSettledRepairArtifacts, readByteQaArchiveDigests } from './lib/final-outcomes.mjs';
 
 const pending=reason=>({state:'NATIVE_REVIEW_PENDING',reason,reviews:[]});
 const safeDirectory=async directory=>{

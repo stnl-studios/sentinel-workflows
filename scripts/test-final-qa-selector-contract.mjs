@@ -32,7 +32,7 @@ test('unknown selectors and duplicate case identifiers are distinct errors',()=>
 test('all distributed selector consumers share the same admission contract',async()=>{
  const root=new URL('../skills/workflows/',import.meta.url);
  const bytes=await fs.readFile(new URL('stnl-execution-planner/runtime/final-qa-selectors.mjs',root));
- for(const name of ['stnl-plan-reviewer','stnl-slice-executor','stnl-slice-quality-manager'])
+ for(const name of ['stnl-plan-reviewer','stnl-slice-executor','stnl-slice-quality-manager','stnl-spec-test-runbook'])
   assert.deepEqual(await fs.readFile(new URL(name+'/runtime/final-qa-selectors.mjs',root)),bytes);
 });
 
@@ -71,4 +71,22 @@ test('approved companion parser and evidence readers remain identical in their d
   const source=await fs.readFile(new URL(reader+file,root));
   for(const skill of skills)assert.deepEqual(await fs.readFile(new URL(skill+'/runtime/'+file,root)),source);
  }
+});
+
+test('built-in equality has two exact product operands and owns an approved criterion',()=>{
+ const {check,...args}=row();
+ const builtin={...args,builtin:'bytes-equal-v1',files:['src/first.json','dist/second.json']};
+ assert.equal(resolveFinalQaSelectors(fixture([builtin]))[0].builtin,true);
+ for(const files of [['../outside','dist/second.json'],['src/../outside','dist/second.json'],
+  ['src/first.json','SRC/First.json'],['/root/first.json','dist/second.json'],['src/*.json','dist/second.json'],
+  ['src/first.json'],['src/first.json','dist/second.json','dist/third.json']])
+  assert.throws(()=>resolveFinalQaSelectors(fixture([{...builtin,files}])),{reasonCode:'FINAL_QA_SELECTOR_INVALID'});
+ for(const extra of [{builtin:'unrecognized'},{repairFiles:['src/first.json']},{check},{manual:true}])
+  assert.throws(()=>resolveFinalQaSelectors(fixture([{...builtin,...extra}])),{reasonCode:'FINAL_QA_SELECTOR_INVALID'});
+ assert.throws(()=>resolveFinalQaSelectors(fixture([{...builtin,criterion:'AC-002'}])),{reasonCode:'FINAL_QA_CRITERION_UNOWNED'});
+ assert.throws(()=>resolveFinalQaSelectors(fixture([builtin,{...builtin,scenario:'TR-004',files:builtin.files.slice().reverse()}])),
+  {reasonCode:'FINAL_QA_SELECTOR_DUPLICATE'});
+ const companion=fixture([builtin]);
+ companion.normativeProjection.global.risks+='\n- Final QA companion: '+JSON.stringify({directory:'producer',base:'b'.repeat(40),paths:['contract.json']});
+ assert.throws(()=>resolveFinalQaSelectors(companion),{reasonCode:'FINAL_QA_REPOSITORY_INVALID'});
 });
