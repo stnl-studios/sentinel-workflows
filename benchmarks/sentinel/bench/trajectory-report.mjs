@@ -4,7 +4,7 @@ import path from 'node:path';
 const hash=value=>typeof value==='string'&&/^(?:sha256:)?[a-f0-9]{64}$/.test(value);
 const evidenceKey=d=>`${d.deliveryId}/${String(d.evidenceSha256).replace(/^sha256:/,'')}`;
 const passEntries=a=>['deliveries','completed'].flatMap(k=>current(a)?.[k]??[]).filter(d=>d?.formalStatus==='PASS'&&hash(d.evidenceSha256));
-function canonicalSpec(value){if(typeof value!=='string'||!path.isAbsolute(value)||path.normalize(value)!==value)return null;return path.basename(value)==='feature_spec.md'?path.dirname(value):value;}
+export function canonicalSpec(value){if(typeof value!=='string'||!path.isAbsolute(value)||path.normalize(value)!==value)return null;return path.basename(value)==='feature_spec.md'?path.dirname(value):value;}
 const current=a=>a?.current?.exitCode===0?a.current.output:null;
 function changed(before,after){
  if(!before||!after||typeof before!=='object'||typeof after!=='object'||Array.isArray(before)||Array.isArray(after))return null;

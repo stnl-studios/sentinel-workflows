@@ -82,6 +82,35 @@ export function renderReport(campaign){
   }
   lines.push('','Contagem de respostas vinculadas ao turno, não cobrança. Uma espera registrada não é tentativa de correção. Custos sem vínculo verificável ficam sem dado.');
  }
+ const correctionRows=(campaign.results??[]).flatMap(row=>(row.correctionTimeline?.rows??[])
+  .filter(step=>step.kind!=='provider-cycle').map(step=>({row,step})));
+ if(correctionRows.length){
+  const kinds={'native-rejection':'Check rejeitado','same-attempt-wait':'Espera na mesma tentativa',
+   'wait-observed':'Espera sem vínculo comprovado','settlement-dispatched':'Encaminhamento de resultado',
+   'findings-application':'Aplicação de correção','recovery-dispatched':'Retomada despachada','formal-pass-observed':'PASS formal novo'};
+  lines.push('','### Linha do tempo das correções','',
+   '| Caso / repetição | Etapa / fatia | Observação | Evidência | Tempo observado (ms) | Tokens do turno |',
+   '|---|---|---|---|---:|---:|');
+  for(const {row,step} of correctionRows){
+   const codes=(step.rejections??[]).map(r=>r.code).filter(Boolean);
+   const conflicts=(step.cycleGaps??[]).filter(g=>/^CONFLICTING_/.test(g.code)).map(g=>g.code);
+   const why=[step.formalEvidence?.evidenceSha256,...codes,...new Set(conflicts)].filter(Boolean).join(', ');
+   const tokens=step.observedUsage;
+   lines.push(`| ${label(row.caseId)} / ${label(row.repetition)} | ${label(step.stage??'—')} / ${label(step.slice??'—')} | ${label(kinds[step.kind]??step.kind)} | ${label(why||'—')} | ${known(step.durationMs)?step.durationMs:'sem dado'} | ${known(tokens?.value)?tokens.value+(tokens.completeness==='complete'?'':' + lacunas'):'sem dado'} |`);
+  }
+  lines.push('','Diagnóstico por turno. Espera e encaminhamento não contam como nova correção; os tempos não são somados e os tokens reportados não representam cobrança. Fim de turno não é PASS.');
+ }
+ const checkpointReads=(campaign.results??[]).flatMap(row=>(row.correctionTimeline?.checkpointReads??[]).map(read=>({row,read})));
+ if(checkpointReads.length){
+  lines.push('','### Leituras de checkpoint sem novo turno','',
+   '| Caso / repetição | Leitura | Resultado |',
+   '|---|---|---|');
+  for(const {row,read} of checkpointReads){
+   const action=read.action==='RECHECK_AUTHORITY'?'Reconsulta de estado':'Releitura de evidência';
+   lines.push(`| ${label(row.caseId)} / ${label(row.repetition)} | ${action} | ${label(read.outcome??'sem dado')} |`);
+  }
+  lines.push('','Essas leituras não são tentativas e não têm custo de turno atribuído.');
+ }
  const automatic=(campaign.results??[]).flatMap(row=>Array.isArray(row.automaticRecovery)?row.automaticRecovery:[]);
  if(automatic.length){
   const count=event=>automatic.filter(row=>row.event===event).length;

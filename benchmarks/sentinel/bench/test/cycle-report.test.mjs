@@ -16,3 +16,14 @@ test('partial zero reports kept without fabricated completeness',()=>{const c=cy
 test('missing/conflicting IDs rejected rather than guessed',()=>{const r=buildCycleReport({usage:{cycles:[cycle({threadId:null})]},events:[event('turn/started',start.at,{turnId:'other'}),{payload:{method:'turn/completed',params:{turnId:'x'}}}]});assert.equal(r.cycles.length,0);assert.equal(r.gaps.length,3);});
 test('CSV quotes punctuation/newlines and neutralizes spreadsheet formulas',()=>{const r=buildCycleReport({usage:{cycles:[cycle({caseId:'=SUM(A1)',stage:'quote,"line\nnext',role:'\t@formula',threadId:'-root'})]},events:[]});const csv=toCycleCsv(r);assert.match(csv,/\r\n'=SUM\(A1\),"quote,""line\nnext",'\t@formula,'-root/);assert.ok(csv.endsWith('\r\n'));assert.equal(toCycleCsv(buildCycleReport()).split('\r\n').length,2);});
 test('interrupted complete records remain partial cycle coverage',()=>{const interrupted={...end,payload:{...end.payload,params:{...end.payload.params,turn:{...end.payload.params.turn,status:'interrupted'}}}};const c=buildCycleReport({usage:{cycles:[cycle()]},events:[start,interrupted]}).cycles[0];assert.equal(c.reportedCompleteness,'complete');assert.equal(c.completeness,'partial');assert.ok(c.gaps.some(g=>g.code==='UNFINISHED_TURN_USAGE_MAY_BE_UNREPORTED'));});
+
+test('exact local response conflicts survive cycle aggregation without borrowing a sibling turn',()=>{
+ const current=cycle();
+ current.usage.totalTokens={value:0,knownResponses:1,missingResponses:1,complete:false};
+ const response={threadId:'root',turnId:'t1',responseId:'r',conflicts:['totalTokens']};
+ const r=buildCycleReport({usage:{cycles:[current,cycle({threadId:'other'})],responses:[response,response]},events:[start,end]});
+ const c=r.cycles.find(x=>x.threadId==='root');
+ assert.deepEqual(c.usage.totalTokens,{value:0,knownResponses:1,missingResponses:1,complete:false});
+ assert.deepEqual(c.gaps.filter(g=>g.code==='CONFLICTING_RESPONSE_USAGE'),[{code:'CONFLICTING_RESPONSE_USAGE',field:'totalTokens'}]);
+ assert.equal(r.cycles.find(x=>x.threadId==='other').gaps.some(g=>g.code==='CONFLICTING_RESPONSE_USAGE'),false);
+});
