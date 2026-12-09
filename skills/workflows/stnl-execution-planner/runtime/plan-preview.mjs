@@ -37,14 +37,13 @@ function render({captureSha256,artifacts}) {
  const field=key=>globalContext.split('\n').find(line=>line.startsWith(`- ${key}: `))?.slice(key.length+4)||absent;
  let flow=null, unverifiedFlow=false;
  try{flow=flowFrom(value(global,'Global Risks and Integration'));}catch{unverifiedFlow=true;}
- const cards=[...files.keys()].flatMap(name=>{
-  const slice=/^plans\/(slice-[0-9]{2,})\.md$/u.exec(name)?.[1];
-  if(!slice)return [];
+ const order=[...value(global,'Serial Slice Order').matchAll(/^[ \t]*\|[^\n]*\|[ \t]*(plans\/(slice-[0-9]{2,})\.md)[ \t]*\|[ \t]*$/gmu)];
+ const cards=order.map(([,name,slice])=>{
   const plan=files.get(name),detail=sections(plan),taskFile=`tasks/${slice}.md`,task=sections(files.get(taskFile));
   const title=plan.split(/\r?\n/u).find(line=>/^# Slice /u.test(line))?.slice(2)||slice;
   const deps=value(detail,'Dependencies').split('\n').map(line=>/^- (slice-[0-9]{2,})$/u.exec(line)?.[1]).filter(Boolean);
-  return [{slice,name,taskFile,title,detail,task,deps}];
- }).sort((a,b)=>Number(a.slice.slice(6))-Number(b.slice.slice(6)));
+  return {slice,name,taskFile,title,detail,task,deps};
+ });
  const known=new Set(cards.map(c=>c.slice));
  const graph=cards.map(c=>`<li><a href="#${c.slice}-scope">${escape(c.title)}</a><small>${c.deps.length?`Depende de: ${c.deps.map(dep=>known.has(dep)?`<a href="#${dep}-scope">${dep}</a>`:escape(dep)).join(', ')}`:'Sem dependência listada'}</small></li>`).join('');
  const details=cards.map(({slice,name,taskFile,title,detail,task,deps})=>`<details id="${slice}">
@@ -93,7 +92,10 @@ function render({captureSha256,artifacts}) {
 
 export async function createPlanPreview(options) {
  if(!capturePattern.test(options.captureSha256||'')) throw new Error('Expected exact capture SHA-256');
- return render(await inspectPreparationDraftForPreview(options));
+ const html=render(await inspectPreparationDraftForPreview(options));
+ if(Buffer.byteLength(html)>2*1024*1024)
+  throw Object.assign(new Error('Preview exceeds HTML byte limit'),{code:'PREVIEW_LIMIT'});
+ return html;
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
@@ -108,6 +110,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   process.stdout.write(await createPlanPreview(options));
  }catch(error){
   process.stderr.write(`Plan preview unavailable: ${error.message}\n`);
-  process.exitCode=1;
+  process.exitCode=error.code==='PREVIEW_LIMIT'?3:1;
  }
 }

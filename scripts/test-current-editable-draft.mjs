@@ -14,7 +14,7 @@ import {createPreparationDraft,capturePreparationDraft,revisePreparationDraft,ap
 import {createPlanPreview} from '../skills/workflows/stnl-execution-planner/runtime/plan-preview.mjs';
 import {READY_FIXTURE,copyTree} from '../skills/workflows/stnl-spec-lifecycle-manager/runtime/test/publisher-fixtures.mjs';
 const run=promisify(execFile);
-async function fixture(t,{form='standalone',single=false,specName='requirements.md'}={}){
+async function fixture(t,{form='standalone',single=false,specName='requirements.md',relabelFirst=false}={}){
  const root=await fs.mkdtemp(path.resolve('tmp/public current preparation '));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  await run('git',['-C',root,'init','-q']);await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
  const specPath=path.join(root,form==='lifecycle'?'docs/spec/feature_spec.md':'specs/pay/'+specName);
@@ -24,8 +24,10 @@ async function fixture(t,{form='standalone',single=false,specName='requirements.
  const draft=await preparePreparationCandidate({specPath,operation:'PLAN'}),candidateExecutionRoot=draft.candidateExecutionRoot;
  for(const [name,bytes] of initialArtifacts({form})){
   if(single&&name.includes('slice-02'))continue;
-  const target=path.join(candidateExecutionRoot,name);await fs.mkdir(path.dirname(target),{recursive:true});
+  const target=path.join(candidateExecutionRoot,relabelFirst?name.replaceAll('slice-01','slice-03'):name);await fs.mkdir(path.dirname(target),{recursive:true});
   let text=bytes.toString().replaceAll(REQUIREMENTS,draft.requirementsAuthority).replace(/^- Delivery ID: .+$/gmu,'- Delivery ID: runtime');
+  if(relabelFirst)text=text.replaceAll('slice-01','slice-03').replaceAll('01 - Foundation','03 - Foundation')
+    .replaceAll('Slice 01 Tasks','Slice 03 Tasks').replaceAll('- Slice: 01','- Slice: 03');
   if(single)text=text.split('\n').filter(line=>!line.includes('| 02 - Verification |')).join('\n')
     .replaceAll('contribution: partial | full owner: slice-02','contribution: complete | full owner: slice-01');
   await fs.writeFile(target,text);
@@ -87,6 +89,37 @@ test('offline visual preview binds its exact pre-approval capture and rejects an
  assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
 });
 
+test('preview uses the validated serial table order, not numeric slice order',async t=>{
+ const f=await fixture(t,{relabelFirst:true}),draft=await createPreparationDraft(f);
+ await fs.appendFile(path.join(draft.draftRoot,'plan.md'),'\n- Preview flow: invalid optional description\n');
+ const capture=await capturePreparationDraft(f);
+ const html=await createPlanPreview({...f,captureSha256:capture.captureSha256});
+ assert.match(html,/O fluxo de componentes registrado não pode ser exibido/u);
+ assert.match(html,/href="#slice-03-scope"[\s\S]*href="#slice-02-scope"/u);
+ assert.match(html,/Depende de: <a href="#slice-03-scope">slice-03<\/a>/u);
+});
+test('preview rejects same-content lifecycle aliases with the canonical documentary reader',async t=>{
+ const f=await fixture(t,{form:'lifecycle'});
+ await createPreparationDraft(f);
+ const capture=await capturePreparationDraft(f),options={...f,captureSha256:capture.captureSha256};
+ assert.ok(await createPlanPreview(options));
+ const document=path.join(path.dirname(f.specPath),'shared','requirements.md');
+ await fs.link(document,path.join(f.root,'hard-linked-requirements.md'));
+ await assert.rejects(createPlanPreview(options),{code:'UNSAFE_PATH'});
+});
+
+test('a large capture or editable source does not bypass the preview byte budget',async t=>{
+ const f=await fixture(t),draft=await createPreparationDraft(f);
+ const capture=await capturePreparationDraft(f),options={...f,captureSha256:capture.captureSha256};
+ const file=path.join(draft.draftRoot,'tasks.md'),original=await fs.readFile(file);
+ await fs.appendFile(file,'x'.repeat(512*1024));
+ await assert.rejects(createPlanPreview(options),{code:'PREVIEW_LIMIT'});
+ await fs.writeFile(file,original);
+ const saved=await fs.readFile(capture.snapshotPath);
+ await fs.chmod(capture.snapshotPath,0o644);
+ await fs.writeFile(capture.snapshotPath,Buffer.concat([saved,Buffer.alloc(512*1024,32)]));
+ await assert.rejects(createPlanPreview(options),{code:'PREVIEW_LIMIT'});
+});
 test('editable Plan and Tasks beside SPEC stay non-authoritative through approval and independent review consumes exact snapshot',async t=>{
  const f=await fixture(t),draft=await createPreparationDraft(f);
  assert.equal(draft.draftRoot,path.dirname(f.specPath));

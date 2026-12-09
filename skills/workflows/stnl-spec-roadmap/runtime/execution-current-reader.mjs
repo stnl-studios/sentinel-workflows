@@ -6,7 +6,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {resolveCurrentExecutionContext,projectCurrentRequirements,isIgnoredMetadata} from './execution-workspace.mjs';
-import {readOwnedFile} from './execution-publication.mjs';
+import {readOwnedFile,readBoundedOwnedFile} from './execution-publication.mjs';
 import {parseCurrentJson,validateCurrentActivation,validateCurrentCandidate,validateCurrentImage,resolveLogicalProductClaim,currentTerminalProjection,validateCurrentAbortDisposition,currentEvidenceLastAttempt} from './execution-current.mjs';
 import {validateCurrentPreparation} from './execution-preparation-current.mjs';
 import {inspectCurrentEvidence,inspectPostConversionEvidence,validateCurrentEvidenceCarriers,
@@ -20,8 +20,8 @@ function fail(code,reason,kind='integrity',artifact=null,field=null,reasonCode=n
   const error=new Error(reason); error.code=code;if(reasonCode!==null)error.reasonCode=reasonCode;
   error.diagnostics=[{kind,artifact,field,reason}]; throw error;
 }
-async function safeRead(file) {
-  try {return await readOwnedFile(file);}
+async function safeRead(file,maxBytes=Infinity) {
+  try {return Number.isFinite(maxBytes)?await readBoundedOwnedFile(file,maxBytes):await readOwnedFile(file);}
   catch (error) {
     if (error?.code==='EXECUTION_PUBLICATION_BLOCKED' || ['ELOOP','EMLINK'].includes(error?.code))
       fail('UNSAFE_PATH',`${file}: unsafe or unstable physical file`,'integrity',file);
@@ -64,10 +64,13 @@ async function physicalBoundaries(context) {
   }
   return captured;
 }
-async function capturedDocuments(workspace) {
+async function capturedDocuments(workspace,{maxBytes=Infinity,maxEntries=Infinity}={}) {
+  let remaining=maxBytes;
   const entries=new Map(), signatures=new Map();
   const add=async file=>{
-    const captured=await safeRead(file);
+    if(entries.size>=maxEntries)throw Object.assign(new Error('Preview documentary inventory exceeds entry limit'),{code:'PREVIEW_LIMIT'});
+    const captured=await safeRead(file,remaining);
+    remaining-=captured.bytes.length;
     entries.set(file,captured.bytes);
     signatures.set(file,{identity:captured.identity,sha256:digest(captured.bytes),mode:captured.mode});
   };
@@ -92,8 +95,8 @@ async function capturedDocuments(workspace) {
   }
   return {entries,signatures,sharedNames,sharedIdentity};
 }
-async function compareDocuments(workspace,before) {
-  const after=await capturedDocuments(workspace);
+async function compareDocuments(workspace,before,limits) {
+  const after=await capturedDocuments(workspace,limits);
   if (!equal(before.sharedNames,after.sharedNames) || !equal(before.sharedIdentity,after.sharedIdentity)
     || before.entries.size!==after.entries.size)
     fail('REQUIREMENTS_CHANGED','documentary inventory changed during inspection','integrity',workspace.authorityPath);
@@ -102,6 +105,17 @@ async function compareDocuments(workspace,before) {
     if (!current?.equals(bytes) || !equal(before.signatures.get(file),after.signatures.get(file)))
       fail('REQUIREMENTS_CHANGED',`document changed during inspection: ${file}`,'integrity',file);
   }
+}
+// Use the same owned documentary reader as capture without inspecting execution.
+export async function inspectCurrentDocumentaryAuthority(specPath,limits,filesystemContext=null) {
+  const {workspace,context}=await resolveCurrentExecutionContext(specPath,{filesystemContext});
+  const boundaries=await physicalBoundaries(context);
+  const before=await capturedDocuments(workspace,limits);
+  const projected=projectCurrentRequirements({workspace,files:before.entries});
+  await compareDocuments(workspace,before,limits);
+  if(!equal(boundaries,await physicalBoundaries(context)))
+    fail('REQUIREMENTS_CHANGED','documentary physical boundaries changed during inspection');
+  return projected;
 }
 function activationFormat(bytes) {
   let value;

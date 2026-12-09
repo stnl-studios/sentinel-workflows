@@ -53,6 +53,13 @@ async function readFileWithLinks(file, links, maxBytes=Infinity) {
   } finally { await handle.close(); }
 }
 export async function readOwnedFile(file) { return readFileWithLinks(file, [1]); }
+// Opt-in read cap for portable views; normal publication reads are unchanged.
+export async function readBoundedOwnedFile(file, maxBytes) {
+  const observed = await fs.lstat(file);
+  if (observed.size > maxBytes) throw Object.assign(new Error('Preview input exceeds byte limit'),{code:'PREVIEW_LIMIT'});
+  const result = await readFileWithLinks(file, [1], observed.size);
+  return {...result,bytes:Buffer.from(result.bytes)};
+}
 // The same physical owner binding is consumed by the operational controller
 // and lifecycle's read-only retirement inventory. This proves identity only;
 // terminality and dispensability remain the consuming producer's obligation.
@@ -1621,19 +1628,25 @@ async function withPublicationLease(lease, action) {
   return result;
 }
 
-export async function captureExecutionTree(root) {
+export async function captureExecutionTree(root, {maxBytes = Infinity, maxEntries = Infinity} = {}) {
   await ancestry(root);
   const metadata = await stat(root);
   if (!metadata) return null;
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) fail('execution tree is not a real directory');
   const files = [];
+  let remaining = maxBytes;
   async function walk(directory, prefix = '') {
     for (const entry of (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+      if(files.length>=maxEntries)throw Object.assign(new Error('Preview inventory exceeds entry limit'),{code:'PREVIEW_LIMIT'});
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const target = path.join(directory, entry.name); const item = await fs.lstat(target);
       if (item.isSymbolicLink()) fail(`symlink in execution tree: ${relative}`);
       if (item.isDirectory()) { files.push({ path: relative, type: 'directory' }); await walk(target, relative); }
-      else { const captured = await readOwnedFile(target); files.push({ path: relative, type: 'file', sha256: digest(captured.bytes), mode: captured.mode }); }
+      else {
+        const captured = Number.isFinite(remaining)?await readBoundedOwnedFile(target,remaining):await readOwnedFile(target);
+        remaining-=captured.bytes.length;
+        files.push({ path: relative, type: 'file', sha256: digest(captured.bytes), mode: captured.mode });
+      }
     }
   }
   await walk(root);
