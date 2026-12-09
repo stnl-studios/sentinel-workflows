@@ -37,8 +37,11 @@ function render({captureSha256,artifacts}) {
  const field=key=>globalContext.split('\n').find(line=>line.startsWith(`- ${key}: `))?.slice(key.length+4)||absent;
  let flow=null, unverifiedFlow=false;
  try{flow=flowFrom(value(global,'Global Risks and Integration'));}catch{unverifiedFlow=true;}
- const order=[...value(global,'Serial Slice Order').matchAll(/^[ \t]*\|[^\n]*\|[ \t]*(plans\/(slice-[0-9]{2,})\.md)[ \t]*\|[ \t]*$/gmu)];
- const cards=order.map(([,name,slice])=>{
+ const order=(global.get('Serial Slice Order')||'').split('\n').slice(2).map(line=>
+  line.trim().slice(1,-1).split('|').at(-1).trim());
+ const cards=order.map(name=>{
+  const slice=/^plans\/(slice-[0-9]{2,})\.md$/u.exec(name)?.[1];
+  if(!slice||!files.has(name))throw new Error('Preview delivery differs from the captured plan table');
   const plan=files.get(name),detail=sections(plan),taskFile=`tasks/${slice}.md`,task=sections(files.get(taskFile));
   const title=plan.split(/\r?\n/u).find(line=>/^# Slice /u.test(line))?.slice(2)||slice;
   const deps=value(detail,'Dependencies').split('\n').map(line=>/^- (slice-[0-9]{2,})$/u.exec(line)?.[1]).filter(Boolean);

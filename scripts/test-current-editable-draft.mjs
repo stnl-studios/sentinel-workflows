@@ -91,7 +91,10 @@ test('offline visual preview binds its exact pre-approval capture and rejects an
 
 test('preview uses the validated serial table order, not numeric slice order',async t=>{
  const f=await fixture(t,{relabelFirst:true}),draft=await createPreparationDraft(f);
- await fs.appendFile(path.join(draft.draftRoot,'plan.md'),'\n- Preview flow: invalid optional description\n');
+ const plan=path.join(draft.draftRoot,'plan.md');
+ const original=await fs.readFile(plan,'utf8');
+ await fs.writeFile(plan,original.replace('| plans/slice-03.md |','|\u00a0plans/slice-03.md\u00a0|')+
+   '\n- Preview flow: invalid optional description\n');
  const capture=await capturePreparationDraft(f);
  const html=await createPlanPreview({...f,captureSha256:capture.captureSha256});
  assert.match(html,/O fluxo de componentes registrado não pode ser exibido/u);
@@ -115,6 +118,10 @@ test('a large capture or editable source does not bypass the preview byte budget
  await fs.appendFile(file,'x'.repeat(512*1024));
  await assert.rejects(createPlanPreview(options),{code:'PREVIEW_LIMIT'});
  await fs.writeFile(file,original);
+ const technical=path.join(f.candidateExecutionRoot,'tasks.md'),technicalOriginal=await fs.readFile(technical);
+ await fs.appendFile(technical,'y'.repeat(512*1024));
+ await assert.rejects(createPlanPreview(options),{code:'PREVIEW_LIMIT'});
+ await fs.writeFile(technical,technicalOriginal);
  const saved=await fs.readFile(capture.snapshotPath);
  await fs.chmod(capture.snapshotPath,0o644);
  await fs.writeFile(capture.snapshotPath,Buffer.concat([saved,Buffer.alloc(512*1024,32)]));

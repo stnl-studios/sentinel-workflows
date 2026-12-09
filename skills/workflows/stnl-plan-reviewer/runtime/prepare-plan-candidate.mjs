@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {resolveCurrentExecutionContext,resolveExecutionWorkspace} from './execution-workspace.mjs';
 import {assertOwnedPreparationCandidate,readOwnedFile,persistAllocation} from './execution-publication.mjs';
 import {captureCurrentSetReplacementSource} from './execution-state.mjs';
-export async function assertPreparationCandidate(root,specPath=null,{filesystemContext=null}={}){return assertOwnedPreparationCandidate({candidateExecutionRoot:root,specPath,resolveWorkspace:spec=>resolveExecutionWorkspace(spec,{filesystemContext})});}
+export async function assertPreparationCandidate(root,specPath=null,{filesystemContext=null,limits}={}){return assertOwnedPreparationCandidate({candidateExecutionRoot:root,specPath,limits,resolveWorkspace:spec=>resolveExecutionWorkspace(spec,{filesystemContext})});}
 function fail(code,message){throw Object.assign(new Error(message),{code});}
 export function setPreparationMembers(source,ids,{terminalValidation=false,revalidateCompletedIds=null}={}) {
  const continuity=JSON.parse(Buffer.from(source.files.get('continuity.json'))),members=[...continuity.deliveries,...continuity.completed];

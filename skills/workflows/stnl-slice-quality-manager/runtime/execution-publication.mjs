@@ -1667,10 +1667,11 @@ async function officialManifest(root) {
 
 const validateActivation=validateCurrentActivation;
 
-export async function assertOwnedPreparationCandidate({ candidateExecutionRoot, specPath = null, resolveWorkspace }) {
+export async function assertOwnedPreparationCandidate({ candidateExecutionRoot, specPath = null, resolveWorkspace, limits }) {
   await ancestry(candidateExecutionRoot);
   const root = await fs.realpath(candidateExecutionRoot);
-  const marker = parseStrictJson((await readOwnedFile(`${root}.owner.json`)).bytes.toString('utf8'));
+  const ownerFile = `${root}.owner.json`;
+  const marker = parseStrictJson((await (limits?readBoundedOwnedFile(ownerFile,limits.maxBytes):readOwnedFile(ownerFile))).bytes.toString('utf8'));
   if(marker.format!=='stnl-preparation-allocation-v2' || !hasOwnedAllocationEnvelope(marker,`${root}.owner.json`)) fail('preparation allocation envelope differs');
   await assertPreparationAllocationRoot(marker);
   if (!['PLAN', 'REPLAN', 'REVIEW_PLAN'].includes(marker.operation)) fail('candidate preparation identity differs');
@@ -1680,11 +1681,11 @@ export async function assertOwnedPreparationCandidate({ candidateExecutionRoot, 
     if(selected.executionRoot!==workspace.executionRoot||selected.authorityPath!==workspace.authorityPath
       ||selected.specRoot!==workspace.specRoot)fail('candidate preparation identity differs');
   }
-  await assertRegisteredPreparationAllocation(workspace, marker);
-  if (!equal(marker.source, await captureExecutionTree(workspace.executionRoot))) fail('preparation source/CAS is stale');
+  await assertRegisteredPreparationAllocation(workspace, marker, limits);
+  if (!equal(marker.source, await captureExecutionTree(workspace.executionRoot,limits))) fail('preparation source/CAS is stale');
   if (marker.executionRoot !== workspace.executionRoot || inside(root, workspace.executionRoot)
     || inside(workspace.executionRoot, root) || (workspace.specRoot && inside(root, workspace.specRoot))) fail('preparation requires an isolated owned candidate');
-  await captureExecutionTree(root);
+  await captureExecutionTree(root,limits);
   return { root, marker, workspace };
 }
 
@@ -2032,20 +2033,21 @@ export function validatePreparationRegistry(record, workspace) {
   }
   return record;
 }
-export async function assertRegisteredPreparationAllocation(workspace, record) {
+export async function assertRegisteredPreparationAllocation(workspace, record, limits) {
   if (record.executionRoot !== workspace.executionRoot) fail('preparation belongs to another official execution');
   const roots = await resolveExecutionFilesystemRoots(workspace);
   if (!equal(record.filesystemContext, {productRoot:roots.productRoot,temporaryRoot:roots.temporaryRoot,excludedRoots:roots.excludedRoots})
     || !equal(record.filesystemBinding, preparationFilesystemBinding(roots))
     || path.dirname(record.candidate) !== roots.materialRoot) fail('preparation filesystem policy or material role differs');
   const file = await preparationRegistryPath(workspace);
+  const readRegistry=()=>limits?readBoundedOwnedFile(file,limits.maxBytes):readOwnedFile(file);
   let captured;
-  try { captured = await readOwnedFile(file); } catch (error) { fail(`preparation registry unavailable: ${error.message}`); }
+  try { captured = await readRegistry(); } catch (error) { if(error.code==='PREVIEW_LIMIT')throw error;fail(`preparation registry unavailable: ${error.message}`); }
   const registry = validatePreparationRegistry(parseStrictJson(captured.bytes.toString('utf8')), workspace);
   const binding = registry.allocations.find(entry => entry.allocationId === record.allocationId);
   if (!binding || !equal(binding, preparationBinding(record))) fail('preparation allocation producer association absent or differs');
   await assertPreparationAllocationRoot(record);
-  const after = await readOwnedFile(file);
+  const after = await readRegistry();
   if (!captured.bytes.equals(after.bytes) || !equal(captured.identity, after.identity)) fail('preparation registry changed during verification');
   return binding;
 }

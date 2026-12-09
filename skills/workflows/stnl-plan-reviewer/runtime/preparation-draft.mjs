@@ -323,8 +323,9 @@ async function copy(files,root,scratch,{editableSource=null}={}){
   }
  }
 }
-async function draftBinding(owned,{allowInitializing=false}={}){
- const binding=await read(await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root}));
+async function draftBinding(owned,{allowInitializing=false,limits}={}){
+ const link=await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root});
+ const binding=parseStrictJson((await readPreviewFile(link,limits)).bytes.toString('utf8'));
  const keys=['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath',...(binding.initializing===true?['initializing']:[]),...(binding.layout===specLayout?['layout',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])];
  if(binding.resumeDecisionSha256!==undefined&&(!/^sha256:[a-f0-9]{64}$/u.test(binding.resumeDecisionSha256)||binding.rollbackPredecessor||binding.initializing||owned.marker.operation!=='PLAN'))fail('Invalid canonical recovery binding');
  if(binding.initializing===true&&!allowInitializing)fail('Draft initialization is incomplete; retry create before editing or capture');
@@ -751,8 +752,8 @@ async function approvePreparationDraftLocked(options){
  return {status:'AWAITING_INDEPENDENT_REVIEW',...captured,executionAuthority:false};
 }
 async function assertDraftCapture(options,limits){
- const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,options);
- const binding=await draftBinding(owned),bytes=(await readPreviewFile(await capturePath(options),limits)).bytes,snapshot=parseStrictJson(bytes.toString('utf8'));
+ const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,{...options,limits});
+ const binding=await draftBinding(owned,{limits}),bytes=(await readPreviewFile(await capturePath(options),limits)).bytes,snapshot=parseStrictJson(bytes.toString('utf8'));
  if(!equal(Object.keys(snapshot).sort(),['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath','requirementsAuthority','artifacts',...(binding.layout===specLayout?['layout','sourceArtifacts',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])].sort())||snapshot.resumeDecisionSha256!==binding.resumeDecisionSha256||!equal(snapshot.rollbackPredecessor,binding.rollbackPredecessor)||snapshot.format!=='stnl-draft-capture-v1'||snapshot.layout!==binding.layout||!equal(snapshot.draftIdentity,binding.draftIdentity)||snapshot.candidateExecutionRoot!==owned.root||snapshot.draftRoot!==binding.draftRoot||snapshot.specPath!==owned.marker.specPath)fail('Capture allocation differs');
  const expected=JSON.stringify(snapshot.artifacts);
  const authored=await editableArtifacts(binding,limits);
