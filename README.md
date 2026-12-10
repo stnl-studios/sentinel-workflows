@@ -130,6 +130,8 @@ Os pacotes dos clientes contêm somente as skills e os agents administrados pelo
 
 ## Checks para mantenedores
 
+Para integrar uma PR, qualificar a bancada ou publicar uma versão, consulte o [guia de entrega para mantenedores](docs/maintainer-delivery.md).
+
 `npm test` executa o catálogo auditado em `scripts/test-catalog.json`: testes centrais do Sentinel, contratos dos clientes e o launcher da bancada nova. A suíte offline da bancada é delegada uma única vez a `scripts/test-benchmark-v2.mjs`, que materializa código e fixture em `benchmark-temp/benchmark-v2` antes de testar. Nenhum teste da bancada escreve rodadas na árvore-fonte, chama modelos ou instala globalmente. O catálogo rejeita arquivos descobertos sem classificação, duplicatas e entradas obsoletas. Wrappers shell de contratos permanecem como delegações testadas, sem repetir as suites completas.
 
 O catálogo offline também executa fixtures sintéticas Python/SQLite e contratos simulados da ponte SQL Server. Para os testes do repositório, é necessário Python 3.9 ou mais recente com SQLite da biblioteca padrão; isso não acrescenta Python aos requisitos das skills instaladas. O gate SQL Server real é separado e explícito (`npm run verify:sqlserver-native`), exige ambiente autorizado e falha se os pré-requisitos estiverem ausentes. `npm test` não inicia Docker, SQL Server, CI ou chamadas de modelo.
