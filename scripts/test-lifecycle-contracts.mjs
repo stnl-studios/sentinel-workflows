@@ -1915,7 +1915,9 @@ test('CLOSE delegates only minimal admitted current-SPEC proof steps and preserv
   assert.doesNotMatch(policy,/recoverLegacyBlocked|recover-legacy-blocked|recoveryHandoff/u);
   for(const skill of ['stnl-slice-executor','stnl-slice-quality-manager']){
     const continuation=readFileSync(path.join(ROOT,'skills/workflows',skill,'references/workflow-continuation.md'),'utf8');
-    assert.match(continuation,/Do not run CLOSE until the user explicitly agrees/u);
+    assert.match(continuation,/Before asking for or acting on explicit CLOSE authorization, require `AWAITING_HUMAN_CLOSE`, an active ready SPEC, fresh COMPLETE and no known unsettled operation/u);
+    assert.match(continuation,/A still-current explicit decision for this SPEC and this final-QA request, even conditional, suffices only after every user condition is verified/u);
+    assert.match(continuation,/Do not infer or carry authorization across a different execution or scope/u);
     assert.match(continuation,/minimal proof-completion orchestration through existing normalHandoff operations within approved Plan\/Tasks and budgets/u);
   }
 });

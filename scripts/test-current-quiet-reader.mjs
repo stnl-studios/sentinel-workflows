@@ -1466,7 +1466,7 @@ test('R19 isolated reader closure and copy equivalence',async t=>{
     assert.deepEqual(prepBytes,await fs.readFile(path.join(skillRoot,c6[0],'runtime/execution-preparation-current.mjs')));
     const runtime=await install(f,skill,names,'preparation');
     const api=await import(pathToFileURL(path.join(runtime,'execution-preparation-current.mjs')).href);
-    assert.deepEqual(Object.keys(api).sort(),['approveCurrentPreparation','approveInitialPreparation',
+    assert.deepEqual(Object.keys(api).sort(),['approveCurrentPreparation','approveInitialPreparation','canonicalPreparationInventory',
       'finalizeCurrentLocalReview','finalizeCurrentSetReplacement','prepareCurrentLocalReview','prepareCurrentSetReplacement',
       'projectCurrentPreparation','projectDocumentaryPreparation','projectInitialPreparation','restoreDocumentaryPreparationArtifacts','validateCurrentPreparation',
       'validateInitialApprovedPreparation','validateReviewedPreparation']);
@@ -1501,7 +1501,7 @@ test('R19 isolated reader closure and copy equivalence',async t=>{
   await t.test('foreign main basename does not execute the imported reader',async()=>using(authoredImage,async f=>{
     const imported=await workerRun(f,{mode:'import-only'});noAttempts(imported);
     assert.equal(imported.process.status,0,imported.process.stderr);assert.deepEqual(JSON.parse(imported.process.stdout),
-      {exports:['authenticatedSliceMilestone','captureCompletedRevalidationSource','captureCurrentActiveExecution','captureCurrentExecution','currentTerminalProductBasisMatches','historicalExternalContextMatches','inspectCurrentExecution','main','markHistoricalSliceMilestones','observeCurrentDeliveryWork','preflightCurrentPreparationPaths','validateCurrentReviewCandidate']});
+      {exports:['authenticatedSliceMilestone','captureCompletedRevalidationSource','captureCurrentActiveExecution','captureCurrentExecution','currentTerminalProductBasisMatches','historicalExternalContextMatches','inspectCurrentDocumentaryAuthority','inspectCurrentExecution','main','markHistoricalSliceMilestones','observeCurrentDeliveryWork','preflightCurrentPreparationPaths','validateCurrentReviewCandidate']});
     assert.deepEqual(imported.log.opens,{});
   }));
   for(const label of ['no argument','mutating flag','unknown flag']) await t.test(`CLI usage ${label}`,async()=>using(authoredImage,async f=>{
