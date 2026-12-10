@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 import fs from'node:fs';import path from'node:path';import{fileURLToPath,pathToFileURL}from'node:url';import{createHash,randomUUID}from'node:crypto';import{spawn}from'node:child_process';
+import { formatStorageInventory, inventoryBenchmarkStorage, isBenchmarkLock, parseStorageArgs } from './benchmark-storage-inventory.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex'),digest=x=>hash(JSON.stringify(x));
 export const repositoryRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 function safePath(root,target){const absolute=path.resolve(root,target);if(absolute!==root&&!absolute.startsWith(root+path.sep))throw Error('PATH_ESCAPE');let p=path.parse(absolute).root;for(const part of absolute.slice(p.length).split(path.sep)){p=path.join(p,part);try{if(fs.lstatSync(p).isSymbolicLink())throw Error('SYMLINK_REFUSED');}catch(e){if(e.code!=='ENOENT')throw e;}}return absolute;}
 export function treeManifest(root){safePath(root,'.');const out={};function walk(dir){for(const e of fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){const p=path.join(dir,e.name),rel=path.relative(root,p);if(e.isSymbolicLink()||(!e.isDirectory()&&!e.isFile()))throw Error('UNSAFE_SOURCE_ENTRY:'+rel);if(['auth.json','credentials.json','.env','id_rsa','id_ed25519'].includes(e.name))throw Error('CREDENTIAL_SOURCE_REFUSED');if(e.isDirectory())walk(p);else out[rel]={sha256:hash(fs.readFileSync(p)),mode:fs.statSync(p).mode&0o777};}}walk(root);return out;}
 function snapshot(root){return{bench:treeManifest(path.join(root,'bench')),fixture:treeManifest(path.join(root,'fixtures/todo'))};}
-function blockers(base){const hits=[];function walk(dir){if(!fs.existsSync(dir))return;safePath(base,dir);for(const e of fs.readdirSync(dir,{withFileTypes:true})){const p=path.join(dir,e.name);if(e.isSymbolicLink())throw Error('LOCK_SCAN_SYMLINK');if(e.name==='.lock'||e.name.endsWith('.lease'))hits.push(p);else if(e.isDirectory())walk(p);}}walk(path.join(base,'evidence/campaigns'));walk(path.join(base,'launcher-leases'));return hits;}
+function blockers(base){const hits=[];function walk(dir){if(!fs.existsSync(dir))return;safePath(base,dir);for(const e of fs.readdirSync(dir,{withFileTypes:true})){const p=path.join(dir,e.name);if(e.isSymbolicLink())throw Error('LOCK_SCAN_SYMLINK');if(isBenchmarkLock(e.name))hits.push(p);else if(e.isDirectory())walk(p);}}walk(path.join(base,'evidence/campaigns'));walk(path.join(base,'launcher-leases'));return hits;}
 function jsonOnce(file,x){fs.writeFileSync(file,JSON.stringify(x,null,2)+'\n',{flag:'wx',mode:0o600});}
 export function prepareLaunch({repo=repositoryRoot,argv=[]}={}){
- repo=path.resolve(repo);safePath(repo,'.');const [command,...args]=argv,allowed=new Set(['run','diagnose','status','report','resume','validate-profile','compare','qualify','test']);if(!allowed.has(command))throw Error('Usage: run | diagnose | status | report | resume | validate-profile | compare | qualify | test');if(command==='test'&&args.length)throw Error('test takes no arguments');
+ repo=path.resolve(repo);safePath(repo,'.');const [command,...args]=argv,allowed=new Set(['run','diagnose','status','report','resume','validate-profile','compare','qualify','test']);if(!allowed.has(command))throw Error('Usage: run | diagnose | status | report | resume | validate-profile | compare | qualify | test | storage');if(command==='test'&&args.length)throw Error('test takes no arguments');
  if(command==='run'&&args.some((arg,i)=>i%2===0&&/^--concurrency(?:=|$)/.test(arg)))throw Error('REMOVED_CONCURRENCY_OPTION: benchmark always uses three slots');
  const base=safePath(repo,'benchmark-temp/benchmark-v2'),source=safePath(repo,'benchmarks/sentinel');
  // Block before spawning (including an older installed runtime) or creating runtime files.
@@ -77,6 +78,12 @@ export async function executeLaunch(launch,{platform=process.platform,spawnChild
  finally{for(const[s,h]of handlers)process.off(s,h);}
 }
 export async function main(argv=process.argv.slice(2)){
+ if(argv[0]==='storage'){
+  const options=parseStorageArgs(argv.slice(1)),report=inventoryBenchmarkStorage(repositoryRoot,options);
+  console.log(options.json?JSON.stringify(report,null,2):formatStorageInventory(report));
+  if(report.scanStatus==='partial'||report.scanStatus==='campaign-not-found')process.exitCode=1;
+  return;
+ }
  if(!['darwin','linux'].includes(process.platform))throw Error('PROCESS_GROUP_PLATFORM_UNSUPPORTED');
  const launch=prepareLaunch({argv}),result=await executeLaunch(launch);process.exitCode=result.leaseReleased?(result.code??(result.signal==='SIGINT'?130:143)):1;
 }

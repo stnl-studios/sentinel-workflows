@@ -9,6 +9,7 @@
     "benchmark": "node scripts/run-benchmark.mjs run",
     "benchmark:test": "node scripts/run-benchmark.mjs test",
     "benchmark:profile": "node scripts/run-benchmark.mjs validate-profile",
+    "benchmark:storage": "node scripts/run-benchmark.mjs storage",
     "benchmark:status": "node scripts/run-benchmark.mjs status",
     "benchmark:report": "node scripts/run-benchmark.mjs report",
     "benchmark:resume": "node scripts/run-benchmark.mjs resume",
