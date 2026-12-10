@@ -2,7 +2,7 @@
 
 Nova bancada App Server: três tarefas independentes (`rename`, `query`, `import`), cada uma iniciada de uma cópia limpa do mesmo projeto Todo. A tarefa transversal contém suas próprias slices sequenciais. Nenhuma tarefa depende do resultado de outra.
 
-Veja [validação funcional das três tarefas e limites](VALIDATION.md).
+Veja [validação funcional das três tarefas e limites](VALIDATION.md). Para escolher o tipo de teste e saber quando duas rodadas podem ser comparadas, use a [política de medição](MEASUREMENT.md).
 
 ## Um comando
 
