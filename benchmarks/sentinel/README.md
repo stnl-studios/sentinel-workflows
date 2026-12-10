@@ -25,6 +25,17 @@ npm run benchmark:report -- --id meu-diagnostico
 
 `benchmark:test` é offline: não chama modelos nem instala globalmente. O launcher copia código e fixture verificados para `benchmark-temp/benchmark-v2`; **todas as rodadas, cópias, sessões, logs e temporários ficam ali**, ignorados pelo Git. Não execute `bench/cli.mjs` diretamente na árvore-fonte.
 
+## Espaço ocupado
+
+```sh
+npm run benchmark:storage
+npm run --silent benchmark:storage -- --id meu-diagnostico --json
+```
+
+O comando requer Python 3 no macOS ou no Linux e só consulta metadados de `benchmark-temp/benchmark-v2`; não instala a bancada, não abre conteúdo, não roda modelos e não apaga nada. Com `--id`, mede apenas os diretórios de trabalho e evidência da campanha; os marcadores do launcher e de preparação continuam sendo observados separadamente. O relatório distingue o runtime instalado, trabalho e temporários, evidências e snapshots preservados e itens de classificação desconhecida.
+
+Os valores são **bytes lógicos de arquivos**, sem dupla contagem de hard links observados; não são espaço liberável. O inventário é uma observação, não uma fotografia atômica nem uma verificação de propriedade. Marcadores de execução impedem um total conclusivo. Links simbólicos, arquivos inacessíveis e limites de varredura deixam a leitura parcial, com total desconhecido. Uma bancada ausente é distinguida de uma campanha não encontrada. A saída JSON usa `schemaVersion: 1` e vai para stdout; o comando não grava relatórios.
+
 ## Perfis por tarefa e etapa
 
 `roles` contém modelo e esforço. `stageRoles` seleciona o coordenador por etapa. `caseOverrides.rename`, `.query` e `.import` substituem roles e/ou stageRoles daquela tarefa. `caseOverrides.<tarefa>.limits` aceita `maxReportedTokens` e/ou `caseMs`, sem alterar tentativas nem orçamento global. O padrão de referência v3 usa 14M/50min para import e 12M/40min para rename/query, mantendo 60M/4h por campanha. O global sempre prevalece: a soma dos máximos individuais (260min/76M) pode ser cortada pelos tetos globais, por design. Os 40min anteriores são referência diagnóstica de duração, não critério funcional; o relatório de aceitação informa quando ultrapassados, sem outro gate. Esse volume inclui cache e não representa custo faturável. Os atores independentes `plan_approver`, `plan_review`, `execute_check` e `formal_validate` têm sua própria configuração; mudar o coordenador não muda silenciosamente seus filhos.

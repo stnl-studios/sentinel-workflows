@@ -96,3 +96,221 @@ test('Darwin interrupt joins the pending post-kill probe when the leader exits',
  assert.equal(afterKillProbes,3);
  assert.deepEqual([r.signal,r.groupStatus,r.uncertainty,r.leaseReleased,released],['SIGKILL','quiet',null,true,true]);
 });
+
+import {spawnSync} from 'node:child_process';
+
+function storageFixture(t) {
+  const root = fixture(t);
+  const base = path.join(root, 'benchmark-temp/benchmark-v2');
+  fs.mkdirSync(path.join(root, 'scripts'));
+  for (const name of ['run-benchmark.mjs', 'benchmark-storage-inventory.mjs', 'benchmark-storage-scan.py']) {
+    fs.copyFileSync(path.join(repo, 'scripts', name), path.join(root, 'scripts', name));
+  }
+  const put = (relative, data) => {
+    const destination = path.join(base, relative);
+    fs.mkdirSync(path.dirname(destination), {recursive: true});
+    fs.writeFileSync(destination, data);
+    return destination;
+  };
+  function invoke(args, expected = 0) {
+    const result = spawnSync(process.execPath, ['scripts/run-benchmark.mjs', 'storage', ...args],
+      {cwd: root, encoding: 'utf8'});
+    assert.equal(result.status, expected, result.stderr);
+    return result.stdout;
+  }
+  return {root, base, put, invoke};
+}
+
+test('storage CLI does not initialize an absent runtime', t => {
+  const {root, invoke} = storageFixture(t);
+  const before = treeManifest(root);
+  const report = JSON.parse(invoke(['--json']));
+  assert.equal(report.scanStatus, 'runtime-absent');
+  assert.equal(report.totalLogicalBytes, 0);
+  assert.equal(report.cleanupAuthorized, false);
+  assert.equal(JSON.parse(invoke(['--id', 'alpha', '--json'])).scanStatus, 'runtime-absent');
+  assert.deepEqual(treeManifest(root), before);
+  assert.equal(fs.existsSync(path.join(root, 'benchmark-temp')), false);
+  for (const args of [['--id', '../x'], ['--json', '--json'], ['--id'], ['--delete']]) invoke(args, 1);
+  assert.equal(fs.existsSync(path.join(root, 'benchmark-temp')), false);
+});
+
+test('storage categories and campaign scope preserve the entire runtime', t => {
+  const {base, put, invoke} = storageFixture(t);
+  put('bench/cli.mjs', Buffer.alloc(11));
+  put('evidence/campaigns/alpha/summary.json', Buffer.alloc(13));
+  put('work/campaigns/alpha/rename-1/temp/tmp', Buffer.alloc(17));
+  put('work/campaigns/beta/rename-1/tmp', Buffer.alloc(19));
+  put('source-snapshots/head/data', Buffer.alloc(23));
+  put('user-note', Buffer.alloc(29));
+  const before = treeManifest(base);
+  const full = JSON.parse(invoke(['--json']));
+  assert.equal(full.totalLogicalBytes, 112);
+  assert.deepEqual(Object.values(full.categories).map(c => c.observedBytes), [11, 36, 36, 29]);
+  const focused = JSON.parse(invoke(['--json', '--id', 'alpha']));
+  assert.equal(focused.totalLogicalBytes, 30);
+  assert.deepEqual(Object.values(focused.categories).map(c => c.observedBytes), [0, 17, 13, 0]);
+  const missing = JSON.parse(invoke(['--id', 'missing', '--json'], 1));
+  assert.equal(missing.scanStatus, 'campaign-not-found');
+  assert.equal(missing.totalLogicalBytes, null);
+  assert.match(invoke(['--id', 'alpha']), /not reclaimable/);
+  assert.deepEqual(treeManifest(base), before);
+});
+
+test('storage counts hard links once and always protects the evidence alias', t => {
+  for (const protectedFirst of [true, false]) {
+    const {base, put, invoke} = storageFixture(t);
+    const names = ['evidence/campaigns/alpha/retained', 'work/campaigns/alpha/shared'];
+    if (!protectedFirst) names.reverse();
+    const first = put(names[0], Buffer.alloc(128));
+    const second = path.join(base, names[1]);
+    fs.mkdirSync(path.dirname(second), {recursive: true});
+    fs.linkSync(first, second);
+    put('work/campaigns/alpha/independent', Buffer.alloc(64));
+    const outside = path.join(base, '..', 'outside');
+    fs.writeFileSync(outside, Buffer.alloc(32));
+    fs.linkSync(outside, path.join(base, 'work/campaigns/alpha/not-proven'));
+    const full = JSON.parse(invoke(['--json']));
+    assert.equal(full.totalLogicalBytes, 224);
+    assert.deepEqual(Object.values(full.categories).map(c => c.observedBytes), [0, 64, 128, 32]);
+    const before = treeManifest(base);
+    assert.deepEqual(JSON.parse(invoke(['--json', '--id', 'alpha'])).categories, full.categories);
+    assert.deepEqual(treeManifest(base), before);
+  }
+});
+
+test('active or malformed markers report uncertainty without changing ownership', t => {
+  const {base, put, invoke} = storageFixture(t);
+  put('work/campaigns/alpha/probe', 'data');
+  put('evidence/campaigns/alpha/.lock', 'malformed');
+  put('launcher-leases/prior.lease', JSON.stringify({pid: process.pid}));
+  put('.launcher-install.lock', 'unfinished');
+  put('temp/preparation-locks/alpha-rename-1/.lock', 'uncertain');
+  const before = treeManifest(base);
+  for (const args of [[], ['--id', 'alpha']]) {
+    const report = JSON.parse(invoke([...args, '--json']));
+    assert.equal(report.ownership, 'active-or-uncertain');
+    assert.equal(report.ownershipMarkers, 4);
+    assert.equal(report.totalLogicalBytes, null);
+    assert.equal(report.cleanupAuthorized, false);
+    assert.ok(report.observedBytes >= 4);
+  }
+  assert.deepEqual(treeManifest(base), before);
+});
+
+test('storage skips symbolic links and never traverses a linked runtime root', t => {
+  const {root, base, put, invoke} = storageFixture(t);
+  const actual = path.join(root, 'outside');
+  fs.mkdirSync(actual);
+  fs.writeFileSync(path.join(actual, 'unrelated'), Buffer.alloc(8192));
+  put('work/campaigns/alpha/data', Buffer.alloc(12));
+  const link = path.join(base, 'work/campaigns/alpha/escape');
+  fs.symlinkSync(actual, link);
+  const partial = JSON.parse(invoke(['--id', 'alpha', '--json'], 1));
+  assert.equal(partial.scanStatus, 'partial');
+  assert.equal(partial.observedBytes, 12);
+  assert.equal(partial.totalLogicalBytes, null);
+  assert.equal(partial.gaps.SYMLINK, 1);
+  assert.equal(fs.readlinkSync(link), actual);
+  fs.renameSync(base, base + '-kept');
+  fs.symlinkSync(actual, base);
+  const refused = JSON.parse(invoke(['--json'], 1));
+  assert.equal(refused.scanStatus, 'partial');
+  assert.equal(refused.observedBytes, 0);
+  assert.equal(refused.totalLogicalBytes, null);
+  assert.equal(fs.statSync(path.join(actual, 'unrelated')).size, 8192);
+});
+
+test('storage bounds nesting and reports partial instead of zero', t => {
+  const {put, invoke} = storageFixture(t);
+  put('temp/' + 'd/'.repeat(65) + 'deep', Buffer.alloc(64));
+  put('temp/shallow', Buffer.alloc(5));
+  const report = JSON.parse(invoke(['--json'], 1));
+  assert.equal(report.scanStatus, 'partial');
+  assert.equal(report.totalLogicalBytes, null);
+  assert.equal(report.observedBytes, 5);
+  assert.equal(report.gaps.DEPTH_LIMIT, 1);
+});
+
+test('unreadable storage remains unknown with the readable subtotal preserved', {skip: process.getuid?.() === 0}, t => {
+  const {base, put, invoke} = storageFixture(t);
+  put('temp/known', Buffer.alloc(5));
+  const protectedDir = path.join(base, 'evidence/protected');
+  put('evidence/protected/unreadable', Buffer.alloc(99));
+  fs.chmodSync(protectedDir, 0o000);
+  try {
+    const report = JSON.parse(invoke(['--json'], 1));
+    assert.equal(report.scanStatus, 'partial');
+    assert.equal(report.totalLogicalBytes, null);
+    assert.equal(report.observedBytes, 5);
+    assert.ok(report.gaps.EACCES || report.gaps.EPERM);
+  } finally {
+    fs.chmodSync(protectedDir, 0o700);
+  }
+});
+
+test('campaign inventory observes unrelated runtime blockers without counting their evidence', t => {
+  const {put, invoke} = storageFixture(t);
+  put('work/campaigns/beta/data', Buffer.alloc(9));
+  put('evidence/campaigns/alpha/.lock', 'uncertain');
+  put('temp/source-snapshot-locks/previous/.lock', 'stale');
+  const report = JSON.parse(invoke(['--id', 'beta', '--json']));
+  assert.equal(report.ownershipMarkers, 2);
+  assert.equal(report.observedBytes, 9);
+  assert.equal(report.totalLogicalBytes, null);
+  assert.equal(report.cleanupAuthorized, false);
+});
+
+test('distinct Linux filenames retain their identity under a lossy UTF-8 display', {skip: process.platform !== 'linux'}, t => {
+  const {base, put, invoke} = storageFixture(t);
+  put('temp/name-\uFFFD', Buffer.alloc(13));
+  fs.writeFileSync(Buffer.concat([Buffer.from(base + '/temp/name-'), Buffer.from([0xff])]), Buffer.alloc(8));
+  const report = JSON.parse(invoke(['--json']));
+  assert.equal(report.scanStatus, 'complete');
+  assert.equal(report.totalLogicalBytes, 21);
+  assert.equal(report.categories.work.files, 2);
+});
+
+test('storage recognizes uppercase ownership markers conservatively', t => {
+  const {put, invoke} = storageFixture(t);
+  put('work/campaigns/alpha/data', Buffer.alloc(5));
+  put('.LAUNCHER-INSTALL.LOCK', 'pending');
+  put('launcher-leases/old.LEASE', 'pending');
+  put('evidence/campaigns/beta/.LOCK', 'pending');
+  for (const args of [[], ['--id', 'alpha']]) {
+    const report = JSON.parse(invoke([...args, '--json']));
+    assert.equal(report.ownershipMarkers, 3);
+    assert.equal(report.ownership, 'active-or-uncertain');
+    assert.equal(report.totalLogicalBytes, null);
+    assert.equal(report.cleanupAuthorized, false);
+  }
+});
+
+test('a malformed marker-root ancestor alone makes the inventory incomplete', t => {
+  const {put, invoke} = storageFixture(t);
+  put('work/campaigns/alpha/data', Buffer.alloc(5));
+  put('TEMP/source-snapshot-locks', 'not a directory');
+  for (const args of [[], ['--id', 'alpha']]) {
+    const report = JSON.parse(invoke([...args, '--json'], 1));
+    assert.equal(report.ownershipMarkers, 0);
+    assert.equal(report.scanStatus, 'partial');
+    assert.equal(report.totalLogicalBytes, null);
+    assert.equal(report.gaps.EXPECTED_DIRECTORY, 1);
+    assert.equal(report.cleanupAuthorized, false);
+  }
+});
+
+test('the inventory helper refuses a symbolic checkout ancestor', async t => {
+  const {root, put} = storageFixture(t);
+  put('work/campaigns/demo/data', Buffer.alloc(7));
+  const parent = path.join(fs.realpathSync(path.dirname(root)), path.basename(root));
+  const alias = parent + '-alias';
+  fs.symlinkSync(parent, alias);
+  t.after(() => fs.unlinkSync(alias));
+  const {inventoryBenchmarkStorage} = await import('../../scripts/benchmark-storage-inventory.mjs');
+  // The wrapper receives a lexical path; a contained symlink is not canonicalized.
+  const report = inventoryBenchmarkStorage(path.join(alias, 'scripts'));
+  assert.equal(report.scanStatus, 'partial');
+  assert.equal(report.totalLogicalBytes, null);
+  assert.equal(report.observedBytes, 0);
+});
