@@ -1,3 +1,4 @@
+import{classifyFailure}from'../failures.mjs';
 import{requestedConfigurationRows,renderReport}from'../report.mjs';
 import test from'node:test';import assert from'node:assert/strict';import{summarizeCampaign}from'../report.mjs';
 test('report preserves failures and missing cells, separates difficulties',()=>{const r=summarizeCampaign({id:'x',mode:'diagnostic',planned:6,repetitions:2,caseIds:['rename','query','import'],results:[{caseId:'rename',status:'PASS',durationMs:20,observedTokens:100},{caseId:'rename',status:'FAIL',durationMs:3,observedTokens:50},{caseId:'query',status:'BLOCKED',durationMs:90}]});assert.equal(r.notStarted,3);assert.equal(r.cases.rename.allObservedTokens,150);assert.equal(r.cases.rename.successLatencyMs.median,20);assert.equal(r.cases.query.successLatencyMs,null);assert.equal(r.cases.import.started,0);});
@@ -69,4 +70,115 @@ test('legacy PASS shows all review stages as unobserved and no inferred counts',
  for(const stage of ['Revisão do plano','Validação formal','Runbook Final','Revisão final do diff']){
    assert.ok(out.includes('| '+stage+' | Não observada | sem dado | sem dado |'));
  }
+});
+
+test('ordinary report keeps product failure, interruption, guard and unknown apart',()=>{
+ const outcomes=[
+  {status:'FAIL',oracle:'FAIL'}, {status:'BLOCKED',errorCode:'NATIVE_CONCLUSION_UNCERTAIN'},
+  {status:'BLOCKED',error:'SENTINEL_AUTHORITY_BLOCKED'}, {status:'BLOCKED',error:'path /raw/private'}
+ ];
+ const results=outcomes.map((input,index)=>({caseId:'rename',repetition:index+1,...input,failure:classifyFailure(input)}));
+ const out=renderReport({id:'attribution',planned:4,results});
+ assert.match(out,/rename \/ 1 \| FAIL \| Produto \| FAIL \| Produto \| FAIL/);
+ assert.match(out,/rename \/ 2 \| BLOCKED \| Transporte \| BLOCKED \| Transporte \| não observado/);
+ assert.match(out,/rename \/ 3 \| BLOCKED \| Guarda do Sentinel \(defeito não comprovado\) \| BLOCKED \| Guarda do Sentinel \(defeito não comprovado\)/);
+ assert.match(out,/rename \/ 4 \| BLOCKED \| desconhecida \| BLOCKED \| desconhecida/);
+ assert.doesNotMatch(out,/raw\/private|NATIVE_CONCLUSION_UNCERTAIN/);
+});
+test('ordinary report keeps cutoff, provider context, latest outcome and cumulative tokens distinct',()=>{
+ const profile='a'.repeat(64), revision='b'.repeat(40);
+ const initial={caseId:'rename',repetition:1,status:'BLOCKED',oracle:'FAIL',observedTokens:20,
+  effectiveProfileDigest:'c'.repeat(64),
+  stopReason:'TURN_DEADLINE',failure:{domain:'provider-availability',
+   termination:{domain:'budget',code:'TURN_DEADLINE'},childAvailabilityObservations:[{threadId:'not-public'}]}};
+ const latest={caseId:'rename',repetition:1,status:'PASS',oracle:'PASS',measurement:'diagnostic',effectiveProfileDigest:profile,
+  measurementEnvironment:{platform:'linux',arch:'x64',node:'v22.20.0'},tokenMetrics:{totalTokens:{value:35,complete:true}}};
+ const data={id:'restored',planned:1,profile:{sentinelRevision:revision},results:[initial],recoveries:[{cell:'rename-1',result:latest}]};
+ const out=renderReport(data);
+ assert.match(out,/rename \/ 1 \| BLOCKED \/ TURN_DEADLINE \| Limite da bancada \(aviso do provedor observado\) \| PASS \| — \| PASS/);
+ assert.match(out,/rename-1 \| TURN_DEADLINE \| 1/);
+ assert.match(out,/linux\/x64 · Node v22\.20\.0/);
+ assert.ok(out.includes(profile)&&out.includes(revision));
+ assert.doesNotMatch(out,/not-public/);
+ assert.equal(summarizeCampaign(data).cases.rename.allObservedTokens,35);
+ const unknown={...latest,tokenMetrics:undefined,oracle:undefined,measurementEnvironment:{platform:'raw/private'},effectiveProfileDigest:undefined};
+ data.recoveries.push({cell:'rename-1',result:unknown});
+ assert.equal(summarizeCampaign(data).cases.rename.allObservedTokens,null);
+ const unknownText=renderReport(data);
+ assert.match(unknownText,/rename \/ 1 \| BLOCKED \/ TURN_DEADLINE \| Limite da bancada \(aviso do provedor observado\) \| PASS \| — \| não observado \| sem dado \| sem dado/);
+ assert.doesNotMatch(unknownText,/raw\/private/);
+});
+test('ordinary token table separates measured zero from missing totals',()=>{
+ const measured={caseId:'query',repetition:1,status:'PASS',measurement:'official',tokenMetrics:{totalTokens:{value:0,complete:true}}};
+ const unknown={caseId:'query',repetition:2,status:'BLOCKED',measurement:'diagnostic'};
+ const out=renderReport({id:'tokens',planned:2,results:[measured,unknown]});
+ for(const [kind,total]of [['official','0'],['diagnostic','sem dado']]){
+  assert.ok(out.includes(`| query | ${kind} | sem dado | sem dado | sem dado | sem dado | sem dado | ${total} |`));
+ }
+});
+
+test('recovery view accepts only bound recorded results and never hides saved evidence',async t=>{
+ const fs=await import('node:fs'),path=await import('node:path'),os=await import('node:os');
+ const {digest}=await import('../core.mjs'),{resolveCaseProfile}=await import('../case-profile.mjs');
+ const {readCampaignReport}=await import('../report-reader.mjs');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'sentinel-report-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const put=(file,value)=>fs.writeFileSync(path.join(root,file),JSON.stringify(value));
+ const profile=JSON.parse(fs.readFileSync(new URL('../profiles/reference-v5-observe.json',import.meta.url),'utf8'));
+ const c={id:'fixture',profile,identity:{profile:digest(profile),sentinelRevision:profile.sentinelRevision},mode:'diagnostic',planned:1,repetitions:1,caseIds:['rename'],results:[]};
+ const result={caseId:'rename',repetition:1,status:'PASS',oracle:'PASS',closed:true,complete:true,
+  measurement:'diagnostic',usageScope:'reported-responses-only',effectiveProfileDigest:digest(resolveCaseProfile(profile,'rename')),
+  tokenMetrics:{totalTokens:{value:35,complete:true}},
+  reviewEvidence:{schemaVersion:1,stages:{sliceValidation:{status:'observed',observations:[{}],findingCount:0}}}};
+ fs.mkdirSync(path.join(root,'rename-1'));
+ fs.writeFileSync(path.join(root,'report.md'),'original bytes');
+ put('campaign.json',c);
+ const clean={...c,recoveries:[{cell:'rename-1',result}]};
+ put('summary.json',clean);
+ assert.match(readCampaignReport(root,c.id),/indisponível.*\n\noriginal bytes/s);
+ put('rename-1/recovery-1-result.json',{...result,usage:{privateContext:'not-published'}});
+ const md=readCampaignReport(root,c.id);
+ assert.match(md,/rename \/ 1 \| sem dado \| desconhecida \| PASS \| — \| PASS/);
+ assert.match(md,/Validação formal \| Observada \| 1 \| 0/);
+ assert.match(md,/\| 35 \|/);
+ assert.doesNotMatch(md,/not-published/);
+ assert.equal(fs.readFileSync(path.join(root,'report.md'),'utf8'),'original bytes');
+ for(const drift of [{measurement:'official'},{effectiveProfileDigest:'foreign'},{tokenMetrics:{totalTokens:{value:700,complete:true}}}]){
+  put('summary.json',{...clean,recoveries:[{cell:'rename-1',result:{...result,...drift}}]});
+  assert.match(readCampaignReport(root,c.id),/indisponível.*\n\noriginal bytes/s);
+ }
+ put('rename-1/recovery-2-result.json',{...result,status:'BLOCKED',oracle:null,closed:false,complete:false});
+ put('summary.json',clean);
+ assert.match(readCampaignReport(root,c.id),/indisponível.*\n\noriginal bytes/s);
+ fs.unlinkSync(path.join(root,'rename-1/recovery-2-result.json'));
+ const original={caseId:'rename',repetition:1,status:'BLOCKED',stopReason:'TURN_DEADLINE',
+  measurement:'diagnostic',closed:false,oracle:null,observedTokens:20,failure:{domain:'budget'}};
+ put('rename-1/result.json',{...original,usage:{}});
+ assert.match(readCampaignReport(root,c.id),/rename \/ 1 \| BLOCKED \/ TURN_DEADLINE/);
+ for(const results of [[original,original],[{...original,repetition:2}],[{...original,status:'PASS'}],
+  [{...original,measurement:'official',harnessValid:true}]]){
+  put('summary.json',{...clean,results});
+  assert.match(readCampaignReport(root,c.id),/indisponível.*\n\noriginal bytes/s);
+ }
+ put('summary.json',{...clean,results:[original]});
+ put('rename-1/result.json',{caseId:'rename',repetition:1});
+ assert.match(readCampaignReport(root,c.id),/indisponível/);
+ put('rename-1/result.json',{...original,usage:{}});
+ put('summary.json',{...clean,mode:'official',results:[original]});
+ assert.match(readCampaignReport(root,c.id),/indisponível/);
+ put('summary.json',{...clean,startedAt:999,results:[original]});
+ assert.match(readCampaignReport(root,c.id),/indisponível/);
+ const contradictory={...original,status:'FAIL',oracle:'PASS'};
+ put('rename-1/result.json',contradictory);
+ put('summary.json',{...clean,results:[contradictory]});
+ assert.match(readCampaignReport(root,c.id),/indisponível/);
+ put('rename-1/result.json',{...original,usage:{}});
+ put('summary.json',{...clean,results:[{caseId:'rename',repetition:1,status:'HARNESS_FAILED',failure:{domain:'product'}}]});
+ const harnessView=readCampaignReport(root,c.id);
+ assert.match(harnessView,/rename \/ 1 \| HARNESS_FAILED \| desconhecida \| PASS/);
+ assert.doesNotMatch(harnessView,/Produto/);
+ put('summary.json',{...clean,results:[null]});
+ assert.match(readCampaignReport(root,c.id),/indisponível.*\n\noriginal bytes/s);
+ fs.writeFileSync(path.join(root,'summary.json'),'{');
+ assert.match(readCampaignReport(root,c.id),/indisponível.*\n\noriginal bytes/s);
 });

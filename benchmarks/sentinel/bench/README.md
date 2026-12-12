@@ -124,6 +124,19 @@ Para uma operação já aberta, a bancada preserva o recibo de `begin` e usa `re
 
 Nos resultados, uma consulta, uma espera, um despacho e a conclusão observada são eventos diferentes. A conclusão de um turno não é aprovação: `PASS` ainda exige o fechamento oficial e aceitação independente. Os testes determinísticos cobrem retornos pendentes, provas recusadas, correção no mesmo checkpoint e recusas por estado incerto; não certificam a disponibilidade nem o comportamento do modelo ao vivo.
 
+### Case outcome attribution
+
+The campaign Markdown separates the initial stop and its recorded cause from
+the latest outcome, cause and independent oracle. Provider-capacity observations
+do not establish why the campaign stopped. A Sentinel guard is not a product
+defect, and an unobserved oracle is not a PASS or FAIL. Digest and platform/arch/Node
+columns are recorded observations, not proof that two campaigns are comparable.
+
+When an approved recovery has been recorded in the campaign summary, the
+`report` command displays the updated view, using only the latest cumulative
+token observation per case/repetition. The saved original Markdown and raw
+evidence remain unchanged. Public CLI resume remains disabled.
+
 ### Review evidence is separate from campaign PASS
 
 Each case result's `reviewEvidence` separates planning review, formal slice
