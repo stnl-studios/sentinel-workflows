@@ -2,9 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {readCampaignReport} from './report-reader.mjs';
 import {compareFromInput} from './compare-command.mjs';
 import {BASE,runCampaign} from './campaign.mjs';
-import {validateProfile,safeId} from './core.mjs';
+import {validateProfile,safeId,confined} from './core.mjs';
 import {effectiveRunProfile,prepareOfficialAdmission,qualifyFromInput,requirePublicCampaignProfile} from './admission.mjs';
 export function parseCli(argv){
  const [command,...args]=argv, options={};
@@ -27,7 +28,12 @@ export async function main(argv){
  const {command,options}=parseCli(argv);
  if(command==='compare'){const result=compareFromInput({base:BASE,id:options['--id'],inputFile:options['--input']});console.log(JSON.stringify(result,null,2));if(result.status!=='COMPARABLE')process.exitCode=1;return;}
  if(command==='qualify'){const result=await qualifyFromInput({base:BASE,id:options['--id'],inputFile:options['--input']});console.log(JSON.stringify(result,null,2));if(result.status!=='QUALIFIED')process.exitCode=1;return;}
- if(command==='status'||command==='report'){console.log(fs.readFileSync(path.join(BASE,'evidence/campaigns',options['--id'],command==='report'?'report.md':'summary.json'),'utf8'));return;}
+ if(command==='status'||command==='report'){
+  const dir=confined(BASE,path.join('evidence/campaigns',options['--id']));
+  if(command==='status'){console.log(fs.readFileSync(confined(dir,'summary.json'),'utf8'));return;}
+  console.log(readCampaignReport(dir,options['--id']));
+  return;
+ }
  const profile=validateProfile(JSON.parse(fs.readFileSync(options['--profile']??path.join(BASE,'bench/profiles/reference-v5-observe.json'))));
  if(command==='validate-profile')console.log(JSON.stringify({status:'PASS',profile}));
  else {
