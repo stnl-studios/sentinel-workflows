@@ -5,16 +5,17 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
-import {completedBlockingCase,completedFormal,startCompletedApply,completedApplyRound,publishCompletedApply} from './fixtures/current-completed-findings.mjs';
-import {captureCurrentExecution} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-reader.mjs';
-import {begin,resume,publish,reserveDispatch,verifyNative,normalize,normalizeSuccessor} from '../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
-import {completedEvidenceContext} from '../skills/workflows/stnl-slice-executor/runtime/current-evidence-state.mjs';
+import {completedBlockingCase,completedFormal,startCompletedApply,completedApplyRound,publishCompletedApply} from './current-completed-findings.mjs';
+import {captureCurrentExecution} from '../../skills/workflows/stnl-slice-executor/runtime/execution-current-reader.mjs';
+import {begin,resume,publish,reserveDispatch,verifyNative,normalize,normalizeSuccessor} from '../../skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs';
+import {completedEvidenceContext} from '../../skills/workflows/stnl-slice-executor/runtime/current-evidence-state.mjs';
 const run=promisify(execFile),sha=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
 const cli=path.resolve('skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
 const HELLO='export const greeting="hello";\n';
 const captureFiles=async root=>new Map(await Promise.all(['response','receipt','observation','origin','request','agent','claim','tool-result']
   .map(async suffix=>[suffix,await fs.readFile(path.join(root,`round-1.${suffix}.json`))])));
 
+export function literal() {
 test('F01 completed A remains literal through NEEDS_FIX, APPLY and independent formal PASS',async t=>{
   const f=await completedBlockingCase(t),before=await captureCurrentExecution(f.specPath);
   assert.equal(before.inspection.normalHandoff?.operation,'APPLY_FINDINGS');
@@ -38,7 +39,9 @@ test('F01 completed A remains literal through NEEDS_FIX, APPLY and independent f
   assert.deepEqual(after.inspection.diagnostics,[]);
 });
 
-for(const statuses of [['TESTS_FAIL','TESTS_PASS'],['TESTS_FAIL','TESTS_FAIL','TESTS_PASS'],Array(5).fill('TESTS_FAIL')])
+}
+
+export function budget(statuses) {
 test(`F02 completed findings preserves rounds and budget ${statuses.join('/')}`,async t=>{
   const f=await completedBlockingCase(t),start=await startCompletedApply(f);
   for(const [index,status] of statuses.entries()) {
@@ -62,6 +65,9 @@ test(`F02 completed findings preserves rounds and budget ${statuses.join('/')}`,
   }
 });
 
+}
+
+export function recurrence() {
 test('F02 repeated failed findings without author correction stops after two corrective opportunities',async t=>{
   const f=await completedBlockingCase(t),start=await startCompletedApply(f);const sources=[];
   let operationRoot;
@@ -77,6 +83,9 @@ test('F02 repeated failed findings without author correction stops after two cor
   await assert.rejects(fs.stat(path.join(operationRoot,'round-4.origin.json')),{code:'ENOENT'});
 });
 
+}
+
+export function recovery() {
 test('F03 completed APPLY recovers exact bytes in new processes through partial candidate and lost acknowledgment',async t=>{
   const f=await completedBlockingCase(t),start=await startCompletedApply(f),round=await completedApplyRound(f,start,{edit:HELLO});
   const root=path.dirname(round.dispatch.originFile),sources=await captureFiles(root),a1=await fs.readFile(path.join(f.image.f.execution,'activation.json'));
@@ -102,6 +111,9 @@ for(const name of ['execFile','execFileSync','spawn','spawnSync','fork','exec','
   await completedFormal(f,{references:'finding-01',dispositions:'finding-01=resolved'});
 });
 
+}
+
+export function drift() {
 test('F04 completed/input/snapshot drift refuses before recipe and promotion; private drift uses remaining invocation once',async t=>{
   const f=await completedBlockingCase(t,{sharedInput:true});
   const product=path.join(f.root,'other/greeting.mjs');await fs.appendFile(product,'// too early\n');
@@ -129,6 +141,9 @@ test('F04 completed/input/snapshot drift refuses before recipe and promotion; pr
   await publish(start.handle);await completedFormal(f,{references:'finding-01',dispositions:'finding-01=resolved'});
 });
 
+}
+
+export function rejection() {
 for(const secondInvalid of [false,true])test(`F05 completed auxiliary rejection inherits consumed calls; second rejection=${secondInvalid}`,async t=>{
   const f=await completedBlockingCase(t),start=await startCompletedApply(f);
   const first=await completedApplyRound(f,start,{invalid:true});assert.equal(first.captured.captureClass,'findings-rejection');
@@ -153,6 +168,9 @@ for(const secondInvalid of [false,true])test(`F05 completed auxiliary rejection 
   }
 });
 
+}
+
+export function foreignHead() {
 test('F06 completed APPLY foreign HEAD preserves literal result and blocks normalization',async t=>{
   const f=await completedBlockingCase(t),start=await startCompletedApply(f);
   await assert.rejects(()=>completedApplyRound(f,start,{edit:HELLO,head:'0'.repeat(40)}),error=>error.code==='RUNNER_RESULT_REJECTED');
@@ -160,6 +178,9 @@ test('F06 completed APPLY foreign HEAD preserves literal result and blocks norma
   await assert.rejects(()=>normalize(start.handle));await assert.rejects(()=>reserveDispatch(start.handle));await assert.rejects(()=>publish(start.handle));
 });
 
+}
+
+export function blocked() {
 test('F05 completed auxiliary BLOCKED publishes faithfully and grants no correction or successor',async t=>{
   const f=await completedBlockingCase(t),start=await startCompletedApply(f);
   await completedApplyRound(f,start,{status:'BLOCKED'});await publish(start.handle);
@@ -169,6 +190,9 @@ test('F05 completed auxiliary BLOCKED publishes faithfully and grants no correct
   await assert.rejects(()=>startCompletedApply(f));await assert.rejects(()=>startCompletedApply(f,{successor:true}));
 });
 
+}
+
+export function evidence() {
 test('F06 completed evidence checks every findings source and current snapshot, not just latest formal',async t=>{
   const f=await completedBlockingCase(t),start=await startCompletedApply(f);await completedApplyRound(f,start,{edit:HELLO});await publish(start.handle);
   await completedFormal(f,{references:'finding-01',dispositions:'finding-01=resolved'});
@@ -196,3 +220,4 @@ test('F06 completed evidence checks every findings source and current snapshot, 
       error=>error.code==='OWNER_MISMATCH'&&/lacks current native A0\/A1 admission/u.test(error.message));
   });
 });
+}
