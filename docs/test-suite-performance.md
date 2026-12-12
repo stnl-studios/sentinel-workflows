@@ -61,3 +61,51 @@ A broad preflight also reproduced an unchanged-baseline Node 24 fixture incompat
 The final frozen candidate requires its own complete result. See the separately delivered verification report for the eventual status; this document records the measured work removal and validation setup rather than asserting acceptance.
 
 The 5abe6b3 run remains diagnostic. Its private-review failures were reproduced on the unchanged baseline under the same global reporter environment; they are not evidence that the production runtime should accept failed checks. The follow-up changes only tests and documentation, and keeps all runtime environment/provenance checks intact.
+
+### Resuming after a planned pause (offline only)
+
+The default `npm test` still runs the entire catalog. To leave durable
+per-file results during a long offline run, use a new private directory
+outside the checkout and point both reports at unused files. The two filenames
+(not their parent directories) must use ASCII letters, digits, dots, hyphens
+or underscores:
+
+```sh
+run_dir="$(mktemp -d)"
+SENTINEL_TEST_PROGRESS_REPORT="$run_dir/first.jsonl" \
+SENTINEL_TEST_REPORT="$run_dir/first-report.json" npm test
+```
+
+From another terminal on the same machine, send `kill -USR2 <runner-pid>`
+to the **Checkpoint runner PID** printed by the runner, not to npm or to the
+whole process group. The runner waits for the current file to finish, saves
+its outcome, and returns 130 without writing a final report. Wait for it to
+exit. Each test writes a private log next to the journal; keep these logs,
+because resume verifies them against the receipts. Do not edit the checkout
+or change the runtime or environment before
+resuming:
+
+```sh
+SENTINEL_TEST_RESUME_FROM="$run_dir/first.jsonl" \
+SENTINEL_TEST_PROGRESS_REPORT="$run_dir/second.jsonl" \
+SENTINEL_TEST_REPORT="$run_dir/second-report.json" npm test
+```
+
+The paused journal can be consumed once at its original location. A resumed
+run recomputes delegations and runs structural validation unless it already
+has a verified terminal structural result. It keeps any earlier failed result;
+it does not get a clean pass by skipping a failure. The final elapsed time
+covers only the resumed segment, not a continuous benchmark. A journal
+left by a hard kill, Ctrl+C, or an uncertain exit can resume only after a
+verified reboot of the same Linux host, with intact receipts and logs on
+persistent storage. The interrupted file then runs again; completed files
+are not repeated. On the same boot, on macOS, or without this evidence, use
+a fresh run. Do not reboot a machine just to resume a test.
+
+For a host that limits long commands, set
+`SENTINEL_TEST_PAUSE_AFTER_SECONDS=60` on a journaled invocation.
+This is a soft budget: the runner finishes the current file and pauses before
+the next one, even if that file takes longer than 60 seconds. Use a fresh
+journal for the next segment and the previous journal as the resume source.
+Keep the same checkout, runtime, dependencies and test environment across
+segments. The whole catalog and the final checks are still required.

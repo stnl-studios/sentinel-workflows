@@ -92,7 +92,8 @@ export async function verifyCase({ caseId, workspace, evidenceDir, engineRoot = 
   });
   if (checks[0].status==='PASS') {
     const env={PATH:process.env.PATH, HOME:scratch, TMPDIR:scratch,TMP:scratch,TEMP:scratch, BENCH_PRODUCT:snapshot,BENCH_CASE:caseId,BENCH_SCRATCH:scratch};
-    for(const [name,args] of [['frozen baseline regression',['--test',...Object.keys(baselineTestHashes).map(file=>path.join(snapshot,'test',file))]],['independent acceptance',['--test',path.join(engineRoot,'cases/oracle.test.mjs')]]]) {
+    // The checks below parse TAP summaries, not Node's version-dependent default reporter.
+    for(const [name,args] of [['frozen baseline regression',['--test','--test-reporter=tap',...Object.keys(baselineTestHashes).map(file=>path.join(snapshot,'test',file))]],['independent acceptance',['--test','--test-reporter=tap',path.join(engineRoot,'cases/oracle.test.mjs')]]]) {
       await check(name,async()=>{if(deadline<=Date.now())throw Error('CASE_DEADLINE');const result=await subprocess(args,{cwd:snapshot,env,timeoutMs:deadline-Date.now()});await fs.writeFile(path.join(evidenceDir,`${name.replaceAll(' ','-')}.json`),JSON.stringify(result,null,2),{flag:'wx'});if(result.code!==0||result.stopped)throw new Error(`subprocess failed (${result.code}/${result.signal}): ${result.stdout.slice(-2200)} ${result.stderr.slice(-500)}`); const expectedTests=name==='frozen baseline regression'?8:{rename:4,query:3,import:5}[caseId]; for(const [metric,count] of [['tests',expectedTests],['pass',expectedTests],['fail',0],['cancelled',0],['skipped',0]])if(!result.stdout.split('\n').includes(`# ${metric} ${count}`))throw new Error(`incomplete oracle execution: ${metric} expected ${count}`);});
     }
     await check('frozen regression unchanged',async()=>{if(JSON.stringify(baselineTestHashes)!==JSON.stringify(await files(path.join(snapshot,'test'))))throw new Error('regression modified during verification');});
