@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "test": "node scripts/run-tests.mjs",
+    "test:core": "node scripts/run-tests.mjs --core",
     "test:runtime-context-budget": "node scripts/test-runtime-context-budget.mjs",
     "sentinel:install": "node scripts/sentinel-install.mjs",
     "verify:sqlserver-native": "node scripts/verify-native-sqlserver.mjs",
