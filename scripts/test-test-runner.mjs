@@ -51,6 +51,97 @@ test('runner fails closed before executing uncatalogued tests',async t=>{
   assert.equal(child.status,1);assert.match(child.stderr,/Uncatalogued test files/u);
   assert.doesNotMatch(child.stdout,/second file ran|\[test-result\]/u);
 });
+const benchmarkDispatch='scripts/test-benchmark-v2.mjs';
+async function coreFixture(t){
+  const dir=await fixture(t);
+  const catalogFile=path.join(dir,'scripts/test-catalog.json');
+  const catalog=JSON.parse(await fs.readFile(catalogFile,'utf8'));
+  const launcher='benchmarks/sentinel/launcher.test.mjs';
+  const contract='scripts/test-shell-delegation.mjs';
+  catalog.files.push(benchmarkDispatch,launcher,contract);
+  catalog.files.sort();
+  catalog.delegations=[{file:'scripts/test-a.sh',target:'scripts/test-a.mjs',coveredBy:contract,reason:'mock shell delegation for scope accounting'}];
+  await fs.writeFile(path.join(dir,benchmarkDispatch),'console.log("offline benchmark dispatched");\n');
+  await fs.writeFile(path.join(dir,launcher),'console.log("launcher contract ran");\n');
+  await fs.writeFile(path.join(dir,contract),'console.log("shell delegation contract ran");\n');
+  await fs.writeFile(path.join(dir,'scripts/test-a.sh'),'exit 99\n');
+  await fs.writeFile(catalogFile,JSON.stringify(catalog));
+  return {dir,catalog,catalogFile,launcher,contract};
+}
+
+function runFixture(dir,args=[],env={}){
+  const ambient={...process.env};
+  for(const key of ['SENTINEL_TEST_REPORT','SENTINEL_TEST_PROGRESS_REPORT','SENTINEL_TEST_RESUME_FROM','SENTINEL_TEST_PAUSE_AFTER_SECONDS'])delete ambient[key];
+  return spawnSync(process.execPath,['scripts/run-tests.mjs',...args],{
+    cwd:dir,encoding:'utf8',env:{...ambient,FIRST_EXIT:'0',STRUCTURE_EXIT:'0',...env},
+  });
+}
+function rows(stdout){
+  return stdout.split('\n').filter(line=>line.startsWith('[test-result] '))
+    .map(line=>JSON.parse(line.slice('[test-result] '.length)));
+}
+
+test('core skips only the offline dispatch; default still runs and reports it once',async t=>{
+  const {dir,launcher,contract}=await coreFixture(t);
+  const core=runFixture(dir,['--core']);
+  const full=runFixture(dir,[],{SENTINEL_TEST_REPORT:path.join(dir,'full.json')});
+  assert.equal(core.status,0,core.stderr);
+  assert.equal(full.status,0,full.stderr);
+  assert.match(core.stdout,/Core suite: skipping only .*not full-suite evidence/u);
+  assert.doesNotMatch(core.stdout,/offline benchmark dispatched/u);
+  assert.equal(full.stdout.match(/offline benchmark dispatched/gu)?.length,1);
+  assert.doesNotMatch(full.stdout,/Core suite:/u);
+  const coreRows=rows(core.stdout);
+  const fullRows=rows(full.stdout);
+  assert.equal(fullRows.filter(row=>row.file===benchmarkDispatch).length,1);
+  const inventory=list=>list.map(({file,status,exitCode})=>({file,status,exitCode}));
+  assert.deepEqual(inventory(coreRows),inventory(fullRows.filter(row=>row.file!==benchmarkDispatch)));
+  for(const file of [launcher,contract,'scripts/validate.sh --structure-only']) {
+    assert.ok(coreRows.some(row=>row.file===file&&row.status==='passed'),file);
+  }
+  assert.ok(coreRows.some(row=>row.file==='scripts/test-a.sh'&&row.status==='passed-delegation'));
+  const report=JSON.parse(await fs.readFile(path.join(dir,'full.json'),'utf8'));
+  assert.equal(report.format,'sentinel-test-report-v1');
+  assert.deepEqual(report.results,fullRows);
+});
+
+test('core rejects full-suite evidence settings and ambiguous arguments before test execution',async t=>{
+  const {dir}=await coreFixture(t);
+  const dest=path.join(dir,'proof.json');
+  for(const key of ['SENTINEL_TEST_REPORT','SENTINEL_TEST_PROGRESS_REPORT','SENTINEL_TEST_RESUME_FROM','SENTINEL_TEST_PAUSE_AFTER_SECONDS']){
+    const out=runFixture(dir,['--core'],{[key]:key.endsWith('SECONDS')?'1':dest});
+    assert.equal(out.status,2,out.stderr);
+    assert.match(out.stderr,new RegExp(key,'u'));
+    assert.equal(rows(out.stdout).length,0);
+  }
+  await assert.rejects(fs.stat(dest),{code:'ENOENT'});
+  for(const args of [['--unknown'],['--core','--core'],['--core','extra']]){
+    const out=runFixture(dir,args);
+    assert.equal(out.status,2,out.stderr);
+    assert.match(out.stderr,/Usage:/u);
+    assert.equal(rows(out.stdout).length,0);
+  }
+});
+
+test('core audits the full catalog and refuses dependencies on the omitted test',async t=>{
+  const {dir,catalog,catalogFile}=await coreFixture(t);
+  const extra=path.join(dir,'scripts/test-uncatalogued.mjs');
+  await fs.writeFile(extra,'throw new Error("must not run");');
+  const badCatalog=runFixture(dir,['--core']);
+  assert.equal(badCatalog.status,1,badCatalog.stderr);
+  assert.match(badCatalog.stderr,/Uncatalogued test files/u);
+  assert.equal(rows(badCatalog.stdout).length,0);
+  await fs.unlink(extra);
+  await fs.rename(path.join(dir,'scripts/test-a.sh'),path.join(dir,'scripts/test-benchmark-v2.sh'));
+  catalog.delegations[0].file='scripts/test-benchmark-v2.sh';
+  catalog.delegations[0].target=benchmarkDispatch;
+  await fs.writeFile(catalogFile,JSON.stringify(catalog));
+  const badDependency=runFixture(dir,['--core']);
+  assert.equal(badDependency.status,1,badDependency.stderr);
+  assert.match(badDependency.stderr,/requires one standalone benchmark dispatch/u);
+  assert.equal(rows(badDependency.stdout).length,0);
+});
+
 for(const firstExit of [0,7])test(`delegation status requires both target and contract success (target exit ${firstExit})`,async t=>{
   const dir=await fixture(t),report=path.join(dir,'report.json');
   await fs.writeFile(path.join(dir,'scripts/test-a.sh'),'exit 99\n');

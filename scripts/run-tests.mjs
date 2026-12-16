@@ -8,6 +8,11 @@ import {claimResume,delegationRow,jobLogDigest,journalSeed,linuxBootIdentity,pau
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const catalogPath=path.join(root,'scripts/test-catalog.json');
 const started=process.hrtime.bigint();
+const benchmarkDispatch='scripts/test-benchmark-v2.mjs';
+const fullEvidenceVariables=[
+  'SENTINEL_TEST_PROGRESS_REPORT','SENTINEL_TEST_REPORT',
+  'SENTINEL_TEST_RESUME_FROM','SENTINEL_TEST_PAUSE_AFTER_SECONDS',
+];
 
 async function walk(directory) {
   const entries=await fs.readdir(directory,{withFileTypes:true});
@@ -40,10 +45,7 @@ async function discover() {
 function childEnvironment() {
   const env={...process.env};
   // A test that launches its own isolated runner must not inherit this run's journal.
-  delete env.SENTINEL_TEST_PROGRESS_REPORT;
-  delete env.SENTINEL_TEST_REPORT;
-  delete env.SENTINEL_TEST_RESUME_FROM;
-  delete env.SENTINEL_TEST_PAUSE_AFTER_SECONDS;
+  for(const key of fullEvidenceVariables)delete env[key];
   return env;
 }
 
@@ -143,15 +145,39 @@ async function runTestFile(file,exitGraceMs,output) {
 }
 
 if (process.argv[1]
-  && await fs.realpath(process.argv[1]).catch(()=>null) === await fs.realpath(fileURLToPath(import.meta.url))) await main();
+  && await fs.realpath(process.argv[1]).catch(()=>null) === await fs.realpath(fileURLToPath(import.meta.url))) {
+  const args=process.argv.slice(2);
+  if(args.length===0)await main();
+  else if(args.length===1&&args[0]==='--core')await main({core:true});
+  else {
+    console.error('Usage: node scripts/run-tests.mjs [--core]');
+    process.exitCode=2;
+  }
+}
 
-export async function main({exitGraceMs=30000}={}){
+export async function main({exitGraceMs=30000,core=false}={}){
 const catalog=JSON.parse(await fs.readFile(catalogPath,'utf8'));
 let audited;
 try { audited=validateCatalog(catalog,await discover()); }
 catch(error) { console.error(error.message); process.exitCode=1; }
 if(audited) {
-  const {listed,excluded,delegations}=audited;
+  const {listed:allFiles,excluded,delegations}=audited;
+  if(core){
+    const evidence=fullEvidenceVariables.find(key=>Object.hasOwn(process.env,key));
+    if(evidence){
+      console.error(`Core suite does not support ${evidence}; run npm test for full-suite evidence.`);
+      process.exitCode=2;
+      return;
+    }
+    if(!allFiles.includes(benchmarkDispatch)
+      ||delegations.some(({target,coveredBy})=>target===benchmarkDispatch||coveredBy===benchmarkDispatch)){
+      console.error('Core suite requires one standalone benchmark dispatch in the audited catalog.');
+      process.exitCode=1;
+      return;
+    }
+    console.log(`Core suite: skipping only ${benchmarkDispatch}; not full-suite evidence.`);
+  }
+  const listed=core?allFiles.filter(file=>file!==benchmarkDispatch):allFiles;
   const results=[];
   const progress=await openProgressJournal();
   const previous=process.env.SENTINEL_TEST_RESUME_FROM;
@@ -232,7 +258,7 @@ if(audited) {
     if(exitCode!==0)process.exitCode=1;
     return result;
   };
-  console.log(`Audited test catalog: ${listed.length} runnable files; ${delegations.length} tested delegation(s); ${excluded.length} explicit fixture exclusion(s)`);
+  console.log(`Audited test catalog: ${allFiles.length} runnable files; ${delegations.length} tested delegation(s); ${excluded.length} explicit fixture exclusion(s)`);
   for(const item of excluded.slice(Math.min(reused.length,excluded.length))) {
     console.log(`Excluded fixture: ${item.file} — ${item.reason}`);
     await record({file:item.file,status:'excluded-fixture',durationSeconds:0,reason:item.reason});

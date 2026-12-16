@@ -134,6 +134,10 @@ Para integrar uma PR, qualificar a bancada ou publicar uma versão, consulte o [
 
 `npm test` executa o catálogo auditado em `scripts/test-catalog.json`: testes centrais do Sentinel, contratos dos clientes e o launcher da bancada nova. A suíte offline da bancada é delegada uma única vez a `scripts/test-benchmark-v2.mjs`, que materializa código e fixture em `benchmark-temp/benchmark-v2` antes de testar. Nenhum teste da bancada escreve rodadas na árvore-fonte, chama modelos ou instala globalmente. O catálogo rejeita arquivos descobertos sem classificação, duplicatas e entradas obsoletas. Wrappers shell de contratos permanecem como delegações testadas, sem repetir as suites completas.
 
+Para iterar sem repetir a suíte offline da bancada, use `npm run test:core`. Ele audita o mesmo catálogo e omite apenas o despacho de `scripts/test-benchmark-v2.mjs`; mantém os testes do launcher, as delegações de contratos e a validação estrutural. Para rodar só a suíte offline da bancada, use `npm run benchmark:test`. Se precisar rodá-la em paralelo a uma rodada real, use checkouts separados: os dois comandos podem disputar os recursos da bancada de um mesmo checkout.
+
+O resultado de `test:core` não substitui `npm test` nem a validação completa. Relatórios, checkpoints e retomada da suíte completa não são aceitos em modo core.
+
 O catálogo offline também executa fixtures sintéticas Python/SQLite e contratos simulados da ponte SQL Server. Para os testes do repositório, é necessário Python 3.9 ou mais recente com SQLite da biblioteca padrão; isso não acrescenta Python aos requisitos das skills instaladas. O gate SQL Server real é separado e explícito (`npm run verify:sqlserver-native`), exige ambiente autorizado e falha se os pré-requisitos estiverem ausentes. `npm test` não inicia Docker, SQL Server, CI ou chamadas de modelo.
 
 Ao terminar os testes, `npm test` roda `scripts/validate.sh --structure-only`, que mantém a verificação de sintaxe, contratos, skills distribuíveis e estrutura do repositório sem repetir os grupos de teste já cobertos pelo catálogo. `scripts/validate.sh` sem argumentos preserva a validação completa existente.
