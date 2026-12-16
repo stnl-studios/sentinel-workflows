@@ -61,6 +61,7 @@ for (const [label, transform] of [
   ['host-specific helper', (text) => text.replace('Leia o Plan', 'Use `stnl-slice-executor`.\nLeia o Plan')],
   ['missing saved-handle protection', (text) => text.replace('handle pendente', 'etapa anterior')],
   ['missing independent validation', (text) => text.replace('validação formal independente', 'check de implementação')],
+  ['source-only QA handoff', (text) => text.replace('usando a skill instalada', 'usando templates/prompts/execution-final-qa.md')],
   ['missing close boundary', (text) => text.replace('Pare antes do CLOSE', 'Execute o CLOSE')],
 ]) {
   test(`continuation rejects ${label}`, async (t) => {
@@ -81,6 +82,9 @@ test('retired host duplicate fails registry validation', async (t) => {
 });
 
 for (const [label, from, to] of [
+  ['without installed Runbook skill', 'stnl-spec-test-runbook', 'repository-template'],
+  ['with source checkout dependency', 'skill instalada', 'template em templates/prompts/'],
+  ['with generation-only operation', 'testes obrigatórios', 'GENERATE_RUNBOOK e testes obrigatórios'],
   ['without execution admission', 'COMPLETE atual', 'PASS narrado'],
   ['without pending-operation guard', ' ou operação de slice pendente', ''],
   ['with inverted slice pending guard', 'ou operação de slice pendente', 'ou não houver operação de slice pendente'],

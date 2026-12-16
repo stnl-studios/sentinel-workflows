@@ -85,6 +85,12 @@ Return `GENERATED` or `BLOCKED`, the normalized scope/selection, `index.html` an
 
 For an automatic receipt with exit zero, compare the actual observation with the approved expectation. If it contradicts that expectation, record `final_result.outcome: failed`, the exact `receipt_sha256`, and a reason with expected versus observed values. Do not use a green exit, HTML marks, or an unreviewed result as PASS. If the observation is missing or inconclusive, leave the result pending or blocked. This records a business verdict; it does not grant repair or CLOSE authority.
 
+## Approved final QA entry
+
+An explicit request to continue approved final QA makes the principal the coordinator of that QA, not just the HTML generator. With the exact `SPEC_PATH`, open the installed `stnl-slice-quality-manager` skill's `references/workflow-continuation.md` and follow its final-QA and review gates (steps 6–7). Resolve paths through the installed skills, not a source checkout. If a required installed skill or its reference is unavailable, report the blocker; do not improvise checks or offer CLOSE.
+
+Read current approved Plan and Tasks and inspect for fresh COMPLETE and any pending slice operation before starting or resuming QA. Recover a pending handle for the exact approved QA before a new check; reuse current evidence, never replay an uncertain effect. Do not rerun settled slices. Ordinary Runbook generation still only generates documentation; it neither runs QA, launches a review, nor authorizes CLOSE.
+
 ## Review after approved final QA
 
 An approved workflow that requires a final Runbook hands off to one structured, read-only review per changed repository. An explicitly approved Final QA companion contributes the exact current repository, revision and file evidence; use its approved base, not the primary repo base. Do not discover neighboring repos or count old integration evidence after either repository changes. Ordinary `GENERATE_RUNBOOK` does not start a reviewer. Once all required QA cases have current evidence, use the same ephemeral SPEC manifest and freshly read QA report:

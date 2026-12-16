@@ -64,6 +64,40 @@ test("CLI defaults to both platforms and exposes only preview and target selecti
   await assert.rejects(buildInstallPlan({ targets: [] }), /targets must contain/u);
 });
 
+test("installed skills ship the same copyable final-QA prompt without source templates", async (t) => {
+  const home = await isolatedHome(t);
+  const plan = await install(home);
+  const consumer = path.join(home, "consumer");
+  await fs.mkdir(path.join(consumer, "docs/specs/example"), { recursive: true });
+  await assert.rejects(fs.access(path.join(consumer, "templates", "prompts")), { code: "ENOENT" });
+  const canonical = await fs.readFile(path.join(REPOSITORY_ROOT, "templates/prompts/execution-final-qa.md"), "utf8");
+  const specPath = "docs/specs/example/feature_spec.md";
+  for (const target of ["codex", "claude"]) {
+    const installedSkill = name => {
+      const operation = plan.operations.find(item => item.target === target && item.name === name && item.kind === "skill");
+      assert.ok(operation, target + ":" + name);
+      return operation.destination;
+    };
+    for (const name of ["stnl-execution-planner", "stnl-plan-reviewer", "stnl-slice-executor", "stnl-slice-quality-manager"]) {
+      const guide = await fs.readFile(path.join(installedSkill(name), "references/workflow-continuation.md"), "utf8");
+      const handoff = /## Copyable final-QA prompt\n\n```text\n([\s\S]*?)```/u.exec(guide)?.[1];
+      assert.equal(handoff, canonical, target + ":" + name);
+      assert.doesNotMatch(guide, /templates\/prompts\//u);
+      const pasted = handoff.replace("{{SPEC_PATH}}", specPath);
+      assert.ok(pasted.includes("SPEC_PATH=" + specPath + "\n"));
+      assert.match(pasted, /skill instalada `stnl-spec-test-runbook`/u);
+      assert.match(pasted, /retome o handle existente antes de qualquer novo teste/u);
+      assert.match(pasted, /sozinho não autoriza fechar/u);
+    }
+    const skill = await fs.readFile(path.join(installedSkill("stnl-spec-test-runbook"), "SKILL.md"), "utf8");
+    assert.match(skill, /installed `stnl-slice-quality-manager` skill's `references\/workflow-continuation\.md`/u);
+    assert.match(skill, /Recover a pending handle for the exact approved QA before a new check/u);
+    assert.match(skill, /Ordinary Runbook generation still only generates documentation/u);
+    await fs.access(path.join(installedSkill("stnl-slice-quality-manager"), "runtime/execution-current-operation.mjs"));
+    await fs.access(path.join(installedSkill("stnl-spec-test-runbook"), "runtime/review-runbook.mjs"));
+  }
+});
+
 test("clean install includes all workflow and domain skills plus native platform agents only", async (t) => {
   const home = await isolatedHome(t);
   const plan = await install(home);
