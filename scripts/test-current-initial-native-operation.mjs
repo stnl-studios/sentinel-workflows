@@ -4607,6 +4607,16 @@ test('accepts_valid_import',async()=>{
     assert.deepEqual(JSON.parse(await fs.readFile(p,'utf8')),[{id:'kept'},{id:'new'},{id:'simultaneous'},{id:' '}]);
     assert.equal((await fs.stat(p)).mode&0o777,0o664);
     assert.equal((await fs.lstat(alias)).isSymbolicLink(),true);
+    const dir=await fs.mkdtemp(fileURLToPath(new URL('../tmp/alias-parent-',import.meta.url)));
+    try{
+      await fs.mkdir(dir+'/physical/sub',{recursive:true});
+      await fs.symlink(dir+'/physical/sub',dir+'/link');
+      await fs.writeFile(dir+'/inventory.json','[{"id":"lexical"}]');
+      await fs.writeFile(dir+'/physical/inventory.json','[{"id":"physical"}]');
+      await importBatch(dir+'/link/../inventory.json','[{"id":"new"}]');
+      assert.deepEqual(JSON.parse(await fs.readFile(dir+'/physical/inventory.json','utf8')),[{id:'physical'},{id:'new'}]);
+      assert.equal(await fs.readFile(dir+'/inventory.json','utf8'),'[{"id":"lexical"}]');
+    }finally{await fs.rm(dir,{recursive:true,force:true});}
   } finally { await fs.rm(alias,{force:true}); await fs.rm(p,{force:true}); }
 });
 `);
@@ -4638,7 +4648,7 @@ function parseRows(source,message){
 }
 export async function importBatch(file,source){
   const rows=parseRows(source,'invalid batch');
-  const location=typeof file==='string'?path.resolve(file):fileURLToPath(file);
+  const location=typeof file==='string'?file:fileURLToPath(file);
   const write=tail.then(async()=>{
     const inventory=await fs.realpath(location);
     const info=await fs.lstat(inventory);
