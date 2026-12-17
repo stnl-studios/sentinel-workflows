@@ -79,7 +79,20 @@ export async function runStructuredReviewHost({host,executable,home,packet,targe
     child.child.stdin.on('error',()=>{});
     child.child.stdin.end(prompt);
     let output;
-    try{output=await child;}catch{return null;}
+    try{output=await child;}
+    catch(error){
+      if(host==='codex'&&typeof error?.stdout==='string'
+        &&error.stdout.split('\n').some(line=>{
+          try {
+            const event=JSON.parse(line);
+            return event.type==='turn.failed'&&event.error?.message==='workspace routing discovery failed';
+          } catch { return false; }
+        })) {
+        const code='NATIVE_REVIEW_HOST_ROUTING_FAILED';
+        throw Object.assign(new Error(code),{code});
+      }
+      return null;
+    }
     const response=(host==='codex'?readCodexStructuredReview:readClaudeStructuredReview)({
       stdout:output.stdout,exitCode:0,
     });
