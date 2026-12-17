@@ -112,3 +112,40 @@ test('concurrent resumes never dispatch the same live review twice',async t=>{
   assert.equal((await f.run()).state,'AWAITING_HUMAN_CLOSE');
   assert.deepEqual(f.calls,['a']);
 });
+
+test('handoff prepares without writes or host calls, and binds the direct invocation',async t=>{
+  const f=await make(t);
+  const run=options=>coordinateNativeReview({directory:f.directory,readCurrent:async()=>structuredClone(f.model),adapter:f.adapter,...options});
+  const first=await run({prepareOnly:true});
+  assert.equal(first.state,'NATIVE_REVIEW_DISPATCH_REQUIRED');
+  assert.equal(first.targetSha256s.length,2);
+  assert.deepEqual(await run({prepareOnly:true}),first);
+  assert.deepEqual(await fs.readdir(f.directory),[]);
+  assert.deepEqual(f.calls,[]);
+  f.model.runbookSha256=hash('changed approved QA report');
+  assert.equal((await run({expectedDispatch:first.dispatchSha256})).reason,'REVIEW_DISPATCH_STALE');
+  assert.deepEqual(await fs.readdir(f.directory),[]);
+  const current=await run({prepareOnly:true});
+  assert.equal((await run({expectedDispatch:current.dispatchSha256})).state,'AWAITING_HUMAN_CLOSE');
+  assert.equal((await run({prepareOnly:true})).state,'AWAITING_HUMAN_CLOSE');
+  assert.deepEqual(f.calls,['a','b']);
+});
+
+test('routing failure is actionable but never permits replay or clears the intent',async t=>{
+  const f=await make(t);
+  f.adapter.review=async({binding})=>{
+    f.calls.push(binding.repositoryId);
+    throw Object.assign(new Error('private diagnostics'),{code:'NATIVE_REVIEW_HOST_ROUTING_FAILED'});
+  };
+  const errored=await f.run();
+  assert.deepEqual(errored,{state:'NATIVE_REVIEW_PENDING',reason:'NATIVE_REVIEW_HOST_ROUTING_FAILED',reviews:[]});
+  const [marker,...extra]=await fs.readdir(f.directory);
+  assert.match(marker,/\.started\.json$/u);
+  assert.deepEqual(extra,[]);
+  const before=await fs.readFile(path.join(f.directory,marker));
+  const peek=await coordinateNativeReview({directory:f.directory,readCurrent:async()=>f.model,adapter:f.adapter,prepareOnly:true});
+  assert.equal(peek.reason,'REVIEW_ALREADY_STARTED');
+  assert.equal((await f.run()).reason,'REVIEW_ALREADY_STARTED');
+  assert.deepEqual(f.calls,['a']);
+  assert.deepEqual(await fs.readFile(path.join(f.directory,marker)),before);
+});

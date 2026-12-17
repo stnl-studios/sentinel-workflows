@@ -21,13 +21,13 @@ const safeDirectory=async directory=>{
 
 export async function runRunbookReview({
   specPath, manifestPath, finalReportPath, options,
-  host, executable, home, base = null, reportOnly = false,
+  host, executable, home, base = null, reportOnly = false, prepareOnly = false, expectedDispatch = null,
 }) {
   const targets=new Map(), bases=new Map();
   let scratchRoot=null,hostConfig=null,missingDirectory=false;
   try{
     return await reviewCurrentRunbook({
-      specPath,manifestPath,finalReportPath,options,
+      specPath,manifestPath,finalReportPath,options,prepareOnly,expectedDispatch,
       directory:async ({reviewMaterialRoot,testedWork})=>{
         const root=await safeDirectory(reviewMaterialRoot);
         if(testedWork.some(({repository})=>root===repository||repository.startsWith(root+path.sep)))
@@ -37,6 +37,10 @@ export async function runRunbookReview({
         catch(error){
           if(error.code!=='ENOENT')throw error;
           if(reportOnly){missingDirectory=true;return root;}
+          if(prepareOnly){
+            scratchRoot??=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'stnl-review-snapshot-'));
+            return fs.mkdtemp(path.join(scratchRoot,'no-existing-receipts-'));
+          }
           try{await fs.mkdir(directory,{mode:0o700});}
           catch(cause){if(cause.code!=='EEXIST')throw cause;}
           await safeDirectory(directory);
@@ -65,7 +69,7 @@ export async function runRunbookReview({
       },
       adapter: {
         available:async ()=>{
-          if(reportOnly)return false;
+          if(reportOnly||prepareOnly)return false;
           try{hostConfig=await describeStructuredReviewHost({host,executable,home});return await checkStructuredReviewLogin(hostConfig);}
           catch{return false;}
         },
@@ -84,16 +88,20 @@ export async function runRunbookReview({
   finally{if(scratchRoot)await fs.rm(scratchRoot,{recursive:true,force:true});}
 }
 
-const help='usage: review-runbook.mjs SPEC_PATH MANIFEST_JSON FINAL_QA_REPORT_JSON [--base SHA] [--options JSON] [--report-only | --host codex|claude-code --executable PATH --home ISOLATED_HOME]';
+const help='usage: review-runbook.mjs SPEC_PATH MANIFEST_JSON FINAL_QA_REPORT_JSON [--base SHA] [--options JSON] [--report-only | --prepare-dispatch | --host codex|claude-code --executable PATH --home ISOLATED_HOME [--expected-dispatch SHA256]]';
 async function main(args){
   let parsed;
   try{
     parsed=parseArgs({args,allowPositionals:true,options:{base:{type:'string'},options:{type:'string'},
-      'report-only':{type:'boolean'},host:{type:'string'},executable:{type:'string'},home:{type:'string'}}});
+      'report-only':{type:'boolean'},'prepare-dispatch':{type:'boolean'},'expected-dispatch':{type:'string'},host:{type:'string'},executable:{type:'string'},home:{type:'string'}}});
     const {positionals:[specPath,manifestPath,finalReportPath],values}=parsed;
-    if(parsed.positionals.length!==3||(!values['report-only']&&![values.host,values.executable,values.home].every(Boolean))
-      ||(values['report-only']&&[values.host,values.executable,values.home].some(Boolean)))throw new Error(help);
+    const readOnly=values['report-only']||values['prepare-dispatch'];
+    if(parsed.positionals.length!==3||(values['report-only']&&values['prepare-dispatch'])
+      ||(!readOnly&&![values.host,values.executable,values.home].every(Boolean))
+      ||(readOnly&&[values.host,values.executable,values.home,values['expected-dispatch']].some(Boolean))
+      ||(values['expected-dispatch']!==undefined&&!/^sha256:[a-f0-9]{64}$/u.test(values['expected-dispatch'])))throw new Error(help);
     const result=await runRunbookReview({specPath,manifestPath,finalReportPath,reportOnly:values['report-only'],
+      prepareOnly:values['prepare-dispatch'],expectedDispatch:values['expected-dispatch']??null,
       base:values.base,options:JSON.parse(values.options??'{}'),host:values.host,executable:values.executable,home:values.home});
     process.stdout.write(JSON.stringify(result)+'\n');
     return result.state==='AWAITING_HUMAN_CLOSE'?0:1;

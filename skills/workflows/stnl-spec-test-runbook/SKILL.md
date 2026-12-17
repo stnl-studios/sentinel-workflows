@@ -87,12 +87,18 @@ For an automatic receipt with exit zero, compare the actual observation with the
 
 ## Review after approved final QA
 
-An approved workflow that requires a final Runbook hands off to one structured, read-only review per changed repository. An explicitly approved Final QA companion contributes the exact current repository, revision and file evidence; use its approved base, not the primary repo base. Do not discover neighboring repos or count old integration evidence after either repository changes. Ordinary `GENERATE_RUNBOOK` does not start a reviewer. Once all required QA cases have current evidence, use the same ephemeral SPEC manifest and freshly read QA report:
+An approved workflow that requires a final Runbook hands off to one structured, read-only review per changed repository. An explicitly approved Final QA companion contributes the exact current repository, revision and file evidence; use its approved base, not the primary repo base. Do not discover neighboring repos or count old integration evidence after either repository changes. Ordinary `GENERATE_RUNBOOK` does not start a reviewer. Once all required QA cases have current evidence, use the same SPEC manifest and freshly read QA report. In the QA chat, prepare the bound dispatch **without invoking the reviewer**:
 
 ```text
-node "<SKILL_ROOT>/runtime/review-runbook.mjs" SPEC_PATH MANIFEST_JSON FINAL_QA_REPORT_JSON --host codex --executable ABSOLUTE_CODEX_PATH --home ISOLATED_REVIEW_HOME
+node "<SKILL_ROOT>/runtime/review-runbook.mjs" SPEC_PATH MANIFEST_JSON FINAL_QA_REPORT_JSON --prepare-dispatch
 ```
 
-Supply the same `--options JSON` used to generate the Runbook. For committed work supply the approved pre-change commit via `--base SHA`; otherwise the tested HEAD is the base and every before/after byte must match the QA witness. Do not guess a base. On Claude Code use `--host claude-code` with its explicitly approved isolated host. No configuration, login or installation changes are authorized by this command. If no such host is available, report the blocker. Do not invoke `/review`, another reviewer, or a command from the reviewed diff.
+Preserve the manifest and report in the same authorized workspace until review settles. For `NATIVE_REVIEW_DISPATCH_REQUIRED`, use the returned `dispatchSha256` from a separately authorized host process (for example, a normal terminal in that workspace), not a shell tool nested inside the QA chat. If no direct host is authorized, hand off the command and digest without claiming completion or requesting CLOSE:
+
+```text
+node "<SKILL_ROOT>/runtime/review-runbook.mjs" SPEC_PATH MANIFEST_JSON FINAL_QA_REPORT_JSON --host codex --executable ABSOLUTE_CODEX_PATH --home ISOLATED_REVIEW_HOME --expected-dispatch DISPATCH_SHA256
+```
+
+Keep the same `--options JSON` and approved `--base SHA` on preparation and dispatch; for uncommitted work use the tested HEAD and exact QA witness. A changed input refuses dispatch. On Claude Code select `--host claude-code` on the same independent-host route. No configuration, login, installation changes or sandbox exceptions are authorized. Do not invoke `/review` or accept a pasted verdict. If the result is `REVIEW_ALREADY_STARTED`, keep the existing marker and any QA receipts and stop; direct launch is for eligible new dispatches, not replay. `NATIVE_REVIEW_HOST_ROUTING_FAILED` reports failed routing without asserting that replay is safe.
 
 Before asking for or acting on explicit CLOSE authorization, require `AWAITING_HUMAN_CLOSE`, an active ready SPEC, fresh COMPLETE and no known unsettled operation. Use existing read-only inspections, not a publication attempt. The lifecycle publisher still rechecks its transactional gates during authorized CLOSE. If the user already authorized CLOSE for this SPEC and this final-QA request, use that decision only after proving every user condition. A QA or generation request alone does not authorize CLOSE. On later turns use `--report-only` instead of host arguments to recheck without launching another reviewer. Show findings and stop; apply authorized scoped fixes and revalidate the affected scope before re-review. Missing, malformed, stale or interrupted results never waive review. Keep the receipts with execution evidence, never in Plan/Tasks, the HTML or results JSON.

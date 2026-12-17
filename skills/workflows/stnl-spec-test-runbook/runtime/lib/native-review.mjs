@@ -63,14 +63,16 @@ function asCompleted(proof, targetSha256) {
     ...(detailed?{summary:proof.summary,findings:proof.findings}:{})};
 }
 
-export async function coordinateNativeReview({directory, readCurrent, adapter}) {
+export async function coordinateNativeReview({directory, readCurrent, adapter, prepareOnly = false, expectedDispatch = null}) {
   const blocked=(reason,reviews=[])=>({state:'NATIVE_REVIEW_PENDING',reason,reviews});
   const initial=checkedTargets(await readCurrent());
   if(!initial)return blocked('CURRENT_RUNBOOK_PASS_REQUIRED');
+  const dispatchSha256=sha(json(initial));
+  if(expectedDispatch!==null&&expectedDispatch!==dispatchSha256)return blocked('REVIEW_DISPATCH_STALE');
   const root=await fs.realpath(directory);
   const physical=await fs.lstat(root);
   if(root!==directory||!physical.isDirectory())return blocked('REVIEW_DIRECTORY_UNPROVEN');
-  const statuses=[];
+  const statuses=[], remaining=[];
   const currentMatches=async()=>{
     const now=checkedTargets(await readCurrent());
     const metadata=await fs.lstat(root);
@@ -94,6 +96,10 @@ export async function coordinateNativeReview({directory, readCurrent, adapter}) 
       continue;
     }
     if(await owned(intentPath))return blocked('REVIEW_ALREADY_STARTED',statuses);
+    if(prepareOnly){
+      remaining.push(targetSha256);
+      continue;
+    }
     if(typeof adapter?.available!=='function'||typeof adapter.review!=='function'||!await adapter.available())
       return blocked('NATIVE_REVIEW_UNAVAILABLE',statuses);
     if(!await currentMatches())return blocked('REVIEW_TARGET_CHANGED',statuses);
@@ -103,7 +109,11 @@ export async function coordinateNativeReview({directory, readCurrent, adapter}) 
     // reserved, unknown dispatch/conclusion cannot be replayed as a new review.
     let proof;
     try{proof=await adapter.review({binding,targetSha256});}
-    catch{return blocked('NATIVE_REVIEW_INTERRUPTED',statuses);}
+    catch(error){
+      const reason=error?.code==='NATIVE_REVIEW_HOST_ROUTING_FAILED'
+        ? 'NATIVE_REVIEW_HOST_ROUTING_FAILED' : 'NATIVE_REVIEW_INTERRUPTED';
+      return blocked(reason,statuses);
+    }
     if(!await currentMatches())return blocked('REVIEW_TARGET_CHANGED',statuses);
     const native=asCompleted(proof,targetSha256);
     if(!native)return blocked('NATIVE_REVIEW_CONCLUSION_UNPROVEN',statuses);
@@ -114,6 +124,8 @@ export async function coordinateNativeReview({directory, readCurrent, adapter}) 
   }
   if(!await currentMatches())return blocked('REVIEW_TARGET_CHANGED',statuses);
   if(statuses.some(review=>review.verdict==='findings'))return {...blocked('NATIVE_REVIEW_FINDINGS',statuses),runbookSha256:initial.runbookSha256};
+  if(remaining.length)return {state:'NATIVE_REVIEW_DISPATCH_REQUIRED',dispatchSha256,
+    targetSha256s:remaining,runbookSha256:initial.runbookSha256,reviews:statuses};
   return {state:'AWAITING_HUMAN_CLOSE',runbookSha256:initial.runbookSha256,reviews:statuses};
 }
 
@@ -122,13 +134,13 @@ export async function coordinateNativeReview({directory, readCurrent, adapter}) 
 // The host still has to supply exact scope/origin evidence for the diff;
 // a caller-provided green summary cannot enter this route.
 export async function reviewCurrentRunbook({
-  specPath, manifestPath, options = {}, finalReportPath, directory, describe, adapter,
+  specPath, manifestPath, options = {}, finalReportPath, directory, describe, adapter, prepareOnly, expectedDispatch,
 }) {
   const first=await readRunbookReviewEvidence(specPath, manifestPath, options, finalReportPath);
   if(!first)return {state:'NATIVE_REVIEW_PENDING',reason:'CURRENT_RUNBOOK_PASS_REQUIRED',reviews:[]};
   const location=typeof directory==='function'?await directory(first):directory;
   return coordinateNativeReview({
-    directory:location, adapter,
+    directory:location, adapter, prepareOnly, expectedDispatch,
     readCurrent: async () => {
       const qa = await readRunbookReviewEvidence(specPath, manifestPath, options, finalReportPath);
       if (!qa || !Array.isArray(qa.testedWork) || !qa.testedWork.length || !Array.isArray(qa.reviewWitness)) return null;

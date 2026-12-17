@@ -4697,10 +4697,21 @@ export async function importBatch(file,source){
   const html=await fs.readFile(generated.output,'utf8');
   assert.equal([...html.matchAll(/data-scenario-id="TR-00[12]"/gu)].length,2);
   assert.match(html,/data-final-qa-verdict="passed"/u);
+  const reviewArgs=[path.join(runtime,'review-runbook.mjs'),f.specPath,manifestFile,reportFile];
+  const readPending=async args=>{
+    try{await run(process.execPath,[...reviewArgs,...args],{env});assert.fail('expected non-terminal review');}
+    catch(error){assert.equal(error.code,1);return JSON.parse(error.stdout);}
+  };
+  const prepared=await readPending(['--prepare-dispatch']);
+  assert.equal(prepared.state,'NATIVE_REVIEW_DISPATCH_REQUIRED',JSON.stringify(prepared));
+  assert.equal(prepared.targetSha256s.length,1);
+  assert.deepEqual(await readPending(['--prepare-dispatch']),prepared);
+  assert.equal((await readPending(['--host','codex','--executable','/no-such-host','--home','/no-such-home',
+    '--expected-dispatch','sha256:'+'0'.repeat(64)])).reason,'REVIEW_DISPATCH_STALE');
   if(process.env.STNL_FINAL_QA_PILOT_CODEX){
-    const result=JSON.parse((await run(process.execPath,[path.join(runtime,'review-runbook.mjs'),
-      f.specPath,manifestFile,reportFile,'--host','codex','--executable',process.env.STNL_FINAL_QA_PILOT_CODEX,
-      '--home',process.env.STNL_FINAL_QA_PILOT_HOME],{env})).stdout);
+    const result=JSON.parse((await run(process.execPath,[...reviewArgs,
+      '--host','codex','--executable',process.env.STNL_FINAL_QA_PILOT_CODEX,
+      '--home',process.env.STNL_FINAL_QA_PILOT_HOME,'--expected-dispatch',prepared.dispatchSha256],{env})).stdout);
     assert.equal(result.state,'AWAITING_HUMAN_CLOSE');
     assert.deepEqual(result.reviews.map(row=>[row.host,row.terminal,row.verdict]),[['codex','completed','clean']]);
     const readback=JSON.parse((await run(process.execPath,[path.join(runtime,'review-runbook.mjs'),
