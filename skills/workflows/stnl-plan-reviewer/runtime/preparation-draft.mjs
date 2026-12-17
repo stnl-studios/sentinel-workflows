@@ -19,7 +19,9 @@ const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const draftPath=owned=>path.join(path.dirname(owned.workspace.authorityPath),path.parse(owned.workspace.authorityPath).name+'-planning',path.basename(owned.root));
 const legacyDraftPath=owned=>path.join(path.dirname(owned.workspace.authorityPath),path.parse(owned.workspace.authorityPath).name+'-planning-draft-'+path.basename(owned.root));
 const json=value=>Buffer.from(JSON.stringify(value)+'\n');
-const specLayout='spec-root-v1';
+const specLayout='spec-root-v1',executionLayout='execution-root-v1';
+const canonicalLayout=layout=>[specLayout,executionLayout].includes(layout);
+const initialDraftStage=owned=>path.join(path.dirname(owned.root),path.basename(owned.root)+'.draft-root');
 const specDraftRoot=owned=>path.dirname(owned.workspace.authorityPath);
 const reservedDraftEntries=['plan.md','tasks.md','plans','tasks'];
 const lstatMaybe=file=>fs.lstat(file).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
@@ -327,13 +329,13 @@ async function copy(files,root,scratch,{editableSource=null}={}){
 async function draftBinding(owned,{allowInitializing=false,limits}={}){
  const link=await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root,limits});
  const binding=parseStrictJson((await readPreviewFile(link,limits)).bytes.toString('utf8'));
- const keys=['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath',...(binding.initializing===true?['initializing']:[]),...(binding.layout===specLayout?['layout',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])];
+ const keys=['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath',...(binding.initializing===true?['initializing']:[]),...(canonicalLayout(binding.layout)?['layout',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])];
  if(binding.resumeDecisionSha256!==undefined&&(!/^sha256:[a-f0-9]{64}$/u.test(binding.resumeDecisionSha256)||binding.rollbackPredecessor||binding.initializing||owned.marker.operation!=='PLAN'))fail('Invalid canonical recovery binding');
  if(binding.initializing===true&&!allowInitializing)fail('Draft initialization is incomplete; retry create before editing or capture');
  if(!equal(Object.keys(binding).sort(),keys.sort())||binding.format!=='stnl-editable-draft-v1'
-  ||binding.draftRoot!==(binding.layout===specLayout?specDraftRoot(owned):((await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root,limits})).endsWith('.draft.owner.json')?draftPath(owned):legacyDraftPath(owned)))||binding.candidateExecutionRoot!==owned.root||binding.specPath!==owned.marker.specPath
-  ||!equal(binding.draftIdentity,await directoryIdentity(binding.draftRoot)))fail('Draft allocation or physical identity differs');
- if(binding.layout===specLayout)await specClaim(owned,{limits});
+  ||binding.draftRoot!==(binding.layout===executionLayout?owned.workspace.executionRoot:binding.layout===specLayout?specDraftRoot(owned):((await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root,limits})).endsWith('.draft.owner.json')?draftPath(owned):legacyDraftPath(owned)))||binding.candidateExecutionRoot!==owned.root||binding.specPath!==owned.marker.specPath
+  ||!equal(binding.draftIdentity,await directoryIdentity(binding.layout===executionLayout&&binding.initializing&&!(await lstatMaybe(binding.draftRoot))?initialDraftStage(owned):binding.draftRoot)))fail('Draft allocation or physical identity differs');
+ if(canonicalLayout(binding.layout))await specClaim(owned,{limits});
  return binding;
 }
 // Cross-checkout recovery deliberately starts without execution authority. It
@@ -348,7 +350,7 @@ async function inspectCanonicalDraftRecoveryInternal({specPath,filesystemContext
  if(names.some(name=>knownSpecNames.test(name)&&name!==path.basename(workspace.authorityPath)))
   fail('Multiple SPEC documents share the recovery directory');
  const current=await inspectCurrentExecution(workspace.authorityPath);
- if(current.state!=='NO_EXECUTION'||await lstatMaybe(workspace.executionRoot))
+ if(current.state!=='NO_EXECUTION'||await lstatMaybe(workspace.executionRoot)&&!(checkLocalOwner&&current.executionDraft))
   fail('Existing execution requires the current continuation path');
  if(checkLocalOwner){
   const registryPath=await preparationRegistryPath(workspace);
@@ -371,6 +373,7 @@ async function inspectCanonicalDraftRecoveryInternal({specPath,filesystemContext
    }
   }
  }
+ if(current.executionDraft)fail('Registered execution draft must resume its own local binding');
  const files=await canonicalArtifacts(root);
  const expected=files.has('plan.md')?canonicalPreparationInventory(files.get('plan.md')):['plan.md','tasks.md'];
  const missing=expected.filter(name=>!files.has(name));
@@ -588,25 +591,42 @@ async function createPreparationDraftLocked(options){
   }
   try{await fs.mkdir(controls,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
   await directoryIdentity(controls);
+  if(!occupied&&owned.marker.operation==='PLAN'&&owned.workspace.kind==='lifecycle'){
+   const sourceStage=initialDraftStage(owned),target=owned.workspace.executionRoot;
+   if(await lstatMaybe(target))fail('Execution draft destination is already occupied');
+   try{await fs.mkdir(sourceStage,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
+   if((await fs.readdir(sourceStage)).length)fail('Execution draft stage is not empty');
+   binding={format:'stnl-editable-draft-v1',layout:executionLayout,draftRoot:target,
+    draftIdentity:await directoryIdentity(sourceStage),candidateExecutionRoot:owned.root,specPath:owned.marker.specPath,initializing:true};
+   await publishDraftBinding(file,json(binding));
+  }else{
   binding={format:'stnl-editable-draft-v1',layout:specLayout,draftRoot,draftIdentity,
    candidateExecutionRoot:owned.root,specPath:owned.marker.specPath,...(rollbackPredecessor?{rollbackPredecessor}:{}),...(!occupied?{initializing:true}:{})};
   await publishDraftBinding(file,json(binding));
   // A new REPLAN can edit its verified predecessor in place. No capture or
   // approval is copied; the new allocation must capture and be approved again.
   if(occupied)return {status:'EDITABLE_DRAFT',...binding,executionAuthority:false};
+  }
+ }
+ if(binding.layout===executionLayout&&!(await lstatMaybe(binding.draftRoot))){
+  const staged=initialDraftStage(owned);
+  if(!equal(binding.draftIdentity,await directoryIdentity(staged)))fail('Execution draft stage changed before registration');
+  if((await fs.readdir(staged)).length)fail('Execution draft stage changed before registration');
+  await fs.rename(staged,binding.draftRoot);
+  await syncLockParent(path.dirname(staged));await syncLockParent(path.dirname(binding.draftRoot));
  }
  // Until every source document exists byte-exactly, capture must not interpret
  // a partial draft as intentional slice removal. Retry fills only missing files.
  const source=await artifactsAt(owned.root,{technical:true});
  const scratch=writeScratch(owned,await preparationDraftPaths(options));
- if(binding.layout===specLayout)for(const name of await fs.readdir(scratch.directory))await removeInitStage(scratch,binding.draftRoot,source,name);
+ if(canonicalLayout(binding.layout))for(const name of await fs.readdir(scratch.directory))await removeInitStage(scratch,binding.draftRoot,source,name);
  const partial=await editableArtifacts(binding);
  for(const [name,bytes] of partial)if(!source.has(name)||!source.get(name).equals(bytes))fail('Incomplete draft contains changed content; preserve and recover it before create');
  for(const [name,bytes] of source)if(!partial.has(name)){
   const target=path.join(binding.draftRoot,name),parent=path.dirname(target);
   if(parent!==binding.draftRoot)try{await fs.mkdir(parent);}catch(error){if(error.code!=='EEXIST')throw error;}
   await directoryIdentity(parent);
-  if(binding.layout===specLayout)await seedMissingDraftFile(binding,scratch,source,name,bytes);
+  if(canonicalLayout(binding.layout))await seedMissingDraftFile(binding,scratch,source,name,bytes);
   else await writeNew(target,bytes,0o644);
  }
  if(!equal(binding.draftIdentity,await directoryIdentity(binding.draftRoot))
@@ -674,7 +694,7 @@ async function capturePreparationDraftLocked(options,{expectedSourceArtifacts=nu
  // A new directory-based draft is never rewritten during capture. The
  // snapshot binds both the unchanged authored source and normalized review
  // bytes. Legacy captures retain the original readback contract.
- const authored=binding.layout===specLayout?sourceManifest(source):null;
+ const authored=canonicalLayout(binding.layout)?sourceManifest(source):null;
  if(authored===null){
   await copy(final,binding.draftRoot,scratch,{editableSource:source});
   if(!equal(manifest(final),manifest(await editableArtifacts(binding))))fail('Editable draft changed during capture writeback');
@@ -713,6 +733,16 @@ export async function revisePreparationDraft(options){
     ||!equal(snapshot.draftIdentity,binding.draftIdentity)||!Array.isArray(snapshot.artifacts))fail('Capture allocation differs');
   if(approved){const approval=parseStrictJson(approved.bytes.toString('utf8'));
    if(approval.format!=='stnl-user-draft-approval-v1'||approval.captureSha256!==hash(captured.bytes))fail('Approval differs from archived capture');}
+  if(binding.layout===executionLayout){
+   // The only current approval is removed first; interruption cannot lend it
+   // to the next revision. This layout retains no older authoring snapshots.
+   for(const [file,item] of [[paths.approval,approved],[paths.capture,captured]])if(item){
+    const current=await readOwnedFile(file);
+    if(!current.bytes.equals(item.bytes)||!equal(current.identity,item.identity))fail('Draft control changed during revision');
+    await fs.unlink(file);await syncLockParent(path.dirname(file));
+   }
+   return {status:'EDITABLE_DRAFT',draftRoot:binding.draftRoot,approvalRequired:true,executionAuthority:false};
+  }
   const history=paths.capture+'.history';
   try{await fs.mkdir(history,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
   await directoryIdentity(history);
@@ -755,12 +785,12 @@ async function approvePreparationDraftLocked(options){
 async function assertDraftCapture(options,limits){
  const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,{...options,limits});
  const binding=await draftBinding(owned,{limits}),bytes=(await readPreviewFile(await capturePath({...options,limits}),limits)).bytes,snapshot=parseStrictJson(bytes.toString('utf8'));
- if(!equal(Object.keys(snapshot).sort(),['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath','requirementsAuthority','artifacts',...(binding.layout===specLayout?['layout','sourceArtifacts',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])].sort())||snapshot.resumeDecisionSha256!==binding.resumeDecisionSha256||!equal(snapshot.rollbackPredecessor,binding.rollbackPredecessor)||snapshot.format!=='stnl-draft-capture-v1'||snapshot.layout!==binding.layout||!equal(snapshot.draftIdentity,binding.draftIdentity)||snapshot.candidateExecutionRoot!==owned.root||snapshot.draftRoot!==binding.draftRoot||snapshot.specPath!==owned.marker.specPath)fail('Capture allocation differs');
+ if(!equal(Object.keys(snapshot).sort(),['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath','requirementsAuthority','artifacts',...(canonicalLayout(binding.layout)?['layout','sourceArtifacts',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])].sort())||snapshot.resumeDecisionSha256!==binding.resumeDecisionSha256||!equal(snapshot.rollbackPredecessor,binding.rollbackPredecessor)||snapshot.format!=='stnl-draft-capture-v1'||snapshot.layout!==binding.layout||!equal(snapshot.draftIdentity,binding.draftIdentity)||snapshot.candidateExecutionRoot!==owned.root||snapshot.draftRoot!==binding.draftRoot||snapshot.specPath!==owned.marker.specPath)fail('Capture allocation differs');
  const expected=JSON.stringify(snapshot.artifacts);
  const authored=await editableArtifacts(binding,limits);
- const sourceMatches=binding.layout===specLayout?equal(snapshot.sourceArtifacts,sourceManifest(authored)):expected===JSON.stringify(manifest(authored));
+ const sourceMatches=canonicalLayout(binding.layout)?equal(snapshot.sourceArtifacts,sourceManifest(authored)):expected===JSON.stringify(manifest(authored));
  if(!sourceMatches||expected!==JSON.stringify(manifest(await artifactsAt(owned.root,{technical:true,limits}))))fail('Draft or technical snapshot changed after capture');
- return {candidateExecutionRoot:owned.root,captureSha256:hash(bytes),snapshotPath:await capturePath({...options,limits}),artifacts:snapshot.artifacts,
+ return {candidateExecutionRoot:owned.root,captureSha256:hash(bytes),...(binding.layout===executionLayout?{executionDraftRoot:binding.draftRoot}:{}),snapshotPath:await capturePath({...options,limits}),artifacts:snapshot.artifacts,
   ...(binding.resumeDecisionSha256?{resumeDecisionSha256:binding.resumeDecisionSha256}:{})};
 }
 // Visual handoff reads the existing capture without recording approval.
@@ -807,7 +837,7 @@ export async function bindReplacementDraftApproval(options,expectedCaptureSha256
   if(!equal(Object.keys(approval).sort(),['format','captureSha256'].sort())||
     approval.format!=='stnl-user-draft-approval-v1'||approval.captureSha256!==expectedCaptureSha256)fail('User approval changed');
   const authored=await editableArtifacts(binding);
-  const sourceMatches=binding.layout===specLayout?equal(snapshot.sourceArtifacts,sourceManifest(authored)):
+  const sourceMatches=canonicalLayout(binding.layout)?equal(snapshot.sourceArtifacts,sourceManifest(authored)):
     equal(snapshot.artifacts,manifest(authored));
   if(!sourceMatches)fail('Editable draft changed before replacement activation');
  };

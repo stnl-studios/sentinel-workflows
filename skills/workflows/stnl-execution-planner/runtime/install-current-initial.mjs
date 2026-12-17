@@ -8,10 +8,10 @@ import {assertPreparationDraftApproval} from './preparation-draft.mjs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {resolveCurrentExecutionContext,executionWorkspaceFromContext} from './execution-workspace.mjs';
-import {inspectCurrentExecution,captureCurrentExecution,observeCurrentDeliveryWork} from './execution-current-reader.mjs';
+import {inspectCurrentExecution,inspectCurrentDocumentaryAuthority,captureCurrentExecution,observeCurrentDeliveryWork} from './execution-current-reader.mjs';
 import {approveInitialPreparation,validateCurrentPreparation} from './execution-preparation-current.mjs';
 import {validateCurrentCandidate,validateCurrentActivation} from './execution-current.mjs';
-import {captureExecutionTree,readOwnedFile,writeNew,publishExecutionUpdate,recoverCurrentReplacementPublication,withExecutionPublicationLock,assertNoPendingExecutionPublication} from './execution-publication.mjs';
+import {captureExecutionTree,readOwnedFile,writeNew,publishExecutionUpdate,recoverCurrentReplacementPublication,withExecutionPublicationLock,assertNoPendingExecutionPublication,registeredInitialExecutionDraft} from './execution-publication.mjs';
 
 import {preparePreparationCandidate} from './prepare-task-candidate.mjs';
 import {assertPreparationCandidate} from './prepare-plan-candidate.mjs';
@@ -57,6 +57,11 @@ export async function installCurrentInitial({specPath,preparationRoot,review,che
   const ownSource=ownerPresent?await assertPreparationCandidate(root,specPath,{filesystemContext}):null;
   if(ownSource&&(ownSource.marker.operation!=='PLAN'||ownSource.marker.source!==null))
     fail('STALE_BASE','Initial requires a registered PLAN without predecessor');
+  const draftSource=initialApproval.executionDraftRoot
+    ? await registeredInitialExecutionDraft(workspace) : null;
+  if(Boolean(initial.executionDraft)!==Boolean(draftSource)
+    ||draftSource&&(draftSource.candidate!==root||draftSource.initializing))
+    fail('STALE_APPROVAL','Initial draft predecessor differs from its approved allocation');
   const sourceTree=await captureExecutionTree(root);
   const artifacts=await filesAt(root,sourceTree,{allowGenerated:ownSource!==null});
   if(!same(sourceTree,await captureExecutionTree(root))) fail('STALE_APPROVAL','reviewed source changed during capture');
@@ -127,7 +132,12 @@ export async function installCurrentInitial({specPath,preparationRoot,review,che
     return same(authored,reviewed);
   };
   const result=await publishExecutionUpdate({workspace:currentWorkspace,candidateExecutionRoot:candidate,
-    expectedTree:null,expectedActivationId:null,currentInitial:true,preparationRecord:owned.marker,checkpoint,
+    expectedTree:draftSource?.tree??null,expectedActivationId:null,currentInitial:true,preparationRecord:owned.marker,checkpoint,
+    ...(draftSource?{recheckProducts:assertProduct,recheckRequirements:async()=>{
+      const current=await inspectCurrentDocumentaryAuthority(specPath);
+      if(current.requirementsAuthority!==initial.requirementsAuthority||current.documentStatus==='closed')
+        fail('REQUIREMENTS_CHANGED','Initial documentary authority changed before activation');
+    }}:{}),
     preparationDraftCaptureSha256:initialApproval.captureSha256,
     readActivated:()=>readActivated(specPath),
     authorizeDiff:async()=>{

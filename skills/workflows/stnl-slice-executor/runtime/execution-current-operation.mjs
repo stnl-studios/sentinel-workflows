@@ -14,7 +14,7 @@ import {execFile} from 'node:child_process';
 import {promisify,isDeepStrictEqual} from 'node:util';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {computeRequirementsAuthority,resolveCurrentExecutionContext,executionWorkspaceFromContext} from './execution-workspace.mjs';
-import {captureCurrentExecution,captureCurrentActiveExecution,observeCurrentDeliveryWork,preflightCurrentPreparationPaths} from './execution-current-reader.mjs';
+import {captureCurrentExecution,captureCurrentActiveExecution,observeCurrentDeliveryWork,preflightCurrentPreparationPaths,inspectCurrentExecution} from './execution-current-reader.mjs';
 import {parseCurrentJson,validateCurrentEvidence,validateCurrentCandidate,validateCurrentActivation,validateCurrentImage,validateDocumentaryRequest,currentOperationBindingSha256,currentTerminalProjection,validateCurrentAbortDisposition} from './execution-current.mjs';
 import {verifyWorkObservation,findingsRoundCaptureSha256,NATIVE_JUDGMENT_VARIANT,restoreCaptureSources,
   projectNativeJudgment,isolatedFormalReviewPrompt,assertIndependentFormalMaterial,currentOutputPaths,validateNativeContinuation,nativeContinuationSha256,validateRemovalPreimage} from './execution-evidence-proof.mjs';
@@ -3172,7 +3172,18 @@ export async function resume(handle,{agentProbe=null}={}) {
   return {phase,nextAction:'reserve-dispatch'};
 }
 
-export async function inspect(specPath) {return captureCurrentExecution(specPath).then(value=>value.inspection);}
+export async function inspect(specPath) {
+  try{return (await captureCurrentExecution(specPath)).inspection;}
+  catch(error){
+    if(error.code!=='CURRENT_FORMAT_REQUIRED')throw error;
+    const unactivated=await inspectCurrentExecution(specPath);
+    // Report a proven unactivated draft without opening any operation. Keep
+    // the existing strict behavior for foreign/absent execution roots.
+    if(unactivated.state==='NO_EXECUTION'&&unactivated.executionDraft===true&&unactivated.normalHandoff===null)
+      return unactivated;
+    throw error;
+  }
+}
 
 /** Read an authenticated current evidence carrier, never arbitrary filesystem input. */
 export async function inspectEvidence({specPath=null,originFile=null,deliveryId,recordId=null,objectId=null}={}) {

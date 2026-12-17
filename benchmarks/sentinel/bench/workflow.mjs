@@ -115,10 +115,17 @@ function revisePlanWithArchive(m,specPath,root,capture,observation,reviewed){
  const authority=inspectAuthority(m);
  if(path.resolve(authority.specPath)!==path.resolve(specPath)||nextOperation(authority)!=='PLAN'||authority.current?.output?.state!=='NO_EXECUTION')throw Object.assign(Error('rejected revision requires ready SPEC with NO_EXECUTION'),{code:'RECOVERY_AUTHORITY_BLOCKED'});
  const result=callPreparationExport(m,'revisePreparationDraft',specPath,root,{rejectedCaptureSha256:capture.captureSha256,...(approvalBytes?{reviewedApprovalSha256:'sha256:'+sha256(approvalBytes)}:{})});
- if(result?.status!=='EDITABLE_DRAFT'||result.executionAuthority!==false||result.approvalRequired!==true||typeof result.archivedCapture!=='string')throw Error('unexpected rejected revision outcome');
- confined(m.workspace,result.draftRoot);const archive=confined(m.workspace,result.archivedCapture);
- if(!fs.readFileSync(confined(m.workspace,path.join(archive,'capture.json'))).equals(bytes))throw Error('archived rejected capture differs');
- if(approvalBytes&&!fs.readFileSync(confined(m.workspace,path.join(archive,'approval.json'))).equals(approvalBytes))throw Error('archived plan approval differs');
+ if(result?.status!=='EDITABLE_DRAFT'||result.executionAuthority!==false||result.approvalRequired!==true)throw Error('unexpected rejected revision outcome');
+ const reopened=confined(m.workspace,result.draftRoot);
+ if(snapshot.layout==='execution-root-v1'){
+  if(result.archivedCapture!==undefined||reopened!==confined(m.workspace,snapshot.draftRoot))
+   throw Error('in-place revision must not archive or replace its editable directory');
+ }else{
+  if(typeof result.archivedCapture!=='string')throw Error('legacy revision archive is missing');
+  const archive=confined(m.workspace,result.archivedCapture);
+  if(!fs.readFileSync(confined(m.workspace,path.join(archive,'capture.json'))).equals(bytes))throw Error('archived rejected capture differs');
+  if(approvalBytes&&!fs.readFileSync(confined(m.workspace,path.join(archive,'approval.json'))).equals(approvalBytes))throw Error('archived plan approval differs');
+ }
  for(const key of ['capture','approval']){try{fs.lstatSync(paths[key]);throw Error('revision left an active '+key);}catch(e){if(e.code!=='ENOENT')throw e;}}
  return {...result,recovery:'REJECTED_PLAN_CAPTURE',rejectedCaptureSha256:capture.captureSha256};
 }
@@ -128,7 +135,11 @@ export function nextOperation(a){
  if(l.lifecycle_status==='closed')return a.current?.exitCode===0&&c?.state==='SPEC_CLOSED'&&l.execution_state==='NOT_APPLICABLE'&&l.normal_handoff===null?'CLOSED':'BLOCKED';
  if(l.lifecycle_status==='draft')return 'READINESS';
  if(l.lifecycle_status!=='ready'||a.current?.exitCode!==0)return 'BLOCKED';
- if(c.state==='NO_EXECUTION')return l.execution_state==='EMPTY'&&l.legal_execution_operations?.includes('PLAN')?'PLAN':'BLOCKED';
+ if(c.state==='NO_EXECUTION'){
+  if(c.executionDraft===true&&c.activationId===null&&c.normalHandoff===null&&l.authority==='execution-runtime-required'
+    &&l.execution_state===null&&l.normal_handoff===null)return 'PLAN';
+  return l.execution_state==='EMPTY'&&l.legal_execution_operations?.includes('PLAN')?'PLAN':'BLOCKED';
+ }
  if(c.state==='COMPLETE')return c.normalHandoff===null?'CLOSE':'BLOCKED';
  const h=c.normalHandoff;if(!h||typeof h.slice!=='string'||!h.slice||!['EXECUTE_SLICE','APPLY_FINDINGS','VALIDATE_SLICE'].includes(h.operation))return 'BLOCKED';
  return h.operation;

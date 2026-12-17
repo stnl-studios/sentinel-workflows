@@ -752,3 +752,92 @@ test('draft CLI rejects duplicate options before recovery admission',async()=>{
  await assert.rejects(run(process.execPath,[file,'inspect-resume','--spec-path','missing','--spec-path','other']),
   error=>/duplicate draft arguments/u.test(error.stderr));
 });
+
+test('new lifecycle Plan and Tasks are canonical under execution before and after activation',async t=>{
+ const f=await fixture(t,{form:'lifecycle',single:true}),draft=await createPreparationDraft(f);
+ const root=path.join(path.dirname(f.specPath),'execution');
+ assert.equal(draft.draftRoot,root);
+ assert.deepEqual((await fs.readdir(root)).sort(),['plan.md','plans','tasks','tasks.md']);
+ await assert.rejects(fs.lstat(path.join(path.dirname(f.specPath),'plan.md')),{code:'ENOENT'});
+ const before=await inspectCurrentExecution(f.specPath);
+ assert.equal(before.executionDraft,true);assert.equal(before.normalHandoff,null);assert.equal(before.activationId,null);
+ const controllerCli=path.resolve('skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
+ const cliStatus=JSON.parse((await run(process.execPath,[controllerCli,'inspect','--spec-path',f.specPath])).stdout);
+ assert.deepEqual(cliStatus,before);
+ await assert.rejects(run(process.execPath,[controllerCli,'begin','--spec-path',f.specPath,'--slice','slice-01','--operation','EXECUTE_SLICE']));
+ await assert.rejects(fs.lstat(path.join(root,'activation.json')),{code:'ENOENT'});
+ const api=await import('../skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs');
+ const resume=await api.inspectCanonicalDraftRecovery(f);
+ assert.equal(resume.status,'CONTINUE_EXISTING_LOCAL_DRAFT');
+ assert.equal(resume.candidateExecutionRoot,f.candidateExecutionRoot);
+ await fs.appendFile(path.join(root,'tasks','slice-01.md'),'\n');
+ const captured=await capturePreparationDraft(f);
+ await approvePreparationDraft({...f,approvedCaptureSha256:captured.captureSha256});
+ const review=reviewFor((await serializePlanPathClaims(f)).authority);
+ await fs.appendFile(path.join(root,'tasks','slice-01.md'),'\n');
+ await assert.rejects(publishPreparationCandidate({...f,reviewDecision:review}),{code:'STALE_APPROVAL'});
+ const controls=await preparationDraftPaths(f);
+ const revised=await revisePreparationDraft(f);
+ assert.equal(revised.draftRoot,root);
+ assert.equal(revised.archivedCapture,undefined);
+ await assert.rejects(fs.lstat(controls.capture+'.history'),{code:'ENOENT'});
+ const second=await capturePreparationDraft(f);
+ await approvePreparationDraft({...f,approvedCaptureSha256:second.captureSha256});
+ const result=await publishPreparationCandidate({...f,reviewDecision:reviewFor((await serializePlanPathClaims(f)).authority)});
+ assert.equal(result.publication,'confirmed');
+ assert.equal((await inspectCurrentExecution(f.specPath)).state,'MATERIALIZED_PRISTINE');
+ assert.ok((await fs.stat(path.join(root,'tasks','slice-01.md'))).isFile());
+ await assert.rejects(fs.lstat(path.join(path.dirname(f.specPath),'plan.md')),{code:'ENOENT'});
+});
+
+for(const phase of ['before-backup','after-backup','before-activation','after-activation-intent'])test('registered lifecycle draft resumes the same approval after '+phase,async t=>{
+ const f=await fixture(t,{form:'lifecycle',single:true}),draft=await createPreparationDraft(f);
+ const capture=await capturePreparationDraft(f);
+ await approvePreparationDraft({...f,approvedCaptureSha256:capture.captureSha256});
+ const approval=await fs.readFile((await preparationDraftPaths(f)).approval);
+ const review=reviewFor((await serializePlanPathClaims(f)).authority);
+ const {installCurrentInitial,recoverCurrentInitialPublication}=await import('../skills/workflows/stnl-execution-planner/runtime/install-current-initial.mjs');
+ const options={specPath:f.specPath,preparationRoot:f.candidateExecutionRoot,review,expectedDraftCaptureSha256:capture.captureSha256};
+ let allocation;
+ await assert.rejects(installCurrentInitial({...options,checkpoint:async name=>{if(name===phase)throw new Error('controlled interruption');}}),
+   error=>{allocation=error.allocation;return Boolean(allocation)&&/controlled interruption/u.test(error.message);});
+ const restored=await recoverCurrentInitialPublication({specPath:f.specPath,allocation});
+ assert.equal(restored.classification,'initial-draft-resumable');
+ assert.equal(restored.candidateRoot,f.candidateExecutionRoot);
+ assert.deepEqual(await fs.readFile((await preparationDraftPaths(f)).approval),approval);
+ assert.equal((await createPreparationDraft(f)).draftRoot,draft.draftRoot);
+ const result=await installCurrentInitial(options);
+ assert.equal(result.publication,'confirmed');
+ assert.equal((await inspectCurrentExecution(f.specPath)).state,'MATERIALIZED_PRISTINE');
+});
+
+test('foreign lifecycle execution directory was never adopted as an Initial draft',async t=>{
+ const f=await fixture(t,{form:'lifecycle',single:true});
+ const root=path.join(path.dirname(f.specPath),'execution');
+ await fs.mkdir(root);
+ await fs.writeFile(path.join(root,'plan.md'),'foreign plan');
+ await assert.rejects(createPreparationDraft(f));
+ await assert.rejects(inspectCurrentExecution(f.specPath),{code:'CURRENT_FORMAT_REQUIRED'});
+ assert.equal(await fs.readFile(path.join(root,'plan.md'),'utf8'),'foreign plan');
+});
+
+test('confirmed lifecycle draft activation is cleaned up without a second activation',async t=>{
+ const f=await fixture(t,{form:'lifecycle',single:true});
+ const draft=await createPreparationDraft(f);
+ const capture=await capturePreparationDraft(f);
+ await approvePreparationDraft({...f,approvedCaptureSha256:capture.captureSha256});
+ const review=reviewFor((await serializePlanPathClaims(f)).authority);
+ const {installCurrentInitial,recoverCurrentInitialPublication}=await import('../skills/workflows/stnl-execution-planner/runtime/install-current-initial.mjs');
+ const options={specPath:f.specPath,preparationRoot:f.candidateExecutionRoot,review,expectedDraftCaptureSha256:capture.captureSha256};
+ let allocation;
+ await assert.rejects(installCurrentInitial({...options,checkpoint:async name=>{if(name==='after-activation')throw new Error('controlled post-activation interruption');}}),
+   error=>{allocation=error.allocation;return Boolean(allocation)&&/controlled post-activation interruption/u.test(error.message);});
+ const bytes=await fs.readFile(path.join(draft.draftRoot,'activation.json'));
+ const before=await inspectCurrentExecution(f.specPath);
+ const after=await recoverCurrentInitialPublication({specPath:f.specPath,allocation});
+ assert.equal(after.publication,'confirmed');
+ assert.equal(after.expectedActivationId,before.activationId);
+ assert.equal(before.sequence,1);
+ assert.deepEqual(await fs.readFile(path.join(draft.draftRoot,'activation.json')),bytes);
+ await assert.rejects(installCurrentInitial(options),{code:'STALE_BASE'});
+});
