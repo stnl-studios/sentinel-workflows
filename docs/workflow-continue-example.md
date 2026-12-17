@@ -6,7 +6,7 @@ Copie [`execution-continue.md`](../templates/prompts/execution-continue.md) no c
 
 1. **Planejamento:** prepare SPEC, Plan e Tasks e pare para aprovação.
 2. **Slices:** um coordenador avança por todas as slices aprovadas. Cada etapa nova de execução, validação independente ou correção admitida usa um agente limpo, com apenas o escopo e a evidência pertinentes. Se já existir uma operação pendente, respeite sua identidade e recupere o handle em vez de abrir outra. Registre o último PASS formal e a confirmação de `COMPLETE`. Se o Runbook estiver no plano, pare aqui, sem rodá-lo nesse chat.
-3. **Runbook:** abra um chat novo e cole [execution-final-qa.md](../templates/prompts/execution-final-qa.md) com o mesmo `SPEC_PATH`. O coordenador lê o estado salvo e inicia só os testes finais autorizados, sem pedir outro comando. Não relance slices concluídas nem repita testes com evidência válida. Sem PASS final ou com operação pendente, ainda não inicie os testes finais. Gerar o HTML não é executar testes; caso obrigatório que não rodou permanece pendente.
+3. **Runbook:** abra um chat novo e cole o prompt de QA que o agente entregou com o mesmo `SPEC_PATH`. Ele usa as skills instaladas; o projeto não precisa ter os templates do Sentinel. Neste repositório, há também uma [cópia do prompt](../templates/prompts/execution-final-qa.md). O coordenador lê o estado salvo e inicia só os testes finais autorizados, sem pedir outro comando. Não relance slices concluídas nem repita testes com evidência válida. Sem PASS final ou com operação pendente, ainda não inicie os testes finais. Gerar o HTML não é executar testes; caso obrigatório que não rodou permanece pendente.
 
 ## Distinção de RESUME
 

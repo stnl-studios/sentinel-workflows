@@ -1,4 +1,4 @@
-Continue pelo QA final já aprovado desta SPEC como agente principal.
+Continue pelo QA final já aprovado desta SPEC como agente principal, usando a skill instalada `stnl-spec-test-runbook`.
 SPEC_PATH={{SPEC_PATH}}
 
 Confirme o estado COMPLETE atual e o QA final no Plan e nas Tasks aprovados. Se faltar autorização, houver slice incompleta ou operação de slice pendente, não inicie nem retome QA e não ofereça CLOSE; indique o bloqueio. Só após essa conferência, se o mesmo QA já estiver pendente, retome o handle existente antes de qualquer novo teste; não duplique a operação. Não repita slices nem testes com evidência válida.

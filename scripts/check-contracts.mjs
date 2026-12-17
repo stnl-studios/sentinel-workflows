@@ -516,13 +516,16 @@ function checkLaunchers(root) {
   requirePattern(continuation, /estado salvo[^\n]*handle pendente[^\n]*não abra outra nem repita etapas com prova válida/u, category, "continuation must preserve pending ownership and valid evidence");
   requirePattern(continuation, /validação formal independente[^\n]*sem pedir confirmação[^\n]*não trate o check de implementação como PASS formal/u, category, "continuation must coordinate independent validation without redundant confirmation");
   requirePattern(continuation, /Runbook[^\n]*após COMPLETE[^\n]*Pare antes do CLOSE[^\n]*bloqueio real[^\n]*Não execute RECONCILE nem merge/u, category, "continuation must preserve the QA handoff and explicit boundaries");
-  requirePattern(continuation, /execution-final-qa\.md[^\n]*sem oferecer CLOSE/u, category, "slice chat must not offer CLOSE before required QA");
+  requirePattern(continuation, /prompt copiável para um chat novo de QA final com o mesmo SPEC_PATH[^\n]*skill instalada[^\n]*sem oferecer CLOSE/u, category, "slice chat must provide a portable handoff without offering CLOSE");
+  forbidPattern(continuation, /templates\/prompts\//u, category, "continuation must not depend on source templates");
 
   const qa = read(actual["execution-final-qa"], "L001_REGISTRY");
   const finalQa = "L021_FINAL_QA";
   if (JSON.stringify(qa.match(/\{\{[^}]+\}\}/gu)) !== '["{{SPEC_PATH}}"]' || qa.trimEnd().split("\n").length > 8)
     reject(finalQa, "final QA must stay compact with only SPEC_PATH");
   forbidPattern(qa, /^(?:Use `stnl-|OPERATION=|SLICE=|MODE=)/mu, finalQa, "final QA is a coordinator request");
+  requirePattern(qa, /^Continue pelo QA final já aprovado desta SPEC como agente principal, usando a skill instalada `stnl-spec-test-runbook`\.\nSPEC_PATH=\{\{SPEC_PATH\}\}$/mu, finalQa, "final QA must route explicitly to the installed Runbook skill");
+  forbidPattern(qa, /templates\/prompts\/|GENERATE_RUNBOOK/u, finalQa, "final QA cannot require a source template or become a generation-only request");
   requirePattern(qa, /COMPLETE atual[^\n]*Plan e nas Tasks aprovados\. Se faltar autorização, houver slice incompleta ou operação de slice pendente[^\n]*não inicie nem retome QA e não ofereça CLOSE[^\n]*Só após essa conferência[^\n]*mesmo QA já estiver pendente[^\n]*retome o handle existente antes de qualquer novo teste/u, finalQa, "QA must not start or offer CLOSE without admission");
   requirePattern(qa, /testes obrigatórios[^\n]*revisão estruturada[^\n]*host isolado autorizado[^\n]*informe o bloqueio[^\n]*HTML não é prova[^\n]*mantenha a SPEC aberta/u, finalQa, "QA must require evidence and independent review");
   requirePattern(qa, /Antes de oferecer ou executar CLOSE, exija AWAITING_HUMAN_CLOSE e confirme, por leitura, SPEC ativa e ready, COMPLETE atual e nenhuma operação pendente conhecida[^\n]*execute CLOSE somente se[^\n]*autorizou explicitamente[^\n]*mesma SPEC e este pedido de QA[^\n]*todas as condições foram verificadas[^\n]*verificações do publicador[^\n]*sozinho não autoriza fechar/u, finalQa, "QA must preserve the explicit decision and publisher gates");
@@ -629,7 +632,11 @@ function checkRepository(root) {
   for (const file of realFiles(promptRoot).filter((candidate) => candidate.endsWith(".md"))) {
     const text = read(file);
     if (/SCOUT_CALL|stnl[-_]spec[-_]context[-_]scout|context[ -]scout/iu.test(text)) reject("C010_SCOUT_BOUNDARY", `launcher must not route to context scout: ${file}`);
-    if (path.basename(file) !== "spec-test-runbook.md" && /GENERATE_RUNBOOK|stnl-spec-test-runbook/u.test(text)) reject("C011_RUNBOOK_ISOLATION", `implicit path invokes runbook generation: ${file}`);
+    const promptName = path.basename(file);
+    const unauthorizedRunbook = promptName === "execution-final-qa.md"
+      ? /GENERATE_RUNBOOK/u.test(text)
+      : /GENERATE_RUNBOOK|stnl-spec-test-runbook/u.test(text);
+    if (promptName !== "spec-test-runbook.md" && unauthorizedRunbook) reject("C011_RUNBOOK_ISOLATION", `implicit path invokes runbook generation: ${file}`);
     if (!path.basename(file).startsWith("spec-roadmap-") && /stnl-spec-roadmap|OPERATION=(?:INIT|RECONCILE)/u.test(text)) reject("C018_ROADMAP_ISOLATION", `implicit path invokes roadmap operation: ${file}`);
   }
 
