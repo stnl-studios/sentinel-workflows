@@ -3,7 +3,7 @@
 ```yaml
 purpose: Explain the portable read-only Plan preview at the existing approval handoff.
 status: not_applicable
-read_when: Presenting an ordinary captured Plan and Tasks for explicit approval.
+read_when: Preparing or presenting ordinary Plan and Tasks for explicit approval.
 do_not_read_when: Reviewing an existing approval or closing a delivered SPEC.
 contains: Grounded flow inputs, exact capture binding, and presentation rules.
 owner: stnl-execution-planner
@@ -14,7 +14,13 @@ update_policy: Change when the preview input, ownership, or handoff changes.
 
 This is a portable, read-only view of the reviewed material, not a new phase, approval channel, or delivery proof. The human approves the exact capture in the same conversation as before; the independent reviewer still reads the complete Plan and Tasks.
 
-## Describe the flow before capture
+## Keep the business and code views distinct
+
+For an active lifecycle SPEC, the renderer looks for its one SPEC flow display record in the workspace's excluded review area and verifies its source fingerprints. It shows that business map as context, not as technical architecture. If the cited sources changed, a previous map is not presented as current. Never re-author the business map independently in the PLAN. A missing SPEC display record does not prevent preparing the technical map.
+
+Before capture, inspect actual callers, component boundaries, storage and integration points relevant to this plan. In the existing **Global Risks and Integration** section, add one grounded `- Technical preview: {...}` line for a meaningful graph. The object has `kind: "change"|"new"`, `problem`, `current` (graph or null), and `proposed` (graph). A graph contains `nodes` and `edges`. Each node has a stable `id`, short concrete `label` (component, file or service), `detail` (what changes and why), `state: "added"|"changed"|"removed"|"preserved"`, and `slice` (an actual slice ID or null when there is no implementation slice). Each edge has `from`, `to`, and `when` (what passes or when the branch applies). Use matching IDs for the same components; put actual implementation and risks in the existing Plan sections, not duplicate Tasks here. The generated view links affected components to the captured proof for their slice. A new feature has no current diagram.
+
+## Compatible simple flow
 
 In the existing **Global Risks and Integration** section of `plan.md`, add one grounded `- Preview flow: {...}` line. No new file or section. Use brief, ordered component labels. The following are examples only:
 

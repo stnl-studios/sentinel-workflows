@@ -841,3 +841,79 @@ test('confirmed lifecycle draft activation is cleaned up without a second activa
  assert.deepEqual(await fs.readFile(path.join(draft.draftRoot,'activation.json')),bytes);
  await assert.rejects(installCurrentInitial(options),{code:'STALE_BASE'});
 });
+
+const specFlowEntry=path.resolve('skills/workflows/stnl-spec-lifecycle-manager/runtime/spec-flow-preview.mjs');
+const macroNodes=['qa','review','close','open'].map(id=>({id,label:({qa:'QA',review:'Code Review',close:'Human CLOSE',open:'SPEC fica aberta'})[id],detail:'Comportamento da demanda: '+id}));
+const edge=(from,to,when)=>({from,to,when});
+const macroChange={kind:'change',problem:'A revisão precisa anteceder a decisão humana',
+ current:{nodes:macroNodes.slice(0,3),edges:[edge('qa','close','QA concluído'),edge('close','review','Após fechamento')]},
+ proposed:{nodes:macroNodes,edges:[edge('qa','review','QA concluído'),edge('review','close','Revisão conclusiva'),
+  edge('review','open','Revisão inconclusiva')]},evidenceFiles:['src/workflow.mjs']};
+async function specPreview(t,f,input) {
+ const request=path.join(f.root,'tmp','visual-input.json');
+ await fs.mkdir(path.dirname(request),{recursive:true});
+ await fs.writeFile(request,JSON.stringify(input));
+ const {stdout}=await run(process.execPath,[specFlowEntry,f.specPath,request]);
+ const preview=JSON.parse(stdout);
+ for(const result of [preview.output.record,preview.output.html])await run('git',['-C',f.root,'check-ignore','-q','--',result]);
+ await fs.mkdir(preview.output.directory,{recursive:true,mode:0o700});
+ await fs.writeFile(preview.output.record,JSON.stringify(preview.record),{mode:0o600});
+ await fs.writeFile(preview.output.html,preview.html,{mode:0o600});
+ return preview;
+}
+
+test('SPEC and PLAN renderers show distinct views, reuse the stored macro map, and detect a code-only change',async t=>{
+ const f=await fixture(t,{form:'lifecycle'}), code=path.join(f.root,'src/workflow.mjs');
+ await fs.writeFile(code,'export const order=["qa","close","review"];\n');
+ const before=await fs.readFile(f.specPath);
+ const preview=await specPreview(t,f,macroChange);
+ assert.match(preview.html,/Fluxo da demanda · SPEC/u);
+ assert.match(preview.html,/Revisão inconclusiva/u);
+ assert.match(preview.html,/Deixa de existir nessa forma/u);
+ assert.match(preview.html,/Nova ou alterada/u);
+ assert.doesNotMatch(preview.html,/export const order|Prova planejada|slice-01/u);
+ assert.ok(!preview.output.html.startsWith(path.dirname(f.specPath)+path.sep));
+ const draft=await createPreparationDraft(f);
+ const technical={kind:'new',problem:'Explicit implementation trace',
+  current:null,proposed:{nodes:[
+   {id:'adapter',label:'src/workflow.mjs',detail:'Reordenar conexão e verificar a regra.',state:'changed',slice:'slice-01'},
+   {id:'fixture',label:'Fixture de revisão',detail:'Exercitar a revisão inconclusiva.',state:'added',slice:'slice-02'}],
+   edges:[edge('adapter','fixture','Verificar a ordem')] }};
+ await fs.appendFile(path.join(draft.draftRoot,'plan.md'),'\n- Technical preview: '+JSON.stringify(technical)+'\n');
+ const capture=await capturePreparationDraft(f),opt={...f,captureSha256:capture.captureSha256};
+ const html=await createPlanPreview({...opt,specPath:path.dirname(f.specPath)});
+ assert.match(html,/Contexto da SPEC · fluxo da demanda/u);
+ assert.match(html,/Revisão inconclusiva/u);
+ assert.match(html,/Plano técnico · mudanças no código/u);
+ assert.match(html,/Prova planejada da slice-01/u);
+ assert.match(html,/Fixture de revisão/u);
+ assert.match(html,/src\/workflow.mjs/u);
+ assert.match(html,/Nova ou alterada/u);
+ assert.equal((await inspectCurrentExecution(f.specPath)).state,'NO_EXECUTION');
+ await fs.writeFile(code,'export const order=["qa","review","close"];\n');
+ const stale=await createPlanPreview(opt);
+ assert.match(stale,/Mapa anterior da SPEC/u);
+ assert.doesNotMatch(stale,/SPEC fica aberta/u);
+ assert.match(stale,/Prova planejada da slice-01/u);
+ assert.deepEqual(await fs.readFile(f.specPath),before);
+ assert.match(await fs.readFile(preview.output.html,'utf8'),/Retrato offline/u);
+ assert.match(await fs.readFile(preview.output.html,'utf8'),/SPEC fica aberta/u);
+});
+
+test('new feature does not invent an AS-IS; unknown current flow is explicit',async t=>{
+ const f=await fixture(t,{form:'lifecycle'}), map={
+  kind:'new',problem:'Entender um novo fluxo',current:null,evidenceFiles:[],
+  proposed:{nodes:[{id:'a',label:'Enviar <form>',detail:'Entregar o formulário.'}],edges:[]}};
+ const fresh=await specPreview(t,f,map);
+ assert.doesNotMatch(fresh.html,/Atual \(AS-IS\)/u);
+ assert.match(fresh.html,/Enviar &lt;form&gt;/u);
+ const unknown=await specPreview(t,f,{...map,kind:'change'});
+ assert.match(unknown.html,/Fluxo atual não documentado/u);
+ assert.equal(fresh.output.html,unknown.output.html,'only one output per SPEC');
+});
+
+test('visual helper is identical and both installed skills stay self-contained',async()=>{
+ const root='skills/workflows/';
+ const [spec,plan]=await Promise.all(['stnl-spec-lifecycle-manager','stnl-execution-planner'].map(name=>fs.readFile(root+name+'/runtime/flow-preview.mjs')));
+ assert.deepEqual(spec,plan);
+});

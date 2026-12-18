@@ -46,7 +46,7 @@ Existing SPEC_PATH is a directory or direct feature_spec.md. Context may narrow 
 | READINESS | modes.md; structural validator first, then readiness-gates.md on PASS; no schema/IDs reread |
 | CLOSE | modes.md, readiness-gates.md, close-policy.md; runtime renders/reconstructs |
 
-Read question-policy.md for affected classification/resolution, canonical IDs for allocation/identity/relation diagnostics, and only materialized templates. token-economy.md and maintenance/ are never runtime inputs. On validator failure stop semantics and load only its diagnostic reference. Economy never removes material authority.
+Read question-policy.md for affected questions, canonical IDs for allocation/identity/relation diagnostics, and only materialized templates. Never load token-economy.md or maintenance/ at runtime. On validator failure stop semantics and load only its diagnostic reference. Keep material authority.
 
 ## READINESS result
 
@@ -56,7 +56,7 @@ Return one JSON object per runtime/readiness-result.schema.json, with workspace 
 
 ## Outcomes
 
-Follow modes.md for outcomes, attestations and verbatim lifecycle handoff; CLOSE consolidation is runtime-owned.
+Follow modes.md for verbatim handoff and attestations. CLOSE is runtime-owned. After INIT/RESUME, present the [SPEC visual](references/spec-flow-preview.md).
 
 ## Evaluation
 
