@@ -869,13 +869,22 @@ test('SPEC and PLAN renderers show distinct views, reuse the stored macro map, a
  const preview=await specPreview(t,f,macroChange);
  assert.match(preview.html,/Fluxo da demanda · SPEC/u);
  assert.match(preview.html,/Revisão inconclusiva/u);
+ const proposed=preview.html.split('class="flow-map" id="business-proposed"')[1];
+ assert.match(proposed,/<svg class="flow-drawing"/u);
+ assert.match(proposed,/data-from="qa" data-to="review"/u);
+ assert.match(proposed,/data-from="review" data-to="close"/u);
+ assert.match(proposed,/data-from="review" data-to="open"><title>Revisão inconclusiva<\/title><path [^>]*marker-end="url\(#business-proposed-arrow\)"/u);
+ assert.match(proposed,/href="#business-proposed-open"/u);
+ assert.match(proposed,/id="business-proposed-open"/u);
+ assert.match(proposed,/for="business-proposed-large">Ampliado/u);
+ assert.doesNotMatch(proposed,/<script\b/u);
  assert.match(preview.html,/Deixa de existir nessa forma/u);
  assert.match(preview.html,/Nova ou alterada/u);
  assert.doesNotMatch(preview.html,/export const order|Prova planejada|slice-01/u);
  assert.ok(!preview.output.html.startsWith(path.dirname(f.specPath)+path.sep));
  const draft=await createPreparationDraft(f);
- const technical={kind:'new',problem:'Explicit implementation trace',
-  current:null,proposed:{nodes:[
+ const technical={kind:'change',problem:'Reordenar chamadas sem alterar a decisão humana',
+  current:{nodes:[{id:'adapter',label:'src/workflow.mjs',detail:'A revisão roda após o fechamento.',state:'changed',slice:'slice-01'}],edges:[]},proposed:{nodes:[
    {id:'adapter',label:'src/workflow.mjs',detail:'Reordenar conexão e verificar a regra.',state:'changed',slice:'slice-01'},
    {id:'fixture',label:'Fixture de revisão',detail:'Exercitar a revisão inconclusiva.',state:'added',slice:'slice-02'}],
    edges:[edge('adapter','fixture','Verificar a ordem')] }};
@@ -885,7 +894,9 @@ test('SPEC and PLAN renderers show distinct views, reuse the stored macro map, a
  assert.match(html,/Contexto da SPEC · fluxo da demanda/u);
  assert.match(html,/Revisão inconclusiva/u);
  assert.match(html,/Plano técnico · mudanças no código/u);
- assert.match(html,/Prova planejada da slice-01/u);
+ assert.match(html,/href="#technical-proposed-adapter"/u);
+ assert.match(html,/id="technical-proposed-adapter"[^>]*>[^<]*<a href="#slice-01-proof">Prova planejada da slice-01/u);
+ assert.match(html,/id="slice-01-proof"/u);
  assert.match(html,/Fixture de revisão/u);
  assert.match(html,/src\/workflow.mjs/u);
  assert.match(html,/Nova ou alterada/u);

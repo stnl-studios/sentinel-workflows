@@ -89,26 +89,77 @@ export function inspectMacro(specPath,record,sourceRoot) {
  return {flow:checked.flow, current:JSON.stringify(checked.sources)===JSON.stringify(record.sources),
   revision:checked.sources.spec};
 }
-function graphView(graph,prior,subsequent,slices) {
- const connections=graph.edges.map(e=>[e.from,e.to,e.when]);
+function short(text,max) {
+ const chars=Array.from(text);
+ return chars.length<=max?text:chars.slice(0,max-1).join('')+'…';
+}
+function diagram(graph,edges,prefix,technical) {
+ // Longest forward path produces columns; backward/cyclic edges use a separate rail.
+ const rank=new Map(graph.nodes.map(n=>[n.id,0]));
+ const pending=new Set(rank.keys());
+ while(pending.size){
+  const id=[...pending].find(id=>!edges.some(e=>e.to===id&&pending.has(e.from)))??pending.values().next().value;
+  pending.delete(id);
+  for(const e of edges)if(e.from===id&&pending.has(e.to))rank.set(e.to,Math.max(rank.get(e.to),rank.get(id)+1));
+ }
+ const columns=new Map(), points=new Map();
+ const usesRail=e=>rank.get(e.to)-rank.get(e.from)!==1;
+ const rails=edges.filter(usesRail).length;
+ const top=28+rails*26;
+ for(const n of graph.nodes){
+  const column=rank.get(n.id), row=columns.get(column)??0;
+  columns.set(column,row+1);
+  points.set(n.id,{x:24+column*322,y:top+row*116});
+ }
+ const width=248+Math.max(...rank.values())*322;
+ const height=top+Math.max(...columns.values())*116-28;
+ const arrow=prefix+'-arrow';
+ const out=new Map(), incoming=new Map();
+ for(const e of edges){
+  if(!out.has(e.from))out.set(e.from,[]);
+  if(!incoming.has(e.to))incoming.set(e.to,[]);
+  out.get(e.from).push(e);incoming.get(e.to).push(e);
+ }
+ const port=(list,e)=>50*(list.indexOf(e)+1)/(list.length+1)+5;
+ let railIndex=0;
+ const links=edges.map(e=>{
+  const a=points.get(e.from), b=points.get(e.to);
+  const ax=a.x+200, ay=a.y+port(out.get(e.from),e);
+  const bx=b.x, by=b.y+port(incoming.get(e.to),e);
+  const back=usesRail(e), rail=back?23+railIndex++*26:0;
+  const elbow=ax+42+36*(out.get(e.from).indexOf(e)+1)/(out.get(e.from).length+1);
+  const d=back?`M ${ax} ${ay} H ${ax+14} V ${rail} H ${bx-13} V ${by} H ${bx}`:
+   `M ${ax} ${ay} H ${elbow} V ${by} H ${bx}`;
+  const tx=back?(ax+bx)/2:bx-62, ty=back?rail-5:by-5;
+  return `<g class="flow-wire${e.changed?' flow-wire-change':''}" data-from="${e.from}" data-to="${e.to}"><title>${escape(e.when)}</title><path d="${d}" marker-end="url(#${arrow})"/><text x="${tx}" y="${ty}" text-anchor="middle">${escape(short(e.when,24))}</text></g>`;
+ }).join('');
+ const cards=graph.nodes.map(n=>{
+  const {x,y}=points.get(n.id);
+  return `<a class="flow-node" href="#${prefix}-${n.id}" data-node="${n.id}" aria-label="${escape(n.label)}: ver detalhes" transform="translate(${x} ${y})"><title>${escape(n.label)}</title><rect rx="10" width="200" height="60"/><text x="12" y="${technical?25:35}">${escape(short(n.label,25))}</text>${technical?`<text class="flow-state" x="12" y="45">${states.get(n.state)}</text>`:''}</a>`;
+ }).join('');
+ const highlights=graph.nodes.map(n=>`#${prefix}:has(#${prefix}-${n.id}:target) [data-node="${n.id}"] rect{stroke:#1454a4;stroke-width:3}#${prefix}:has(#${prefix}-${n.id}:target) :is([data-from="${n.id}"],[data-to="${n.id}"]) path{stroke:#1454a4;stroke-width:3}`).join('');
+ return `<style>${highlights}</style><fieldset class="flow-controls"><legend>Zoom do diagrama</legend><input type="radio" name="${prefix}-zoom" id="${prefix}-fit" checked><label for="${prefix}-fit">Padrão</label><input type="radio" name="${prefix}-zoom" id="${prefix}-detail"><label for="${prefix}-detail">Detalhe</label><input type="radio" name="${prefix}-zoom" id="${prefix}-large"><label for="${prefix}-large">Ampliado</label></fieldset>
+ <div class="flow-window" role="region" aria-label="Área rolável do diagrama" tabindex="0"><svg class="flow-drawing" viewBox="0 0 ${width} ${height}" style="--flow-base:${width}px;--flow-large:${Math.round(width*1.4)}px" aria-label="Etapas conectadas por setas"><defs><marker id="${arrow}" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7 Z" fill="#526b87"/></marker></defs>${links}${cards}</svg></div>`;
+}
+function graphView(graph,prior,subsequent,slices,prefix) {
  const other=new Set((prior??subsequent)?.edges.map(e=>JSON.stringify([e.from,e.to,e.when]))??[]);
  const names=new Map(graph.nodes.map(n=>[n.id,n.label]));
  const technical=Object.hasOwn(graph.nodes[0],'state');
+ const connections=graph.edges.map(e=>({...e,changed:Boolean(prior||subsequent)&&!other.has(JSON.stringify([e.from,e.to,e.when]))}));
  const nodes=graph.nodes.map(n=>{
   const proof=technical&&n.slice!==null&&slices?.has(n.slice)?` <a href="#${n.slice}-proof">Prova planejada da ${n.slice}</a>`:'';
-  return `<li><details><summary>${escape(n.label)}${technical?` <small>${states.get(n.state)}</small>`:''}</summary><p>${escape(n.detail)}${proof}</p></details></li>`;
+  return `<li><details><summary>${escape(n.label)}${technical?` <small>${states.get(n.state)}</small>`:''}</summary><p id="${prefix}-${n.id}" tabindex="-1">${escape(n.detail)}${proof}</p></details></li>`;
  }).join('');
- const edges=connections.map(([from,to,when])=>{
-  const changed=(prior||subsequent)&&!other.has(JSON.stringify([from,to,when]));
-  return `<li><strong>${escape(names.get(from))}</strong> → <strong>${escape(names.get(to))}</strong><br>${escape(when)}${changed?` <span class="flow-change">${prior?'Nova ou alterada':'Deixa de existir nessa forma'}</span>`:''}</li>`;
- }).join('');
- return `<ul class="flow-nodes">${nodes}</ul>${edges?`<h4>Conexões e decisões</h4><ol class="flow-edges">${edges}</ol>`:''}`;
+ const edges=connections.map(({from,to,when,changed})=>
+  `<li><strong>${escape(names.get(from))}</strong> → <strong>${escape(names.get(to))}</strong><br>${escape(when)}${changed?` <span class="flow-change">${prior?'Nova ou alterada':'Deixa de existir nessa forma'}</span>`:''}</li>`).join('');
+ return `<div class="flow-map" id="${prefix}">${diagram(graph,connections,prefix,technical)}<h4>Detalhes por etapa</h4><ul class="flow-nodes">${nodes}</ul>${edges?`<details><summary>Conexões e decisões em texto</summary><ol class="flow-edges">${edges}</ol></details>`:''}</div>`;
 }
 function flowView(flow,slices) {
- return `<p><strong>Problema:</strong> ${escape(flow.problem)}</p><div class="flows">${flow.kind==='new'?'':flow.current?
-  `<div><h3>Atual (AS-IS)</h3>${graphView(flow.current,null,flow.proposed,slices)}</div>`:
+ const key=slices?'technical':'business';
+ return `<p><strong>Problema:</strong> ${escape(flow.problem)}</p><div class="flow-comparison">${flow.kind==='new'?'':flow.current?
+  `<div><h3>Atual (AS-IS)</h3>${graphView(flow.current,null,flow.proposed,slices,key+'-current')}</div>`:
   '<div><h3>Atual (AS-IS)</h3><p>Fluxo atual não documentado.</p></div>'}
-  <div><h3>Proposto (TO-BE)</h3>${graphView(flow.proposed,flow.current,null,slices)}</div></div>`;
+  <div><h3>Proposto (TO-BE)</h3>${graphView(flow.proposed,flow.current,null,slices,key+'-proposed')}</div></div>`;
 }
 export function presentationPaths(roots) {
  const directory=path.join(roots.temporaryRoot,'review-visuals',roots.specKey);
@@ -125,6 +176,18 @@ export function technicalView(flow,slices) {
  return flowView(flow,slices);
 }
 export const flowCss = `.flows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr));gap:1rem}
+.flow-comparison{display:grid;gap:1rem}.flow-comparison>div{min-width:0}.flow-map h4{margin:.8rem 0 .3rem}
+.flow-controls{border:0;margin:.4rem 0;padding:0;font-size:.86rem;color:#263f5b}.flow-controls input{margin-left:.55rem;accent-color:#1454a4}.flow-controls label{white-space:nowrap}
+.flow-window{overflow:auto;max-width:100%;max-height:65vh;border:1px solid #aebed0;border-radius:.75rem;background:#f5f8fc}
+.flow-window:focus-visible,.flow-controls :focus-visible{outline:2px solid #1454a4;outline-offset:2px}
+.flow-drawing{display:block;width:max(100%,min(var(--flow-base),650px));height:auto}
+.flow-map:has(input[id$="-detail"]:checked) .flow-drawing{width:max(100%,var(--flow-base))}
+.flow-map:has(input[id$="-large"]:checked) .flow-drawing{width:max(140%,var(--flow-large))}
+.flow-wire path{fill:none;stroke:#526b87;stroke-width:1.8}.flow-wire-change path{stroke:#1454a4;stroke-dasharray:5 2}
+.flow-wire text{fill:#243c58;font-size:12px;font-weight:700;paint-order:stroke;stroke:#f5f8fc;stroke-width:4px;stroke-linejoin:round}
+.flow-node rect{fill:#fff;stroke:#6684a6;stroke-width:1.6}.flow-node text{fill:#183654;font-size:14px;font-weight:700}.flow-node .flow-state{fill:#405c79;font-size:12px}
+.flow-node:is(:hover,:focus-visible) rect{fill:#e4efff;stroke:#1454a4;stroke-width:3}.flow-node:focus-visible{outline:none}
+.flow-nodes :target{border-left:3px solid #1454a4;padding-left:.55rem}
 .flow-nodes,.flow-edges{list-style:none;padding:0}.flow-edges li{background:#eef6ff;border-left:3px solid #527698;padding:.55rem;margin:.45rem 0}
 .flow-change{font-weight:700;color:#104d8e}details summary{cursor:pointer}small{color:#415774}code{overflow-wrap:anywhere}`;
 export function specHtml(result) {
