@@ -580,11 +580,11 @@ function resultTools(labels, canExport) {
   </div>`;
 }
 
-function finalQaSection(report, locale, messages) {
+function finalQaSection(report, locale, messages, scenarios) {
   const pt = locale === "pt-BR";
   const labels = pt
-    ? { title: "Aceite com evidência", unresolved: "Pendente", required: "Obrigatório", extra: "Complementar", noProof: "Não há resultados finais verificados. Marcações locais não aprovam a entrega." }
-    : { title: "Evidence-backed acceptance", unresolved: "Unresolved", required: "Required", extra: "Supplemental", noProof: "No verified final results. Browser marks do not approve the delivery." };
+    ? { title: "Aceite com evidência", unresolved: "Pendente", required: "Obrigatório", extra: "Complementar", blocker: "Abrir cenário obrigatório", noProof: "Não há resultados finais verificados. Marcações locais não aprovam a entrega." }
+    : { title: "Evidence-backed acceptance", unresolved: "Unresolved", required: "Required", extra: "Supplemental", blocker: "Open required scenario", noProof: "No verified final results. Browser marks do not approve the delivery." };
   const reasons = {
     NO_RESULT: pt ? "Sem resultado registrado" : "No recorded result",
     FINAL_QA_NOT_RUN: pt ? "O teste ainda não rodou" : "Check has not run",
@@ -594,7 +594,19 @@ function finalQaSection(report, locale, messages) {
     MISSING_SCENARIO_BINDING: pt ? "Cenário não ligado ao critério aprovado" : "Scenario is not linked to its approved criterion",
   };
   const verdict = report.verdict === "unresolved" ? labels.unresolved : messages.statuses[report.verdict];
-  const rows = report.rows.map(row => `<li><strong>${escapeHtml(row.scenario)}</strong> · ${row.required ? labels.required : labels.extra} · ${messages.statuses[row.outcome]}${row.provenance === 'reused' ? (pt ? ' · Resultado reaproveitado' : ' · Reused result') : ''} · ${escapeHtml([row.evidence, reasons[row.reason] ?? row.reason].filter(Boolean).join(" · "))}${row.testedWork ? ` · <code>${escapeHtml(row.testedWork.map(work => work.revision).join(", "))}</code>` : ""}</li>`).join("");
+  const blocker = report.verdict === "failed"
+    ? report.rows.find(row => row.required && row.outcome === "failed")
+    : report.verdict === "unresolved"
+      ? report.rows.find(row => row.required && row.outcome !== "passed")
+      : undefined;
+  const rows = report.rows.map(row => {
+    const id = escapeHtml(row.scenario);
+    const link = row === blocker && scenarios.some(scenario => scenario.id === row.scenario)
+      ? ` · <a href="#${id}" data-scenario-link data-formal-blocker>${labels.blocker} ${id}</a>`
+      : "";
+    const explanation = [row.evidence, reasons[row.reason] ?? row.reason].filter(Boolean).join(" · ");
+    return `<li><strong>${id}</strong> · ${row.required ? labels.required : labels.extra} · ${messages.statuses[row.outcome]}${row.provenance === 'reused' ? (pt ? ' · Resultado reaproveitado' : ' · Reused result') : ''}${link} · ${escapeHtml(explanation)}${row.testedWork ? ` · <code>${escapeHtml(row.testedWork.map(work => work.revision).join(", "))}</code>` : ""}</li>`;
+  }).join("");
   return `<section id="final-qa" class="content-section" aria-labelledby="final-qa-title"><h2 id="final-qa-title">${labels.title}</h2><p><strong data-final-qa-verdict="${escapeHtml(report.verdict)}">${verdict}</strong></p>${rows ? `<ul>${rows}</ul>` : `<p>${labels.noProof}</p>`}</section>`;
 }
 
@@ -694,7 +706,7 @@ export function renderRunbook(manifest, finalQa = { verdict: "unresolved", rows:
         <span>${messages.mode}</span><button type="button" class="view-button active" data-view-button="operational" aria-pressed="true">${messages.operational}</button>${manifest.configuration.presentation ? `<button type="button" class="view-button" data-view-button="presentation" aria-pressed="false">${messages.presentation}</button>` : ""}
       </div>
       <section id="next-action" class="next-action" data-next-action data-next-action-id="${recommended?.id ?? ""}"><div class="next-symbol" aria-hidden="true">→</div><div class="next-copy"><span class="section-kicker">${messages.nextRecommended}</span><div class="next-title"><code data-next-id>${recommended?.id ?? "✓"}</code><h2 data-next-title>${recommended === null ? messages.allComplete : escapeHtml(recommended.title)}</h2></div><p data-next-objective>${recommended === null ? messages.allCompleteDetail : escapeHtml(recommended.objective)}</p><p class="next-reason" data-next-reason>${recommendedReason}</p></div><div class="next-meta"><span class="criticality criticality-${recommended?.criticality ?? "low"}" data-next-criticality>${recommended === null ? messages.statuses.passed : escapeHtml(uiLabel(recommended.criticality, messages))}</span><span data-next-type>${recommended === null ? "" : escapeHtml(uiLabel(recommended.types[0], messages))}</span><a class="primary-action" href="#${recommended?.id ?? "scenarios"}" data-next-link data-scenario-link>${messages.openScenario}<span aria-hidden="true">→</span></a></div></section>
-      ${finalQaSection(finalQa, locale, messages)}
+      ${finalQaSection(finalQa, locale, messages, manifest.scenarios)}
       <section id="summary" class="content-section overview-section">
         <div class="section-heading"><div><span class="section-kicker">${messages.atAGlance}</span><h2>${messages.validationOverview}</h2></div><p class="overall-status">${messages.overallStatus}: <strong id="overall-status" class="status-text-${initialOverallKey}">${initialOverall}</strong></p></div>
         <div class="presentation-only presentation-callout"><strong>${messages.presentationSummary}</strong><span>${messages.presentationSummaryText}</span></div>
@@ -727,7 +739,7 @@ main{min-width:0}
 .result-transfer{margin:0 0 18px;padding:12px 14px;border:1px solid #b8d8fa;border-radius:10px;background:var(--blue-soft)}
 .result-transfer-buttons{display:flex;flex-wrap:wrap;gap:8px}.result-transfer p{margin:7px 0 0;color:var(--muted);font-size:.74rem}.result-transfer p:empty{margin:0}
 .result-transfer p[data-result-error="true"]{color:var(--red)}
-body[data-view="presentation"] .operational-only{display:none}
+#final-qa li{overflow-wrap:anywhere}body[data-view="presentation"] .operational-only{display:none}
 @media(max-width:1179px){.sidebar[data-open="true"]{z-index:52;border-color:transparent;background:transparent;pointer-events:none}.sidebar[data-open="true"] .sidebar-toggle{visibility:hidden}.sidebar[data-open="true"] .sidebar-body{pointer-events:auto}}
 :root{--ink:#1d1d1f;--muted:#6e6e73;--subtle:#8a8a8e;--paper:#fff;--canvas:#f5f5f7;--line:#d9d9de;--line-soft:#ececef;--blue:#0066cc;--blue-soft:#eef6ff;--green:#18794e;--green-soft:#eaf7ef;--red:#c9272c;--red-soft:#fff0f0;--amber:#9a5b00;--amber-soft:#fff6e5;--purple:#7357a6;--purple-soft:#f5f0ff;--focus:#005fcc;--radius:14px;--reading:88rem}*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;overflow-x:clip;color:var(--ink);background:var(--paper);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;line-height:1.47;-webkit-font-smoothing:antialiased}a{color:var(--blue);text-underline-offset:3px}button,input,select,textarea{font:inherit}button,input,select,textarea,a,summary{outline-offset:3px}:focus-visible{outline:3px solid var(--focus)}code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.88em;overflow-wrap:anywhere}.visually-hidden{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}.skip-link{position:fixed;z-index:100;top:8px;left:8px;transform:translateY(-160%);padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:#fff;color:#000}.skip-link:focus{transform:none}
 .hero{border-bottom:1px solid var(--line-soft);background:#fff}.hero-inner{width:min(100%,1540px);margin:auto;display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,.34fr);grid-template-areas:"copy outcome" "meta outcome";gap:12px clamp(28px,4vw,64px);padding:24px clamp(24px,4vw,64px) 20px}.hero-copy{grid-area:copy;min-width:0}.product-mark{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:.69rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase}.mark{display:grid;place-items:center;width:24px;height:24px;border-radius:7px;background:var(--ink);color:#fff;font-weight:750}.hero-kicker,.section-kicker{margin:10px 0 3px;color:var(--muted);text-transform:uppercase;letter-spacing:.1em;font-size:.67rem;font-weight:750}.hero h1{max-width:900px;margin:0;font-size:clamp(1.65rem,2.5vw,2.65rem);line-height:1.08;letter-spacing:-.035em;overflow-wrap:anywhere}.hero-summary{max-width:820px;margin:7px 0 0;color:var(--muted);font-size:.92rem}.hero-outcome{grid-area:outcome;align-self:center;padding-left:24px;border-left:1px solid var(--line)}.hero-outcome-label{display:block;color:var(--muted);font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.07em}.overall-value{display:inline-flex;align-items:center;margin-top:4px;padding:4px 9px;border-radius:999px;font-size:1rem}.hero-progress{margin-top:14px}.hero-progress progress,.progress-reading progress{display:block;width:100%;height:5px;border:0;border-radius:99px;overflow:hidden;background:var(--line-soft);accent-color:var(--blue)}progress::-webkit-progress-bar{background:var(--line-soft)}progress::-webkit-progress-value{background:var(--blue)}progress::-moz-progress-bar{background:var(--blue)}.hero-progress span{display:block;margin-top:6px;color:var(--muted);font-size:.73rem}.hero-progress b{color:var(--ink)}.hero-meta{grid-area:meta;display:flex;align-items:start;gap:0;margin:0;min-width:0}.hero-meta div{min-width:0;padding:0 16px;border-left:1px solid var(--line)}.hero-meta div:first-child{padding-left:0;border-left:0}.hero-meta dt{color:var(--subtle);font-size:.61rem;font-weight:700;letter-spacing:.07em;text-transform:uppercase}.hero-meta dd{max-width:360px;margin:2px 0 0;color:#444446;font-size:.75rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

@@ -202,3 +202,66 @@ test("real browser: six executed checks round-trip in the existing Runbook; stal
   assert.deepEqual(errors, []);
   assert.ok(requests.every(url => url === pathToFileURL(runbook).href || url.startsWith("blob:file:") || url.startsWith("blob:null")), "no external requests");
 });
+
+test("formal summary links only the required blocker, independent of local tracking", async (t) => {
+  const { manifest } = await validated(t);
+  manifest.scenarios = ["TR-001", "TR-002", "TR-003"].map(id => ({
+    ...manifest.scenarios[0], id, initial_status: "not_run",
+  }));
+  const extra = { scenario: "TR-001", required: false, outcome: "failed", reason: "Supplemental check differed" };
+  const required = { scenario: "TR-002", required: true, outcome: "failed", reason: "Required count mismatch", evidence: "sha256:" + "a".repeat(64) };
+  const pending = { scenario: "TR-003", required: true, outcome: "not_run", reason: "MANUAL_QA_REQUIRED" };
+  const blocked = renderRunbook(manifest, { verdict: "failed", rows: [extra, pending, required] }).html;
+  assert.match(blocked, /href="#TR-002" data-scenario-link data-formal-blocker[^<]*>[^<]+<\/a> · .*Required count mismatch/u);
+  assert.equal((blocked.match(/data-formal-blocker/gu) ?? []).length, 1);
+  const unresolved = renderRunbook(manifest, { verdict: "unresolved", rows: [extra, pending] }).html;
+  assert.match(unresolved, /href="#TR-003" data-scenario-link data-formal-blocker/u);
+  assert.match(unresolved, /Manual evidence is required|Falta evidência de teste manual/u);
+  const ready = renderRunbook(manifest, { verdict: "passed", rows: [extra, { ...required, outcome: "passed", reason: undefined }] }).html;
+  assert.doesNotMatch(ready, /data-formal-blocker/u);
+  assert.doesNotMatch(renderRunbook(manifest, { verdict: "failed", rows: [
+    { ...required, scenario: "TR-999" },
+  ] }).html, /data-formal-blocker/u);
+});
+
+test("real browser: mobile Runbook opens the required blocker without a horizontal scroll", {
+  skip: process.env.STNL_RUNBOOK_BROWSER_TEST !== "1" ? "requires an isolated Playwright Chromium" : false,
+  timeout: 30_000,
+}, async (t) => {
+  const { manifest, root } = await validated(t);
+  const { createRequire } = await import("node:module");
+  const { pathToFileURL } = await import("node:url");
+  const require = createRequire(new URL("../skills/workflows/stnl-spec-test-runbook/runtime/test/render.test.mjs", import.meta.url));
+  const { chromium } = require(process.env.STNL_RUNBOOK_PLAYWRIGHT_MODULE || "playwright");
+  manifest.scenarios = ["TR-001", "TR-002"].map(id => ({
+    ...manifest.scenarios[0], id, initial_status: "not_run",
+  }));
+  const evidence = "sha256:" + "a".repeat(64);
+  const extra = { scenario: "TR-001", required: false, outcome: "failed", evidence };
+  const required = { scenario: "TR-002", required: true, outcome: "failed", evidence, reason: "Required count mismatch" };
+  const runbook = path.join(root, "mobile-runbook.html");
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.STNL_RUNBOOK_CHROMIUM || undefined });
+  t.after(() => browser.close());
+  for (const verdict of ["failed", "passed"]) {
+    await fs.writeFile(runbook, renderRunbook(manifest, { verdict, rows: [
+      extra, verdict === "failed" ? required : { ...required, outcome: "passed", reason: undefined },
+    ] }).html);
+    for (const width of [320, 375]) {
+      const page = await browser.newPage({ viewport: { width, height: 700 } });
+      await page.goto(pathToFileURL(runbook).href);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      assert.equal(await page.locator("[data-next-link]").getAttribute("href"), "#TR-001");
+      const formal = page.locator("#final-qa");
+      const link = formal.locator("[data-formal-blocker]");
+      if (verdict === "failed") {
+        assert.equal(await link.getAttribute("href"), "#TR-002");
+        assert.match(await formal.locator("li").nth(1).textContent(), /Required count mismatch/u);
+        await link.click();
+        assert.equal(await page.locator("#TR-002").evaluate(card => card.classList.contains("is-focused")), true);
+        await page.locator('#TR-002 [data-result="passed"]').click();
+      } else assert.equal(await link.count(), 0);
+      assert.equal(await formal.locator("[data-final-qa-verdict]").getAttribute("data-final-qa-verdict"), verdict);
+      await page.close();
+    }
+  }
+});
