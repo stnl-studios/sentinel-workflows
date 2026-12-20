@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Portable, non-authoritative view of an exact existing preparation capture.
 import {pathToFileURL} from 'node:url';
+import path from 'node:path';
+import fs from 'node:fs';
 import {inspectPreparationDraftForPreview} from './preparation-draft.mjs';
-import {parseStrictJson} from './execution-publication.mjs';
+import {parseStrictJson,resolveExecutionFilesystemRoots} from './execution-publication.mjs';
 
-const escape = value => String(value).replace(/[&<>"']/gu, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+import {escape,flowCss,inspectMacro,macroView,presentationPaths,readFlowJson,specRoot,technicalView} from './flow-preview.mjs';
 const capturePattern = /^sha256:[a-f0-9]{64}$/u;
 const absent = 'Não informado no planejamento.';
 function sections(text) {
@@ -30,7 +32,7 @@ const value=(map,key)=>map.get(key)||absent;
 const excerpt=(id,label,file,section,body)=>`<div class="excerpt" id="${id}"><h3>${escape(label)}</h3><small>${escape(file)} · ${escape(section)}</small><pre>${escape(body)}</pre></div>`;
 const chain=(label,steps,comparison)=>`<div class="chain"><h3>${label}</h3><ol>${steps.map(step=>`<li>${escape(step)}${comparison&&!comparison.includes(step)?'<small class="change">Novo ou alterado</small>':''}</li>`).join('')}</ol></div>`;
 
-function render({captureSha256,artifacts}) {
+function render({captureSha256,artifacts},macro) {
  const files=new Map(artifacts.map(({path,utf8})=>[path,utf8]));
  const global=sections(files.get('plan.md'));
  const globalContext=value(global,'Global Context');
@@ -48,6 +50,14 @@ function render({captureSha256,artifacts}) {
   return {slice,name,taskFile,title,detail,task,deps};
  });
  const known=new Set(cards.map(c=>c.slice));
+ const technicalRows=value(global,'Global Risks and Integration').split('\n').filter(line=>line.startsWith('- Technical preview: '));
+ let technical='';
+ if (technicalRows.length) {
+  try {
+   if(technicalRows.length!==1)throw new Error('ambiguous technical flow');
+   technical=technicalView(parseStrictJson(technicalRows[0].slice('- Technical preview: '.length)),known);
+  } catch {technical='<p>O mapa técnico da captura não pôde ser exibido. Consulte as entregas e provas por slice.</p>';}
+ }
  const graph=cards.map(c=>`<li><a href="#${c.slice}-scope">${escape(c.title)}</a><small>${c.deps.length?`Depende de: ${c.deps.map(dep=>known.has(dep)?`<a href="#${dep}-scope">${dep}</a>`:escape(dep)).join(', ')}`:'Sem dependência listada'}</small></li>`).join('');
  const details=cards.map(({slice,name,taskFile,title,detail,task,deps})=>`<details id="${slice}">
  <summary>${escape(title)} <span>${escape(value(task,'Result'))}</span></summary>
@@ -74,6 +84,7 @@ function render({captureSha256,artifacts}) {
  h1,h2,h3,p{margin:.25em 0 .6em}h1{font-size:clamp(1.7rem,5vw,2.6rem);line-height:1.15}h2{font-size:1.3rem}h3{font-size:1rem}
  small,summary span{display:block;color:var(--muted)}a{color:#104d8e}a:focus-visible,summary:focus-visible{outline:3px solid #1e6bc2;outline-offset:3px}
  code,pre,summary,li{overflow-wrap:anywhere}pre{white-space:pre-wrap;margin:.25rem 0 .7rem;font:inherit}
+ ${flowCss}
  .badge,.change{font-weight:bold;color:#104d8e}.flows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr));gap:.9rem}
  ol{list-style:none;margin:.25rem 0 .8rem;padding:0}.chain li,.graph li{position:relative;background:var(--tint);border:1px solid var(--line);border-radius:.55rem;padding:.48rem .65rem}
  .chain li+li,.graph li+li{margin-top:1.1rem}.chain li+li:before,.graph li+li:before{content:'↓';position:absolute;top:-1.2rem;left:.8rem;color:var(--muted);line-height:1}
@@ -84,7 +95,8 @@ function render({captureSha256,artifacts}) {
  <p><strong>Sua decisão:</strong> revise o fluxo e os testes planejados. Se estiver de acordo, aprove no chat do Sentinel a captura exibida lá.</p>
  <small>Arquivo offline: mostra esta captura, mas não consegue dizer se ela ainda é a vigente.</small>
  <p><code>${captureSha256}</code></p><a href="#sources">Conferir Plan e Tasks exatos</a></header>
- <section aria-label="Fluxo de componentes"><h2>Fluxo de componentes</h2><div class="flows">${current}${proposed}</div>
+ ${macro?`<section aria-label="Fluxo da demanda"><h2>Contexto da SPEC · fluxo da demanda</h2>${macro}</section>`:''}
+ <section aria-label="Fluxo de componentes"><h2>Plano técnico · mudanças no código</h2>${technical||`<div class="flows">${current}${proposed}</div>`}
  <p><strong>Estratégia:</strong> ${escape(field('Strategy'))}</p>
  ${example?`<p><strong>Primeira entrega:</strong> ${escape(value(example.task,'Result'))} <a href="#${example.slice}-proof">Ver como será provada</a>.</p>`: ''}
  <a href="#source-0">Fonte no Plan</a></section>
@@ -95,7 +107,24 @@ function render({captureSha256,artifacts}) {
 
 export async function createPlanPreview(options) {
  if(!capturePattern.test(options.captureSha256||'')) throw new Error('Expected exact capture SHA-256');
- const html=render(await inspectPreparationDraftForPreview(options));
+ const captured=await inspectPreparationDraftForPreview(options);
+ let macro='';
+ let specMap=options.specMap, sourceRoot=options.sourceRoot;
+ if(!specMap&&(path.basename(options.specPath)==='feature_spec.md'||fs.lstatSync(options.specPath,{throwIfNoEntry:false})?.isDirectory())){
+  const root=specRoot(options.specPath);
+  try{
+   const roots=await resolveExecutionFilesystemRoots({specRoot:root,executionRoot:path.join(root,'execution')},options.filesystemContext);
+   specMap=presentationPaths(roots).record;sourceRoot=roots.productRoot;
+  }catch{/* A missing preview location does not alter approval authority. */}
+ }
+ if(specMap){
+  try{macro=macroView(inspectMacro(options.specPath,readFlowJson(specMap),sourceRoot));}
+  catch(error){
+   if(error.code!=='ENOENT'||options.specMap)macro='<p>Mapa da SPEC indisponível ou fontes não verificadas. Veja o plano técnico abaixo.</p>';
+  }
+  await inspectPreparationDraftForPreview(options);
+ }
+ const html=render(captured,macro);
  if(Buffer.byteLength(html)>2*1024*1024)
   throw Object.assign(new Error('Preview exceeds HTML byte limit'),{code:'PREVIEW_LIMIT'});
  return html;
@@ -103,13 +132,13 @@ export async function createPlanPreview(options) {
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   const args=process.argv.slice(2),options={};
-  const keys={'--spec-path':'specPath','--candidate-execution-root':'candidateExecutionRoot','--capture-sha256':'captureSha256'};
+  const keys={'--spec-path':'specPath','--candidate-execution-root':'candidateExecutionRoot','--capture-sha256':'captureSha256','--spec-map':'specMap','--source-root':'sourceRoot'};
   for(let i=0;i<args.length;i+=2){
    const key=Object.hasOwn(keys,args[i])&&keys[args[i]];
    if(!key||!args[i+1]||Object.hasOwn(options,key))throw new Error('Invalid or duplicate preview arguments');
    options[key]=args[i+1];
   }
-  if(Object.keys(options).length!==3)throw new Error('Expected --spec-path, --candidate-execution-root and --capture-sha256');
+  if(!options.specPath||!options.candidateExecutionRoot||!options.captureSha256||(options.sourceRoot&&!options.specMap))throw new Error('Expected --spec-path, --candidate-execution-root and --capture-sha256');
   process.stdout.write(await createPlanPreview(options));
  }catch(error){
   process.stderr.write(`Plan preview unavailable: ${error.message}\n`);

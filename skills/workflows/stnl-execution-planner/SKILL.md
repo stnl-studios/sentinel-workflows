@@ -26,7 +26,7 @@ A failed capture/review preserves the original material. Never delete registry e
 
 ## Preview alongside the existing approval
 
-Before asking for approval of a new or revised ordinary PLAN capture, run the [Plan preview](references/plan-preview.md) using the exact capture ID returned by capture. Present its local HTML alongside the complete captured Plan/Tasks and request the same explicit approval. The preview is not an approval or a substitute for the exact source. If the read detects drift, withhold the approval handoff and use the existing revision flow. A detached HTML remains a historical copy, never current authority.
+Before capturing a new or revised ordinary PLAN, prepare its technical view using the [Plan preview](references/plan-preview.md) contract. Before approval, render the preview using the exact capture ID returned by capture. Present its local HTML alongside the complete captured Plan/Tasks and request the same explicit approval. The preview is not an approval or a substitute for the exact source. If the read detects drift, withhold the approval handoff and use the existing revision flow. A detached HTML remains a historical copy, never current authority.
 
 ## Purpose
 
