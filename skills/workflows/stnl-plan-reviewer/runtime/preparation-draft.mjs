@@ -10,7 +10,7 @@ import {canonicalPreparationInventory} from './execution-preparation-current.mjs
 import {serializePlanPathClaims} from './serialize-plan-paths.mjs';
 import {resolveCurrentExecutionContext} from './execution-workspace.mjs';
 import {portablePlanApprovalBytes,verifyPortablePlanApproval,verifyPortablePlanSource} from './portable-plan-approval.mjs';
-import {initialMetadata,captureExecutionTree,readOwnedFile,readBoundedOwnedFile,listBoundedDirectory,writeNew,parseStrictJson,withExecutionPublicationLock,assertNoPendingExecutionPublication,syncLockParent,preparationRegistryPath,validatePreparationRegistry,persistAllocation} from './execution-publication.mjs';
+import {specDraftClaimPath,initialMetadata,captureExecutionTree,readOwnedFile,readBoundedOwnedFile,listBoundedDirectory,writeNew,parseStrictJson,withExecutionPublicationLock,assertNoPendingExecutionPublication,syncLockParent,preparationRegistryPath,validatePreparationRegistry,persistAllocation} from './execution-publication.mjs';
 const artifact=name=>/^(?:plan|tasks)\.md$|^(?:plans|tasks)\/slice-[0-9]{2,}\.md$/u.test(name);
 const hash=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
 const fail=(message)=>{throw Object.assign(new Error(message),{code:'STALE_APPROVAL'});};
@@ -25,7 +25,7 @@ const specDraftRoot=owned=>path.dirname(owned.workspace.authorityPath);
 const reservedDraftEntries=['plan.md','tasks.md','plans','tasks'];
 const lstatMaybe=file=>fs.lstat(file).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
 function specClaimPath(owned){
- return path.join(path.dirname(path.dirname(owned.root)),`draft-directory-${hash(Buffer.from(specDraftRoot(owned))).slice(7)}.json`);
+ return specDraftClaimPath(owned.root,owned.workspace.authorityPath);
 }
 async function specClaim(owned,{create=false,limits}={}){
  const root=specDraftRoot(owned),file=specClaimPath(owned),parent=path.dirname(file);
@@ -596,7 +596,7 @@ async function createPreparationDraftLocked(options){
   await directoryIdentity(controls);
   if(!occupied&&owned.marker.operation==='PLAN'&&owned.workspace.kind==='lifecycle'){
    const target=owned.workspace.executionRoot;
-   let initial=owned.marker.initialRoot;
+   let initial=owned.marker.initialRoot??owned.retryRoot;
    if(!initial){
     // Exclusive mkdir never replaces a directory created by another writer.
     await fs.mkdir(target,{mode:0o700});

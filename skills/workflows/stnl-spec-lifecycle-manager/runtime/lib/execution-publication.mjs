@@ -1690,6 +1690,26 @@ async function officialManifest(root) {
 
 const validateActivation=validateCurrentActivation;
 
+export function specDraftClaimPath(candidate,specPath) {
+  return path.join(path.dirname(path.dirname(candidate)),'draft-directory-'+digest(Buffer.from(path.dirname(specPath))).slice(7)+'.json');
+}
+
+// mkdir can finish before the binding is published. Only an existing SPEC
+// claim and a still empty, unbound destination permit retry of this PLAN.
+// This is not a registered draft and grants no publication authority.
+async function interruptedInitialRoot(workspace,marker,tree,limits) {
+  if(workspace.kind!=='lifecycle'||marker.operation!=='PLAN'||marker.source!==null||marker.initialRoot
+    ||marker.preparationRevision!==1||marker.expectedActivationId!==null||!tree||tree.files.length)return null;
+  const specPath=workspace.authorityPath,root=path.dirname(specPath);
+  const file=specDraftClaimPath(marker.candidate,specPath);
+  if(!await stat(file))return null;
+  const claim=limits?await readBoundedOwnedFile(file,limits.maxBytes):await readOwnedFile(file);
+  if(!equal(parseStrictJson(claim.bytes.toString('utf8')),{format:'stnl-spec-draft-directory-v1',specPath,draftIdentity:identity(await fs.lstat(root))}))return null;
+  const base=path.join(path.dirname(marker.candidate)+'-drafts',path.basename(marker.candidate)+'.draft');
+  for(const suffix of ['.owner.json','.capture.json','.approval.json'])if(await stat(base+suffix))return null;
+  return tree;
+}
+
 // Lifecycle may offer Initial PLAN only when an existing allocation can
 // still claim this exact destination. Inspection never creates controls.
 export async function inspectInitialDestination(workspace) {
@@ -1701,8 +1721,7 @@ export async function inspectInitialDestination(workspace) {
     const {allocations}=validatePreparationRegistry(parseStrictJson((await readOwnedFile(file)).bytes.toString('utf8')),workspace);
     if(allocations.length){
       const [entry]=allocations;
-      if(allocations.length!==1||entry.operation!=='PLAN'||entry.specPath!==workspace.authorityPath
-        ||!equal(entry.initialRoot??null,tree))fail('Initial preparation destination identity differs');
+      if(allocations.length!==1||entry.operation!=='PLAN'||entry.specPath!==workspace.authorityPath)fail('Initial preparation destination identity differs');
       await assertOwnedPreparationCandidate({candidateExecutionRoot:entry.candidate,resolveWorkspace:async()=>workspace});
       const binding=path.join(path.dirname(entry.candidate)+'-drafts',path.basename(entry.candidate)+'.draft.owner.json');
       if(await stat(binding))fail('Existing draft requires explicit continuation');
@@ -1763,15 +1782,19 @@ export async function assertOwnedPreparationCandidate({ candidateExecutionRoot, 
   }
   await assertRegisteredPreparationAllocation(workspace, marker, limits);
   const physicalSource=await captureExecutionTree(workspace.executionRoot,limits);
+  let retryRoot=null;
   if(!equal(marker.initialRoot??marker.source,physicalSource)){
     const draft=marker.operation==='PLAN'&&marker.source===null&&physicalSource
       ? await registeredInitialExecutionDraft(workspace,physicalSource,limits) : null;
-    if(draft?.candidate!==root)fail('preparation source/CAS is stale');
+    if(draft?.candidate!==root){
+      retryRoot=await interruptedInitialRoot(workspace,marker,physicalSource,limits);
+      if(!retryRoot)fail('preparation source/CAS is stale');
+    }
   }
   if (marker.executionRoot !== workspace.executionRoot || inside(root, workspace.executionRoot)
     || inside(workspace.executionRoot, root) || (workspace.specRoot && inside(root, workspace.specRoot))) fail('preparation requires an isolated owned candidate');
   await captureExecutionTree(root,limits);
-  return { root, marker, workspace };
+  return { root, marker, workspace, ...(retryRoot?{retryRoot}:{}) };
 }
 
 // Both checklist and evidence writers use the same isolated-candidate/owner boundary.
@@ -2044,8 +2067,8 @@ export async function publishExecutionUpdate({ workspace, candidateExecutionRoot
             await syncReplacement(path.dirname(workspace.executionRoot),path.dirname(stage));
           }
           if (moved) {
-            if (!equal(await captureExecutionTree(backup), before) || await stat(workspace.executionRoot)) fail('cannot prove restoration ownership');
             if (checkpoint) await checkpoint('before-restore', { stage, backup, marker });
+            if (!equal(await captureExecutionTree(backup), before) || await stat(workspace.executionRoot)) fail('cannot prove restoration ownership');
             await move(backup, workspace.executionRoot);
             if(currentReplacement||currentResumption)await syncReplacement(path.dirname(backup),path.dirname(workspace.executionRoot));
           }

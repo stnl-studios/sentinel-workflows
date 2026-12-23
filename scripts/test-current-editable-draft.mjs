@@ -991,7 +991,7 @@ test('visual helper is identical and both installed skills stay self-contained',
  assert.deepEqual(spec,plan);
 });
 
-test('Initial creation never replaces a concurrently created directory',async t=>{
+test('Initial mkdir refuses a competing directory and retries only if still empty',async t=>{
  const f=await fixture(t,{form:'lifecycle',single:true});
  const root=path.join(path.dirname(f.specPath),'execution');
  let other;
@@ -1009,7 +1009,12 @@ test('Initial creation never replaces a concurrently created directory',async t=
  assert.ok(other);
  assert.equal((await fs.stat(root)).ino,other);
  assert.deepEqual(await fs.readdir(root),[]);
- await assert.rejects(preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'}));
+ const plan=()=>preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'});
+ assert.equal((await plan()).candidateExecutionRoot,f.candidateExecutionRoot);
+ await fs.writeFile(path.join(root,'plan.md'),'other author');
+ await assert.rejects(plan());
+ await assert.rejects(createPreparationDraft(f));
+ assert.equal(await fs.readFile(path.join(root,'plan.md'),'utf8'),'other author');
 });
 
 for(const initialRoot of ['absent','empty'])test('Initial registration cannot claim an injected plan '+initialRoot,async t=>{
@@ -1063,4 +1068,73 @@ test('Initial recovery retains marker until approval returns after '+phase+' '+i
  await fs.rename(controls.approval+'.saved',controls.approval);
  assert.equal((await recover()).classification,'initial-draft-resumable');
  assert.equal((await api.installCurrentInitial(options)).publication,'confirmed');
+});
+
+for(const change of ['none','plan.md','tasks.md','.DS_Store','symlink'])test('Initial interruption after mkdir resumes only while empty '+change,async t=>{
+ const f=await fixture(t,{form:'lifecycle',single:true});
+ const root=path.join(path.dirname(f.specPath),'execution'),mkdir=fs.mkdir;
+ const injected=t.mock.method(fs,'mkdir',async(dir,...args)=>{
+  const result=await mkdir(dir,...args);
+  if(dir===root)throw new Error('interrupted after mkdir');
+  return result;
+ });
+ await assert.rejects(createPreparationDraft(f),/interrupted after mkdir/u);
+ injected.mock.restore();
+ const original=(await fs.stat(root)).ino;
+ const runtime=path.resolve('skills/workflows/stnl-execution-planner/runtime');
+ const cli=async(name,...args)=>JSON.parse((await run(process.execPath,[path.join(runtime,name+'.mjs'),...args,'--spec-path',f.specPath])).stdout);
+ const plan=()=>cli('prepare-task-candidate','--operation','PLAN');
+ const create=()=>cli('preparation-draft','create','--candidate-execution-root',f.candidateExecutionRoot);
+ if(change!=='none'){
+  const file=path.join(root,change);
+  if(change==='symlink')await fs.symlink(f.specPath,file);
+  else await fs.writeFile(file,'preserve');
+  assert.equal((await handoff(f.specPath)).normal_handoff,null);
+  await assert.rejects(plan());await assert.rejects(create());
+  if(change==='symlink')assert.equal(await fs.readlink(file),f.specPath);
+  else assert.equal(await fs.readFile(file,'utf8'),'preserve');
+  return;
+ }
+ assert.equal((await handoff(f.specPath)).normal_handoff.invocation,'OPERATION=PLAN');
+ const resumed=await plan();
+ assert.equal(resumed.reused,true);assert.equal(resumed.candidateExecutionRoot,f.candidateExecutionRoot);
+ const link=fs.link;
+ let competed=false;
+ const barrier=t.mock.method(fs,'link',async(from,to)=>{
+  if(to.endsWith('.draft.owner.json')){
+   await assert.rejects(create(),/lock already exists/u);
+   competed=true;
+  }
+  return link(from,to);
+ });
+ assert.equal((await createPreparationDraft(f)).draftRoot,root);
+ barrier.mock.restore();
+ assert.equal(competed,true);
+ assert.equal((await create()).reused,true);
+ assert.equal((await fs.stat(root)).ino,original);
+ assert.deepEqual((await fs.readdir(root)).sort(),['plan.md','plans','tasks','tasks.md']);
+ assert.equal((await inspectCurrentExecution(f.specPath)).executionDraft,true);
+});
+
+for(const change of ['empty','foreign','link'])test('Initial restore preserves detected destination '+change,async t=>{
+ const {api,options}=await approvedInitialFixture(t,'metadata');
+ const root=path.join(path.dirname(options.specPath),'execution');
+ let backup,other,allocation;
+ await assert.rejects(api.installCurrentInitial({...options,checkpoint:async(phase,paths)=>{
+  if(phase==='after-backup')throw new Error('interrupt');
+  if(phase==='before-restore'){
+   backup=paths.backup;
+   if(change==='link')await fs.symlink(backup,root);
+   else await fs.mkdir(root);
+   other=(await fs.lstat(root)).ino;
+   if(change==='foreign')await fs.writeFile(path.join(root,'tasks.md'),'foreign');
+  }
+ }}),error=>{allocation=error.allocation;return /restore failed/u.test(error.message);});
+ assert.equal((await fs.lstat(root)).ino,other);
+ assert.equal(await fs.readFile(path.join(backup,'.DS_Store'),'utf8'),'Finder metadata');
+ if(change==='foreign')assert.equal(await fs.readFile(path.join(root,'tasks.md'),'utf8'),'foreign');
+ if(change==='link')assert.equal(await fs.readlink(root),backup);
+ await assert.rejects(api.recoverCurrentInitialPublication({specPath:options.specPath,allocation}));
+ assert.equal((await fs.lstat(root)).ino,other);
+ assert.ok((await fs.stat(allocation)).isFile());
 });
