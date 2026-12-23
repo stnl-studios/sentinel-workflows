@@ -1183,6 +1183,8 @@ test("ready lifecycle boundary routes only EMPTY and defers existing execution t
   const workspace = path.join(base, "workspace");
   writeFullWorkspace(workspace, "ready");
 
+  assert.equal(spawnSync("git",["init","-q",base]).status,0);
+  write(path.join(base,".gitignore"),"/tmp/\n");
   let result = runCli("validate-spec-lifecycle.mjs", ["handoff", workspace]);
   assert.equal(result.status, 0, result.stderr);
   const empty = JSON.parse(result.stdout);
@@ -1195,7 +1197,18 @@ test("ready lifecycle boundary routes only EMPTY and defers existing execution t
   assert.equal(result.stdout.includes("MODE=CLOSE"), false);
 
   mkdirSync(path.join(workspace, "execution"));
-  write(path.join(workspace, "execution", ".DS_Store"), "ignored metadata\n");
+  assert.equal(JSON.parse(runCli("validate-spec-lifecycle.mjs", ["handoff", workspace]).stdout).normal_handoff.invocation, "OPERATION=PLAN");
+  const target=path.join(base,"external"), metadata=path.join(workspace,"execution",".DS_Store");
+  write(target,"preserved");
+  for (const link of [symlinkSync,linkSync]) {
+    link(target,metadata);
+    const blocked=JSON.parse(runCli("validate-spec-lifecycle.mjs", ["handoff", workspace]).stdout);
+    assert.equal(blocked.normal_handoff,null);
+    assert.ok(blocked.reason);
+    assert.equal(readFileSync(target,"utf8"),"preserved");
+    unlinkSync(metadata);
+  }
+  write(metadata, "ignored metadata\n");
   result = runCli("validate-spec-lifecycle.mjs", ["handoff", workspace]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).normal_handoff.invocation, "OPERATION=PLAN");

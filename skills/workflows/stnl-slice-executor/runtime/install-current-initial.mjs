@@ -11,7 +11,7 @@ import {resolveCurrentExecutionContext,executionWorkspaceFromContext} from './ex
 import {inspectCurrentExecution,inspectCurrentDocumentaryAuthority,captureCurrentExecution,observeCurrentDeliveryWork} from './execution-current-reader.mjs';
 import {approveInitialPreparation,validateCurrentPreparation} from './execution-preparation-current.mjs';
 import {validateCurrentCandidate,validateCurrentActivation} from './execution-current.mjs';
-import {captureExecutionTree,readOwnedFile,writeNew,publishExecutionUpdate,recoverCurrentReplacementPublication,withExecutionPublicationLock,assertNoPendingExecutionPublication,registeredInitialExecutionDraft} from './execution-publication.mjs';
+import {initialMetadata,captureExecutionTree,readOwnedFile,writeNew,publishExecutionUpdate,recoverCurrentReplacementPublication,withExecutionPublicationLock,assertNoPendingExecutionPublication,registeredInitialExecutionDraft} from './execution-publication.mjs';
 
 import {preparePreparationCandidate} from './prepare-task-candidate.mjs';
 import {assertPreparationCandidate} from './prepare-plan-candidate.mjs';
@@ -22,7 +22,7 @@ function fail(code,message) {throw Object.assign(new Error(message),{code});}
 const preparationFile=name=>/^(?:plan|tasks)\.md$|^(?:plans|tasks)\/slice-[0-9]{2,}\.md$/u.test(name);
 async function filesAt(root,tree,{allowGenerated=false}={}) {
   if(!tree || tree.files.some(item=>item.type==='directory'?!['plans','tasks'].includes(item.path)
-    :item.type!=='file' || !(preparationFile(item.path)||allowGenerated&&['approved-preparation.json','continuity.json'].includes(item.path))))
+    :item.type!=='file' || !(preparationFile(item.path)||allowGenerated&&initialMetadata(item)||allowGenerated&&['approved-preparation.json','continuity.json'].includes(item.path))))
     fail('INVALID_CURRENT_IMAGE','reviewed Initial source has foreign paths');
   const files=new Map();
   for(const entry of tree.files) if(entry.type==='file'&&preparationFile(entry.path))
@@ -33,10 +33,10 @@ async function candidateFiles(root) {
   const tree=await captureExecutionTree(root);
   if(!tree || tree.files.some(item=>item.type==='directory'?!['plans','tasks'].includes(item.path)
     :item.type!=='file' || !(preparationFile(item.path)
-      || ['approved-preparation.json','continuity.json'].includes(item.path))))
+      || initialMetadata(item)|| ['approved-preparation.json','continuity.json'].includes(item.path))))
     fail('INVALID_CURRENT_IMAGE','Initial candidate has foreign paths');
   const files=new Map();
-  for(const entry of tree.files) if(entry.type==='file')
+  for(const entry of tree.files) if(entry.type==='file'&&!initialMetadata(entry))
     files.set(entry.path,(await readOwnedFile(path.join(root,...entry.path.split('/')))).bytes);
   return files;
 }
@@ -97,6 +97,10 @@ export async function installCurrentInitial({specPath,preparationRoot,review,che
       fail('STALE_APPROVAL','Initial approval changed before generation');
     // A pre-publisher interruption may leave only these deterministic files on
     // the registered PLAN. Reuse exact bytes; foreign/stale files never grant authority.
+    for(const entry of draftSource?.tree.files.filter(initialMetadata)??[]){
+      const file=await readOwnedFile(path.join(workspace.executionRoot,entry.path));
+      generated.set(entry.path,file.bytes);
+    }
     const existing=new Set();
     for(const [name,bytes] of generated) {
       const file=path.join(candidate,name);
@@ -107,7 +111,7 @@ export async function installCurrentInitial({specPath,preparationRoot,review,che
       if(ownSource&&preparationFile(name)||existing.has(name))continue;
       const target=path.join(candidate,...name.split('/'));
       await fs.mkdir(path.dirname(target),{recursive:true});
-      await writeNew(target,bytes,0o644);
+      await writeNew(target,bytes,draftSource?.tree.files.find(item=>initialMetadata(item)&&item.path===name)?.mode??0o644);
     }
    });
   }catch(error){error.candidateRoot=candidate;error.publication='not-started';throw error;}
@@ -127,8 +131,8 @@ export async function installCurrentInitial({specPath,preparationRoot,review,che
   const sourceStillApproved=async()=>{
     const now=await captureExecutionTree(root);
     // Generated approval files are separate from the exact reviewed authored projection.
-    const authored=ownSource&&now?{...now,files:now.files.filter(item=>!['approved-preparation.json','continuity.json'].includes(item.path))}:now;
-    const reviewed=ownSource?{...sourceTree,files:sourceTree.files.filter(item=>!['approved-preparation.json','continuity.json'].includes(item.path))}:sourceTree;
+    const authored=ownSource&&now?{...now,files:now.files.filter(item=>!initialMetadata(item)&&!['approved-preparation.json','continuity.json'].includes(item.path))}:now;
+    const reviewed=ownSource?{...sourceTree,files:sourceTree.files.filter(item=>!initialMetadata(item)&&!['approved-preparation.json','continuity.json'].includes(item.path))}:sourceTree;
     return same(authored,reviewed);
   };
   const result=await publishExecutionUpdate({workspace:currentWorkspace,candidateExecutionRoot:candidate,

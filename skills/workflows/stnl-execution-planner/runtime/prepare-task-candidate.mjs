@@ -50,7 +50,8 @@ export async function preparePreparationCandidate({specPath,operation,candidateE
   const current=checkedSource?.inspection??await inspectCurrentExecution(specPath);
   if(revalidateCompletedIds!==null&&source.revalidationBasisSha256!==checkedSource.revalidationBasisSha256)fail('STALE_BASE','Revalidation observations changed before allocation');
   if(current.requirementsAuthority!==image.requirementsAuthority||current.activationId!==image.activationId
-    ||!replacement&&current.state!=='NO_EXECUTION')fail('STALE_BASE','Preparation authority or target changed');
+    ||!replacement&&(current.state!=='NO_EXECUTION'||current.executionDraft!==image.executionDraft
+      ||JSON.stringify(current.initialRoot)!==JSON.stringify(image.initialRoot)))fail('STALE_BASE','Preparation authority or target changed');
   {
    let registry=null;
    try{registry=parseStrictJson((await readOwnedFile(await preparationRegistryPath(workspace))).bytes.toString('utf8'));}
@@ -69,7 +70,7 @@ export async function preparePreparationCandidate({specPath,operation,candidateE
      fail('OWNER_ACTIVE','A registered REPLAN preparation or uncertain registry blocks another allocation');
    }
   }
-  const root=await allocatePreparationCandidate({workspace,lease,captureParent:parent,metadata:{operation,specPath:workspace.authorityPath,expectedActivationId:current.activationId,preparationRevision:replacement?current.preparationRevision+1:1,deliveryIds:{},...(replacement?{completedDeliveryIds:[...completedDeliveryIds]}:{}),...(terminalValidation?{terminalValidation:true}:{}),...(revalidateCompletedIds!==null?{revalidateCompletedIds:[...revalidateCompletedIds],revalidationBasisSha256:checkedSource.revalidationBasisSha256}:{})}});
+  const root=await allocatePreparationCandidate({workspace,lease,captureParent:parent,initialRoot:current.initialRoot,metadata:{operation,specPath:workspace.authorityPath,expectedActivationId:current.activationId,preparationRevision:replacement?current.preparationRevision+1:1,deliveryIds:{},...(replacement?{completedDeliveryIds:[...completedDeliveryIds]}:{}),...(terminalValidation?{terminalValidation:true}:{}),...(revalidateCompletedIds!==null?{revalidateCompletedIds:[...revalidateCompletedIds],revalidationBasisSha256:checkedSource.revalidationBasisSha256}:{})}});
   if(replacement)await capturePreparationSource(await assertOwnedPreparationCandidate({candidateExecutionRoot:root,specPath,resolveWorkspace:spec=>resolveExecutionWorkspace(spec,{filesystemContext})}));
   return {status:'DRAFT',candidateExecutionRoot:root,expectedActivationId:current.activationId,requirementsAuthority:current.requirementsAuthority};
  });

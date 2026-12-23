@@ -10,7 +10,7 @@ import {canonicalPreparationInventory} from './execution-preparation-current.mjs
 import {serializePlanPathClaims} from './serialize-plan-paths.mjs';
 import {resolveCurrentExecutionContext} from './execution-workspace.mjs';
 import {portablePlanApprovalBytes,verifyPortablePlanApproval,verifyPortablePlanSource} from './portable-plan-approval.mjs';
-import {captureExecutionTree,readOwnedFile,readBoundedOwnedFile,listBoundedDirectory,writeNew,parseStrictJson,withExecutionPublicationLock,assertNoPendingExecutionPublication,syncLockParent,preparationRegistryPath,validatePreparationRegistry,persistAllocation} from './execution-publication.mjs';
+import {initialMetadata,captureExecutionTree,readOwnedFile,readBoundedOwnedFile,listBoundedDirectory,writeNew,parseStrictJson,withExecutionPublicationLock,assertNoPendingExecutionPublication,syncLockParent,preparationRegistryPath,validatePreparationRegistry,persistAllocation} from './execution-publication.mjs';
 const artifact=name=>/^(?:plan|tasks)\.md$|^(?:plans|tasks)\/slice-[0-9]{2,}\.md$/u.test(name);
 const hash=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
 const fail=(message)=>{throw Object.assign(new Error(message),{code:'STALE_APPROVAL'});};
@@ -87,7 +87,7 @@ async function canonicalArtifacts(root,limits){
  if(!equal(owner,await directoryIdentity(root)))fail('Draft root changed');
  return files;
 }
-const editableArtifacts=(binding,limits)=>binding.layout===specLayout?canonicalArtifacts(binding.draftRoot,limits):artifactsAt(binding.draftRoot,{limits});
+const editableArtifacts=(binding,limits)=>binding.layout===specLayout?canonicalArtifacts(binding.draftRoot,limits):artifactsAt(binding.draftRoot,{limits,execution:binding.layout===executionLayout});
 async function matchesPublishedSet(owned,entries){
  if(owned.marker.operation!=='REPLAN'||owned.marker.expectedActivationId===null)return false;
  // The registered replacement allocator already validates the current
@@ -217,11 +217,12 @@ const capturePath=async options=>(await preparationDraftPaths(options)).capture;
 const approvalPath=async options=>(await preparationDraftPaths(options)).approval;
 async function read(file){return parseStrictJson((await readOwnedFile(file)).bytes.toString('utf8'));}
 const readPreviewFile=(file,limits)=>limits?readBoundedOwnedFile(file,limits.maxBytes):readOwnedFile(file);
-async function artifactsAt(root,{technical=false,limits}={}) {
+async function artifactsAt(root,{technical=false,limits,execution=false}={}) {
  const tree=await captureExecutionTree(root,limits);if(!tree)fail('Draft is absent');
  const files=new Map();
  for(const entry of tree.files){
   if(entry.type==='directory'){if(!['plans','tasks',...(technical?['evidence']:[])].includes(entry.path))fail('Foreign draft directory');continue;}
+  if(execution&&initialMetadata(entry))continue;
   if(!artifact(entry.path)){if(technical)continue;fail('Foreign draft artifact');}
   files.set(entry.path,(await readPreviewFile(path.join(root,entry.path),limits)).bytes);
  }
@@ -593,12 +594,18 @@ async function createPreparationDraftLocked(options){
   await directoryIdentity(controls);
   if(!occupied&&owned.marker.operation==='PLAN'&&owned.workspace.kind==='lifecycle'){
    const sourceStage=initialDraftStage(owned),target=owned.workspace.executionRoot;
-   if(await lstatMaybe(target))fail('Execution draft destination is already occupied');
-   try{await fs.mkdir(sourceStage,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
-   if((await fs.readdir(sourceStage)).length)fail('Execution draft stage is not empty');
+   const initial=owned.marker.initialRoot;
+   if(initial){
+    if(!equal(initial,await captureExecutionTree(target)))fail('Initial directory changed before binding');
+   }else{
+    if(await lstatMaybe(target))fail('Execution draft destination is already occupied');
+    try{await fs.mkdir(sourceStage,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
+    if((await fs.readdir(sourceStage)).length)fail('Execution draft stage is not empty');
+   }
    binding={format:'stnl-editable-draft-v1',layout:executionLayout,draftRoot:target,
-    draftIdentity:await directoryIdentity(sourceStage),candidateExecutionRoot:owned.root,specPath:owned.marker.specPath,initializing:true};
+    draftIdentity:initial?.identity??await directoryIdentity(sourceStage),candidateExecutionRoot:owned.root,specPath:owned.marker.specPath,initializing:true};
    await publishDraftBinding(file,json(binding));
+   if(initial&&!equal(initial,await captureExecutionTree(target)))fail('Initial directory changed during binding');
   }else{
   binding={format:'stnl-editable-draft-v1',layout:specLayout,draftRoot,draftIdentity,
    candidateExecutionRoot:owned.root,specPath:owned.marker.specPath,...(rollbackPredecessor?{rollbackPredecessor}:{}),...(!occupied?{initializing:true}:{})};

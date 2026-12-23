@@ -15,14 +15,25 @@ import {createPreparationDraft,capturePreparationDraft,revisePreparationDraft,ap
 import {createPlanPreview} from '../skills/workflows/stnl-execution-planner/runtime/plan-preview.mjs';
 import {READY_FIXTURE,copyTree} from '../skills/workflows/stnl-spec-lifecycle-manager/runtime/test/publisher-fixtures.mjs';
 const run=promisify(execFile);
-async function fixture(t,{form='standalone',single=false,specName='requirements.md',relabelFirst=false}={}){
+async function handoff(specPath){
+ return JSON.parse((await run(process.execPath,['skills/workflows/stnl-spec-lifecycle-manager/runtime/validate-spec-lifecycle.mjs','handoff',path.dirname(specPath)])).stdout);
+}
+async function fixture(t,{form='standalone',single=false,specName='requirements.md',relabelFirst=false,initialRoot='absent',author=true}={}){
  const root=await fs.mkdtemp(path.resolve('tmp/public current preparation '));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  await run('git',['-C',root,'init','-q']);await fs.writeFile(path.join(root,'.gitignore'),'/tmp/\n');
  const specPath=path.join(root,form==='lifecycle'?'docs/spec/feature_spec.md':'specs/pay/'+specName);
  if(form==='lifecycle')await copyTree(READY_FIXTURE,path.dirname(specPath));
  else{await fs.mkdir(path.dirname(specPath),{recursive:true});await fs.writeFile(specPath,'# Pay\n\nAC-001: Export pay.\n');}
  await fs.mkdir(path.join(root,'src'));await fs.writeFile(path.join(root,'src/pay.test.mjs'),'import assert from "node:assert/strict";import {pay} from "./pay.mjs";assert.equal(pay(),"paid");\n');
- const draft=await preparePreparationCandidate({specPath,operation:'PLAN'}),candidateExecutionRoot=draft.candidateExecutionRoot;
+ const execution=path.join(path.dirname(specPath),'execution');
+ if(initialRoot!=='absent'){
+  await fs.mkdir(execution);
+  if(initialRoot==='metadata')await fs.writeFile(path.join(execution,'.DS_Store'),'Finder metadata');
+ }
+ if(form==='lifecycle')assert.equal((await handoff(specPath)).normal_handoff.invocation,'OPERATION=PLAN');
+ const draft=form!=='lifecycle'?await preparePreparationCandidate({specPath,operation:'PLAN'}):JSON.parse((await run(process.execPath,['skills/workflows/stnl-execution-planner/runtime/prepare-task-candidate.mjs','--spec-path',specPath,'--operation','PLAN'])).stdout);
+ const {candidateExecutionRoot}=draft;
+ if(!author)return {root,specPath,candidateExecutionRoot};
  for(const [name,bytes] of initialArtifacts({form})){
   if(single&&name.includes('slice-02'))continue;
   const target=path.join(candidateExecutionRoot,relabelFirst?name.replaceAll('slice-01','slice-03'):name);await fs.mkdir(path.dirname(target),{recursive:true});
@@ -753,11 +764,23 @@ test('draft CLI rejects duplicate options before recovery admission',async()=>{
   error=>/duplicate draft arguments/u.test(error.stderr));
 });
 
-test('new lifecycle Plan and Tasks are canonical under execution before and after activation',async t=>{
- const f=await fixture(t,{form:'lifecycle',single:true}),draft=await createPreparationDraft(f);
+for(const initialRoot of ['absent','empty','metadata'])test('new lifecycle Plan and Tasks are canonical under execution before and after activation '+initialRoot,async t=>{
+ const f=await fixture(t,{form:'lifecycle',single:true,initialRoot}),draft=await createPreparationDraft(f);
  const root=path.join(path.dirname(f.specPath),'execution');
  assert.equal(draft.draftRoot,root);
- assert.deepEqual((await fs.readdir(root)).sort(),['plan.md','plans','tasks','tasks.md']);
+ const checkPair=async()=>{
+  assert.deepEqual((await fs.readdir(root)).filter(n=>n.endsWith('.md')).sort(),['plan.md','tasks.md']);
+  assert.deepEqual((await fs.readdir(path.dirname(root))).filter(n=>/^(plan|tasks)(s|\.md)?$/.test(n)),[]);
+  if(initialRoot==='metadata')assert.equal(await fs.readFile(path.join(root,'.DS_Store'),'utf8'),'Finder metadata');
+ };
+ assert.deepEqual((await fs.readdir(root)).sort(),[...(initialRoot==='metadata'?['.DS_Store']:[]),'plan.md','plans','tasks','tasks.md']);
+ await checkPair();
+ assert.equal((await handoff(f.specPath)).normal_handoff,null);
+ const lifecycle=await import('../skills/workflows/stnl-spec-lifecycle-manager/runtime/lib/execution-current-reader.mjs');
+ assert.equal((await lifecycle.inspectCurrentExecution(f.specPath)).executionDraft,true);
+ const again=await preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'});
+ assert.equal(again.candidateExecutionRoot,f.candidateExecutionRoot);
+ assert.equal((await createPreparationDraft(f)).reused,true);
  await assert.rejects(fs.lstat(path.join(path.dirname(f.specPath),'plan.md')),{code:'ENOENT'});
  const before=await inspectCurrentExecution(f.specPath);
  assert.equal(before.executionDraft,true);assert.equal(before.normalHandoff,null);assert.equal(before.activationId,null);
@@ -778,13 +801,13 @@ test('new lifecycle Plan and Tasks are canonical under execution before and afte
  await assert.rejects(publishPreparationCandidate({...f,reviewDecision:review}),{code:'STALE_APPROVAL'});
  const controls=await preparationDraftPaths(f);
  const revised=await revisePreparationDraft(f);
- assert.equal(revised.draftRoot,root);
+ assert.equal(revised.draftRoot,root);await checkPair();
  assert.equal(revised.archivedCapture,undefined);
  await assert.rejects(fs.lstat(controls.capture+'.history'),{code:'ENOENT'});
  const second=await capturePreparationDraft(f);
  await approvePreparationDraft({...f,approvedCaptureSha256:second.captureSha256});
  const result=await publishPreparationCandidate({...f,reviewDecision:reviewFor((await serializePlanPathClaims(f)).authority)});
- assert.equal(result.publication,'confirmed');
+ assert.equal(result.publication,'confirmed');await checkPair();
  assert.equal((await inspectCurrentExecution(f.specPath)).state,'MATERIALIZED_PRISTINE');
  assert.ok((await fs.stat(path.join(root,'tasks','slice-01.md'))).isFile());
  await assert.rejects(fs.lstat(path.join(path.dirname(f.specPath),'plan.md')),{code:'ENOENT'});
@@ -809,6 +832,45 @@ for(const phase of ['before-backup','after-backup','before-activation','after-ac
  const result=await installCurrentInitial(options);
  assert.equal(result.publication,'confirmed');
  assert.equal((await inspectCurrentExecution(f.specPath)).state,'MATERIALIZED_PRISTINE');
+});
+
+test('empty technical PLAN creates one registered execution draft before authoring',async t=>{
+ const f=await fixture(t,{form:'lifecycle',initialRoot:'empty',author:false});
+ const execution=path.join(path.dirname(f.specPath),'execution');
+ const identity=(await fs.stat(execution)).ino;
+ const cli=path.resolve('skills/workflows/stnl-execution-planner/runtime/preparation-draft.mjs');
+ const create=async()=>JSON.parse((await run(process.execPath,[cli,'create','--spec-path',f.specPath,'--candidate-execution-root',f.candidateExecutionRoot])).stdout);
+ assert.equal((await create()).draftRoot,execution);
+ assert.equal((await fs.stat(execution)).ino,identity);
+ assert.equal((await handoff(f.specPath)).normal_handoff,null);
+ assert.equal((await inspectCurrentExecution(f.specPath)).executionDraft,true);
+ assert.equal((await create()).reused,true);
+ assert.deepEqual(await fs.readdir(execution),[]);
+});
+
+for(const change of ['replacement','foreign','metadata','binding','symlink','hardlink'])test('Initial PLAN preserves and refuses '+change,async t=>{
+ const f=await fixture(t,{form:'lifecycle',single:true,initialRoot:change==='metadata'?'metadata':'empty'});
+ const root=path.join(path.dirname(f.specPath),'execution'),outside=path.join(f.root,'external');
+ await fs.writeFile(outside,'preserved');
+ if(change==='replacement'){await fs.rename(root,root+'.old');await fs.mkdir(root);}
+ if(change==='foreign')await fs.writeFile(path.join(root,'._foreign'),'unregistered');
+ if(change==='metadata')await fs.writeFile(path.join(root,'.DS_Store'),'changed');
+ if(change==='binding'){
+  await createPreparationDraft(f);
+  const {binding}=await preparationDraftPaths(f);
+  const state=JSON.parse(await fs.readFile(binding));state.draftIdentity.ino='0';
+  await fs.writeFile(binding,JSON.stringify(state));
+ }
+ if(change==='symlink')await fs.symlink(outside,path.join(root,'.DS_Store'));
+ if(change==='hardlink')await fs.link(outside,path.join(root,'.DS_Store'));
+ const before=await fs.readdir(root);
+ assert.equal((await handoff(f.specPath)).normal_handoff,null);
+ await assert.rejects(preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'}));
+ await assert.rejects(createPreparationDraft(f));
+ assert.deepEqual(await fs.readdir(root),before);
+ assert.equal(await fs.readFile(outside,'utf8'),'preserved');
+ if(change==='metadata')assert.equal(await fs.readFile(path.join(root,'.DS_Store'),'utf8'),'changed');
+ if(change==='foreign')assert.equal(await fs.readFile(path.join(root,'._foreign'),'utf8'),'unregistered');
 });
 
 test('foreign lifecycle execution directory was never adopted as an Initial draft',async t=>{
