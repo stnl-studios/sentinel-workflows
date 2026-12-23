@@ -990,3 +990,77 @@ test('visual helper is identical and both installed skills stay self-contained',
  const [spec,plan]=await Promise.all(['stnl-spec-lifecycle-manager','stnl-execution-planner'].map(name=>fs.readFile(root+name+'/runtime/flow-preview.mjs')));
  assert.deepEqual(spec,plan);
 });
+
+test('Initial creation never replaces a concurrently created directory',async t=>{
+ const f=await fixture(t,{form:'lifecycle',single:true});
+ const root=path.join(path.dirname(f.specPath),'execution');
+ let other;
+ const mkdir=fs.mkdir,rename=fs.rename;
+ async function compete(){await mkdir(root);other=(await fs.stat(root)).ino;}
+ t.mock.method(fs,'mkdir',async (dir,...args)=>{
+  if(dir===root&&!other)await compete();
+  return mkdir(dir,...args);
+ });
+ t.mock.method(fs,'rename',async (from,to)=>{
+  if(to===root&&from.endsWith('.draft-root'))await compete();
+  return rename(from,to);
+ });
+ await assert.rejects(createPreparationDraft(f));
+ assert.ok(other);
+ assert.equal((await fs.stat(root)).ino,other);
+ assert.deepEqual(await fs.readdir(root),[]);
+ await assert.rejects(preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'}));
+});
+
+for(const initialRoot of ['absent','empty'])test('Initial registration cannot claim an injected plan '+initialRoot,async t=>{
+ const f=await fixture(t,{form:'lifecycle',initialRoot,author:false});
+ const file=path.join(path.dirname(f.specPath),'execution','plan.md');
+ const link=fs.link;
+ t.mock.method(fs,'link',async (from,to)=>{
+  if(to.endsWith('.draft.owner.json'))await fs.writeFile(file,'foreign',{flag:'wx'});
+  return link(from,to);
+ });
+ await assert.rejects(createPreparationDraft(f));
+ await assert.rejects(inspectCurrentExecution(f.specPath));
+ await assert.rejects(preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'}));
+ await assert.rejects(createPreparationDraft(f));
+ assert.equal(await fs.readFile(file,'utf8'),'foreign');
+});
+
+async function approvedInitialFixture(t,initialRoot){
+ const f=await fixture(t,{form:'lifecycle',single:true,initialRoot});
+ await createPreparationDraft(f);
+ const capture=await capturePreparationDraft(f);
+ await approvePreparationDraft({...f,approvedCaptureSha256:capture.captureSha256});
+ const review=reviewFor((await serializePlanPathClaims(f)).authority);
+ const api=await import('../skills/workflows/stnl-execution-planner/runtime/install-current-initial.mjs');
+ return {api,controls:await preparationDraftPaths(f),options:{specPath:f.specPath,preparationRoot:f.candidateExecutionRoot,
+  review,expectedDraftCaptureSha256:capture.captureSha256}};
+}
+
+for(const initialRoot of ['absent','metadata'])for(const role of ['approval','binding','capture'])
+test('Initial activation requires uninterrupted '+role+' '+initialRoot,async t=>{
+ const {api,controls,options}=await approvedInitialFixture(t,initialRoot);
+ const file=controls[role],saved=file+'.saved',original=await fs.readFile(file);
+ await assert.rejects(api.installCurrentInitial({...options,checkpoint:async phase=>{
+  if(phase==='after-activation-intent')await fs.rename(file,saved);
+ }}));
+ assert.deepEqual(await fs.readFile(saved),original);
+ await assert.rejects(fs.lstat(path.join(path.dirname(options.specPath),'execution','activation.json')),{code:'ENOENT'});
+});
+
+for(const initialRoot of ['absent','metadata'])for(const phase of ['before-backup','after-backup','before-activation','after-activation-intent'])
+test('Initial recovery retains marker until approval returns after '+phase+' '+initialRoot,async t=>{
+ const {api,controls,options}=await approvedInitialFixture(t,initialRoot);
+ let allocation;
+ await assert.rejects(api.installCurrentInitial({...options,checkpoint:async name=>{if(name===phase)throw new Error('interrupt');}}),
+  error=>{allocation=error.allocation;return Boolean(allocation)&&/interrupt/u.test(error.message);});
+ const recover=()=>api.recoverCurrentInitialPublication({specPath:options.specPath,allocation});
+ const marker=await fs.readFile(allocation);
+ await fs.rename(controls.approval,controls.approval+'.saved');
+ await assert.rejects(recover());
+ assert.deepEqual(await fs.readFile(allocation),marker);
+ await fs.rename(controls.approval+'.saved',controls.approval);
+ assert.equal((await recover()).classification,'initial-draft-resumable');
+ assert.equal((await api.installCurrentInitial(options)).publication,'confirmed');
+});

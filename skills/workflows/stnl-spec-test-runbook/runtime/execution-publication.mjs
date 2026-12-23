@@ -1737,6 +1737,11 @@ export async function registeredInitialExecutionDraft(workspace,tree=null,limits
       ||state.format!=='stnl-editable-draft-v1'||state.layout!=='execution-root-v1'||state.specPath!==workspace.authorityPath
       ||state.draftRoot!==workspace.executionRoot||state.candidateExecutionRoot!==entry.candidate
       ||!equal(state.draftIdentity,current.identity))return null;
+    if(state.initializing){
+      const seed=await captureExecutionTree(entry.candidate,limits);
+      if(!seed||current.files.some(item=>!initialMetadata(item)&&!seed.files.some(source=>
+        source.path===item.path&&source.type===item.type&&source.sha256===item.sha256)))return null;
+    }
     if(!equal(current,await captureExecutionTree(workspace.executionRoot,limits)))fail('registered Initial draft changed during capture');
     return {candidate:entry.candidate,tree:current,initializing:state.initializing===true};
   }catch(error){if(error.code==='ENOENT')return null;throw error;}
@@ -1862,6 +1867,7 @@ export async function publishExecutionUpdate({ workspace, candidateExecutionRoot
       await validateCandidate(stage);
     }
     await assertPublicationFilesystemBinding(workspace,allocation);
+    if(initialDraft)allocation.initialDraftControls=await initialDraftControls(workspace,allocation);
     try {await writeNew(marker, Buffer.from(JSON.stringify(allocation) + '\n'));markerCreated=true;}
     catch(error) {if(currentReplacement||currentResumption){error.candidateRoot=candidate;error.markerCreationFailed=true;}throw error;}
     await fs.mkdir(retentionRoot, { mode: 0o700 });
@@ -1981,6 +1987,7 @@ export async function publishExecutionUpdate({ workspace, candidateExecutionRoot
             ||!equal(parseStrictJson((await readOwnedFile(marker)).bytes.toString('utf8')),allocation)
             ||!equal(await captureExecutionTree(backup),before))fail('resumption roles changed before activation');
         }
+        if(initialDraft)await recheckInitialDraftControls(workspace,allocation);
         try{await replaceActivation(workspace.executionRoot, activation);}
         catch(error){if(currentReplacement||currentResumption)error.retainExecutionLock=true;throw error;}
         await syncReplacement(workspace.executionRoot);
@@ -1990,6 +1997,7 @@ export async function publishExecutionUpdate({ workspace, candidateExecutionRoot
         catch(error){if(currentReplacement||currentResumption)error.retainExecutionLock=true;throw error;}
 
       }
+      if(initialDraft)await recheckInitialDraftControls(workspace,allocation);
       confirmed = true;
       allocation.confirmation = { activationId: activation?.activationId ?? null,
         artifactManifestSha256: digest(JSON.stringify(activation?.artifacts ?? await officialManifest(workspace.executionRoot))),
@@ -2196,6 +2204,29 @@ async function replacementPreparation(workspace,record,{targetRevision,registere
   } else if(owner||registeredPreparation&&(!terminal||!materialGone))
     fail('registered preparation association is absent before terminal retirement');
   return {file,captured,registry,binding,ownerFile,owner};
+}
+
+// After the swap the candidate and editable tree have moved, but their
+// external controls must still be the same ones verified before publication.
+async function initialDraftControls(workspace,record) {
+  const {binding,registry}=await replacementPreparation(workspace,record,{targetRevision:1,registeredPreparation:true});
+  if(!binding||registry.allocations.length!==1)fail('Initial draft registration differs');
+  const base=path.join(path.dirname(binding.candidate)+'-drafts',path.basename(binding.candidate)+'.draft');
+  const controls=await Promise.all(['owner','capture','approval'].map(role=>readOwnedFile(base+'.'+role+'.json')));
+  const [draft,snapshot,approval]=controls.map(item=>parseStrictJson(item.bytes.toString('utf8')));
+  const captureSha256=digest(controls[1].bytes);
+  if(!isDeepStrictEqual(draft,{format:'stnl-editable-draft-v1',layout:'execution-root-v1',
+      draftRoot:record.executionRoot,draftIdentity:record.expectedTree.identity,
+      candidateExecutionRoot:record.candidate,specPath:binding.specPath})
+    ||captureSha256!==record.preparationDraftCaptureSha256||snapshot.format!=='stnl-draft-capture-v1'
+    ||Object.keys(draft).some(key=>key!=='format'&&!equal(snapshot[key],draft[key]))
+    ||!isDeepStrictEqual(approval,{format:'stnl-user-draft-approval-v1',captureSha256}))
+    fail('Initial draft approval, capture or binding differs');
+  return controls.map(item=>({identity:item.identity,sha256:digest(item.bytes)}));
+}
+async function recheckInitialDraftControls(workspace,record) {
+  if(!equal(await initialDraftControls(workspace,record),record.initialDraftControls))
+    fail('Initial draft controls changed during publication');
 }
 
 // Keep one compact receipt only for an explicitly recovered, approved
@@ -2702,6 +2733,7 @@ export async function recoverCurrentReplacementPublication({workspace,marker,rea
       ||equal(record.cleanup?.paths,[record.candidate,record.retentionRoot,marker]);
     const association=await replacementPreparation(workspace,record,{targetRevision,registeredPreparation,
       terminal:true,materialGone:materialGone&&retiredRoles});
+    if(record.initialDraft===true&&!record.confirmation)await recheckInitialDraftControls(workspace,record);
     if(record.expectedInstalledActivation&&proposedInstalled&&live.files.some(item=>item.path==='activation.json')) {
       validateInstalledActivation(record.expectedInstalledActivation);
       const activation=parseStrictJson((await readOwnedFile(path.join(workspace.executionRoot,'activation.json'))).bytes.toString('utf8'));
@@ -2745,6 +2777,7 @@ export async function recoverCurrentReplacementPublication({workspace,marker,rea
       if(restored?.candidate!==record.candidate||restored.initializing
         ||!exact(await captureExecutionTree(record.candidate),proposed)||await stat(record.backup))
         fail('Initial draft cannot resume: restored source or reviewed candidate differs');
+      await recheckInitialDraftControls(workspace,record);
       if(await stat(record.retentionRoot)){
         await fs.rmdir(record.retentionRoot);await syncLockParent(path.dirname(record.retentionRoot));
       }

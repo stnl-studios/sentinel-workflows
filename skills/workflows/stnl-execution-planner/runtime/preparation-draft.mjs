@@ -21,7 +21,6 @@ const legacyDraftPath=owned=>path.join(path.dirname(owned.workspace.authorityPat
 const json=value=>Buffer.from(JSON.stringify(value)+'\n');
 const specLayout='spec-root-v1',executionLayout='execution-root-v1';
 const canonicalLayout=layout=>[specLayout,executionLayout].includes(layout);
-const initialDraftStage=owned=>path.join(path.dirname(owned.root),path.basename(owned.root)+'.draft-root');
 const specDraftRoot=owned=>path.dirname(owned.workspace.authorityPath);
 const reservedDraftEntries=['plan.md','tasks.md','plans','tasks'];
 const lstatMaybe=file=>fs.lstat(file).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
@@ -335,7 +334,7 @@ async function draftBinding(owned,{allowInitializing=false,limits}={}){
  if(binding.initializing===true&&!allowInitializing)fail('Draft initialization is incomplete; retry create before editing or capture');
  if(!equal(Object.keys(binding).sort(),keys.sort())||binding.format!=='stnl-editable-draft-v1'
   ||binding.draftRoot!==(binding.layout===executionLayout?owned.workspace.executionRoot:binding.layout===specLayout?specDraftRoot(owned):((await linkPath({specPath:owned.marker.specPath,candidateExecutionRoot:owned.root,limits})).endsWith('.draft.owner.json')?draftPath(owned):legacyDraftPath(owned)))||binding.candidateExecutionRoot!==owned.root||binding.specPath!==owned.marker.specPath
-  ||!equal(binding.draftIdentity,await directoryIdentity(binding.layout===executionLayout&&binding.initializing&&!(await lstatMaybe(binding.draftRoot))?initialDraftStage(owned):binding.draftRoot)))fail('Draft allocation or physical identity differs');
+  ||!equal(binding.draftIdentity,await directoryIdentity(binding.draftRoot)))fail('Draft allocation or physical identity differs');
  if(canonicalLayout(binding.layout))await specClaim(owned,{limits});
  return binding;
 }
@@ -543,7 +542,7 @@ async function finishLinkedDraftBinding(file){
   !equal(held,await directoryIdentity(parent))||!equal(identity(item),identity(await fs.lstat(stage))))fail('Draft binding stage conflicts with the published binding');
  await fs.unlink(stage);await syncLockParent(parent);
 }
-async function publishDraftBinding(file,bytes,mode=0o600){
+async function publishDraftBinding(file,bytes,mode=0o600,initial=null){
  const parent=path.dirname(file),held=await directoryIdentity(parent),stage=file+'.pending';
  if(await lstatMaybe(stage)){
   const previous=await readOwnedFile(stage);
@@ -554,6 +553,9 @@ async function publishDraftBinding(file,bytes,mode=0o600){
  const staged=await writeNew(stage,bytes,mode);
  if(!equal(held,await directoryIdentity(parent))||!equal(staged.identity,identity(await fs.lstat(stage))))fail('Draft binding staging identity changed');
  await fs.link(stage,file);
+ // A two-link binding is unreadable as authority. Only release the stage
+ // after proving that the exact destination stayed empty through the link.
+ if(initial&&!equal(initial.tree,await captureExecutionTree(initial.root)))fail('Initial directory changed during binding');
  await finishLinkedDraftBinding(file);
  if(!(await readOwnedFile(file)).bytes.equals(bytes))fail('Draft binding readback differs');
 }
@@ -593,19 +595,19 @@ async function createPreparationDraftLocked(options){
   try{await fs.mkdir(controls,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
   await directoryIdentity(controls);
   if(!occupied&&owned.marker.operation==='PLAN'&&owned.workspace.kind==='lifecycle'){
-   const sourceStage=initialDraftStage(owned),target=owned.workspace.executionRoot;
-   const initial=owned.marker.initialRoot;
-   if(initial){
-    if(!equal(initial,await captureExecutionTree(target)))fail('Initial directory changed before binding');
-   }else{
-    if(await lstatMaybe(target))fail('Execution draft destination is already occupied');
-    try{await fs.mkdir(sourceStage,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
-    if((await fs.readdir(sourceStage)).length)fail('Execution draft stage is not empty');
+   const target=owned.workspace.executionRoot;
+   let initial=owned.marker.initialRoot;
+   if(!initial){
+    // Exclusive mkdir never replaces a directory created by another writer.
+    await fs.mkdir(target,{mode:0o700});
+    initial={identity:await directoryIdentity(target),files:[]};
+    await syncLockParent(path.dirname(target));
    }
+   if(!equal(initial,await captureExecutionTree(target)))fail('Initial directory changed before binding');
    binding={format:'stnl-editable-draft-v1',layout:executionLayout,draftRoot:target,
-    draftIdentity:initial?.identity??await directoryIdentity(sourceStage),candidateExecutionRoot:owned.root,specPath:owned.marker.specPath,initializing:true};
-   await publishDraftBinding(file,json(binding));
-   if(initial&&!equal(initial,await captureExecutionTree(target)))fail('Initial directory changed during binding');
+    draftIdentity:initial.identity,candidateExecutionRoot:owned.root,specPath:owned.marker.specPath,initializing:true};
+   await publishDraftBinding(file,json(binding),0o600,{root:target,tree:initial});
+   if(!equal(initial,await captureExecutionTree(target)))fail('Initial directory changed after binding');
   }else{
   binding={format:'stnl-editable-draft-v1',layout:specLayout,draftRoot,draftIdentity,
    candidateExecutionRoot:owned.root,specPath:owned.marker.specPath,...(rollbackPredecessor?{rollbackPredecessor}:{}),...(!occupied?{initializing:true}:{})};
@@ -614,13 +616,6 @@ async function createPreparationDraftLocked(options){
   // approval is copied; the new allocation must capture and be approved again.
   if(occupied)return {status:'EDITABLE_DRAFT',...binding,executionAuthority:false};
   }
- }
- if(binding.layout===executionLayout&&!(await lstatMaybe(binding.draftRoot))){
-  const staged=initialDraftStage(owned);
-  if(!equal(binding.draftIdentity,await directoryIdentity(staged)))fail('Execution draft stage changed before registration');
-  if((await fs.readdir(staged)).length)fail('Execution draft stage changed before registration');
-  await fs.rename(staged,binding.draftRoot);
-  await syncLockParent(path.dirname(staged));await syncLockParent(path.dirname(binding.draftRoot));
  }
  // Until every source document exists byte-exactly, capture must not interpret
  // a partial draft as intentional slice removal. Retry fills only missing files.
