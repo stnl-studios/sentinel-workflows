@@ -27,7 +27,7 @@ import {parseSemanticExecutionPayload,formalRecoveryBudget} from '../skills/work
 import {applyPayload} from './fixtures/current-findings-evidence.mjs';
 import {READY_FIXTURE,copyTree,PUBLISHER_CLI} from '../skills/workflows/stnl-spec-lifecycle-manager/runtime/test/publisher-fixtures.mjs';
 import {publishCandidate,TEST_ONLY_ACK,TEST_ONLY_ACK_ENV,TEST_ONLY_CRASH_ENV} from '../skills/workflows/stnl-spec-lifecycle-manager/runtime/lib/publisher.mjs';
-import {validateWorkspace} from '../skills/workflows/stnl-spec-lifecycle-manager/runtime/lib/lifecycle.mjs';
+import {deriveCloseExecutionDisposition,validateWorkspace} from '../skills/workflows/stnl-spec-lifecycle-manager/runtime/lib/lifecycle.mjs';
 import {inspectCurrentEvidence} from '../skills/workflows/stnl-slice-executor/runtime/current-evidence-state.mjs';
 
 import {preparePreparationCandidate} from '../skills/workflows/stnl-slice-executor/runtime/prepare-task-candidate.mjs';
@@ -965,9 +965,10 @@ test('abandoned formal verifier diagnosis preserves receipts and only routes the
   assert.ok((await fs.readdir(root)).every(name=>!name.startsWith('round-2.')));
 });
 
-for(const terminalVerdict of ['BLOCKED','PASS'])
-test(`owned Codex host joins original checks to a separate ${terminalVerdict} review`,async t=>{
-  const f=await fixture();t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
+for(const {terminalVerdict,closeCase} of [{terminalVerdict:'BLOCKED'},{terminalVerdict:'PASS'},
+  {terminalVerdict:'PASS',closeCase:true},{terminalVerdict:'BLOCKED',closeCase:true}])
+test(`owned Codex host joins original checks to a separate ${terminalVerdict} review${closeCase?' (CLOSE preflight)':''}`,async t=>{
+  const f=await fixture(closeCase?{kind:'lifecycle',single:true,closeReady:true,productRefs:true}:{});t.after(()=>fs.rm(f.root,{recursive:true,force:true}));
   const priorPay='export const pay=()=>"before";\n';
   await fs.writeFile(path.join(f.root,'src/pay.mjs'),priorPay);
   await run('git',['-C',f.root,'add','src/pay.mjs']);
@@ -979,6 +980,8 @@ test(`owned Codex host joins original checks to a separate ${terminalVerdict} re
   const dispatch=await reserveDispatch(started.handle,{responseVariant:'stnl-current-native-judgment-v1'});
   const agentId='/root/retained-check';
   const {context}=await resolveCurrentExecutionContext(f.specPath);
+  if(closeCase)await assert.rejects(deriveCloseExecutionDisposition(path.dirname(f.specPath)),
+    /requires current integral COMPLETE|cannot discard execution/u);
   const cwd=context.productRoot;
   const operation={agentId,round:1,dispatchId:dispatch.dispatchId,operationAttemptId:started.owner.operationAttemptId,cwd};
   const providerBinding={parentThreadId:'p',parentTurnId:'p1',agentPath:agentId,agentThreadId:'c',childTurnId:'c1',cwd};
@@ -1234,6 +1237,111 @@ test(`owned Codex host joins original checks to a separate ${terminalVerdict} re
   assert.equal(published.publication,'confirmed');
   const current=await execInstalled(selectedClient,'inspect','--spec-path',f.specPath),deliveries=current.deliveries;
   assert.equal(deliveries[0].formalStatus,terminalVerdict);
+  if(closeCase) {
+    assert.equal(current.state,terminalVerdict==='PASS'?'COMPLETE':'VALIDATION_BLOCKED');
+    assert.equal(current.normalHandoff,null);
+    const target=path.dirname(f.specPath);
+    const before=await captureCurrentExecution(f.specPath);
+    const readers=[deriveCloseExecutionDisposition];
+    const proofReaders=[await import('../skills/workflows/stnl-spec-lifecycle-manager/runtime/lib/execution-evidence-proof.mjs')];
+    for(const client of ['codex','claude']) {
+      const installedRuntime=path.join(installedHome,`.${client}`,'skills','stnl-spec-lifecycle-manager','runtime','lib');
+      readers.push((await import(pathToFileURL(path.join(installedRuntime,'lifecycle.mjs')).href)).deriveCloseExecutionDisposition);
+      proofReaders.push(await import(pathToFileURL(path.join(installedRuntime,'execution-evidence-proof.mjs')).href));
+    }
+    for(const read of readers) {
+      if(terminalVerdict==='BLOCKED') {
+        await assert.rejects(read(target),/requires current integral COMPLETE/u);
+      } else {
+        const disposition=await read(target);
+        assert.equal(disposition.kind,'discard-current-complete');
+        assert.equal(disposition.activationId,before.inspection.activationId);
+        assert.equal(disposition.requirementsAuthority,before.requirementsAuthority);
+        const metadata=await fs.lstat(path.join(target,'execution'),{bigint:true});
+        assert.deepEqual(disposition.executionIdentity,{dev:String(metadata.dev),ino:String(metadata.ino)});
+        assert.equal(disposition.artifactManifestSha256,digest(JSON.stringify(JSON.parse(Buffer.from(before.activationBytes)).artifacts)));
+      }
+    }
+    const after=await captureCurrentExecution(f.specPath);
+    assert.deepEqual(after.activationBytes,before.activationBytes);
+    assert.deepEqual(after.files,before.files);
+    if(terminalVerdict==='PASS') {
+      const continuity=JSON.parse(Buffer.from(before.files.get('continuity.json')));
+      const member=continuity.deliveries.find(item=>item.slice==='slice-01');
+      const bundle=JSON.parse(Buffer.from(before.files.get(member.evidence.path)));
+      const objects=new Map(bundle.objects.map(item=>[item.id,Buffer.from(item.bytesBase64,'base64')]));
+      const invalidDigest=digest('foreign sealed bytes');
+      const parse=bytes=>JSON.parse(Buffer.from(bytes));
+      const bytes=value=>Buffer.from(JSON.stringify(value));
+      for(const proof of proofReaders) {
+        const cap=proof.restoreCaptureSources('current-validation',bundle.validation,objects);
+        const request=parse(cap.validationRequest),receipt=parse(cap.receipt),rawText=Buffer.from(cap.rawResponse).toString('utf8');
+        const expectation={context,authority:request.authority,owner:request.owner};
+        const verify=(source=cap,claimedReceipt=receipt)=>proof.verifyCapturedInvocation('current-validation',source,claimedReceipt,rawText,expectation,1,null);
+        assert.equal(verify().producerTurns,2,'retained independent review is a distinct producer turn');
+        const mutations=[
+          ['wrong operation',v=>v.independentReview.draft.operationAttemptId='00000000-0000-4000-8000-000000000000','OWNER_MISMATCH'],
+          ['wrong dispatch',v=>v.independentReview.fence.dispatchId='foreign-dispatch','OWNER_MISMATCH'],
+          ['original host turn',v=>v.independentReview.reviewer.turnId=v.independentReview.fence.hostBinding.childTurnId,'OWNER_MISMATCH'],
+          ['foreign reviewer',v=>v.independentReview.reviewer.threadId='foreign-thread','OWNER_MISMATCH'],
+          ['request digest',v=>v.independentReview.draft.requestSha256=invalidDigest,'EVIDENCE_STALE'],
+          ['observation digest',v=>v.independentReview.fence.observationSha256=invalidDigest,'EVIDENCE_STALE'],
+          ['receipt digest',v=>v.independentReview.fence.receiptSha256=invalidDigest,'EVIDENCE_STALE'],
+          ['prompt digest',v=>v.independentReview.reviewPromptSha256=invalidDigest,'EVIDENCE_STALE'],
+          ['material digest',v=>v.independentReview.scoped.materialSha256=invalidDigest,'EVIDENCE_STALE'],
+          ['missing independent proof',v=>delete v.independentReview,'OWNER_MISMATCH'],
+        ];
+        for(const [label,mutate,code] of mutations) {
+          const forged=parse(cap.concludedToolResult);mutate(forged);
+          assert.throws(()=>verify({...cap,concludedToolResult:bytes(forged)}),error=>error.code===code,label);
+        }
+        assert.throws(()=>verify(cap,{...receipt,threadId:'foreign-receipt'}),{code:'OWNER_MISMATCH'});
+        // Make the result, recovered identity and receipt agree on the original agent:
+        // equality alone must not bypass the explicit independent-agent prohibition.
+        const reused=parse(cap.concludedToolResult);
+        reused.agentId=reused.independentReview.reviewer.threadId=reused.independentReview.fence.agentId;
+        assert.throws(()=>verify({...cap,concludedToolResult:bytes(reused)},{...receipt,threadId:reused.agentId}),{code:'OWNER_MISMATCH'});
+        // Re-seal the correct unscoped prompt; otherwise a stale digest would mask
+        // the separate rule that PASS must have complete approved scoped evidence.
+        const unscoped=parse(cap.concludedToolResult),source=unscoped.independentReview;
+        delete source.scoped;source.format='stnl-native-independent-blocked-v1';
+        source.reviewPromptSha256=digest(proof.isolatedFormalReviewPrompt({draft:source.draft,request:cap.validationRequest,
+          verification:Buffer.from(source.verificationUtf8),observed:cap.verificationObservation,scoped:null}));
+        assert.throws(()=>verify({...cap,concludedToolResult:bytes(unscoped)}),{code:'EVIDENCE_INCOMPLETE',message:/PASS requires complete scoped material/u});
+      }
+      // A byte-tampered persisted proof must block admission, not erase evidence.
+      const evidencePath=path.join(target,'execution',member.evidence.path);
+      const original=await fs.readFile(evidencePath);
+      await fs.appendFile(evidencePath,' ');
+      try {for(const read of readers)await assert.rejects(read(target),/cannot discard execution/u);}
+      finally {await fs.writeFile(evidencePath,original);}
+      // Equivalent ordinary, single-slice completion: same admitted path, no recovery.
+      const normal=await fixture({kind:'lifecycle',single:true,closeReady:true,productRefs:true});t.after(()=>fs.rm(normal.root,{recursive:true,force:true}));
+      await fs.writeFile(path.join(normal.root,'src/pay.mjs'),priorPay);
+      await run('git',['-C',normal.root,'add','src/pay.mjs']);
+      await run('git',['-C',normal.root,'-c','user.name=Sentinel','-c','user.email=sentinel@example.invalid','commit','-qm','controlled before-image']);
+      await installCurrentInitial(normal);
+      await bConclude(normal,'EXECUTE_SLICE',{edit:()=>fs.writeFile(path.join(normal.root,'src/pay.mjs'),'export const pay=()=>"paid";\n')});
+      const normalRoot=path.dirname(normal.specPath);
+      for(const read of readers)await assert.rejects(read(normalRoot),/requires current integral COMPLETE/u);
+      await bConclude(normal,'VALIDATE_SLICE',{terminal:true});
+      const normalBefore=await captureCurrentExecution(normal.specPath);
+      assert.equal(normalBefore.inspection.state,'COMPLETE');
+      for(const read of readers) {
+        const disposition=await read(normalRoot);
+        assert.equal(disposition.kind,'discard-current-complete');
+        assert.equal(disposition.activationId,normalBefore.inspection.activationId);
+        assert.equal(disposition.requirementsAuthority,normalBefore.requirementsAuthority);
+        const metadata=await fs.lstat(path.join(normalRoot,'execution'),{bigint:true});
+        assert.deepEqual(disposition.executionIdentity,{dev:String(metadata.dev),ino:String(metadata.ino)});
+        assert.equal(disposition.artifactManifestSha256,digest(JSON.stringify(JSON.parse(Buffer.from(normalBefore.activationBytes)).artifacts)));
+      }
+      const normalAfter=await captureCurrentExecution(normal.specPath);
+      assert.deepEqual(normalAfter.activationBytes,normalBefore.activationBytes);
+      assert.deepEqual(normalAfter.files,normalBefore.files);
+    }
+    return;
+  }
   if(terminalVerdict==='BLOCKED') {
     assert.equal(current.state,'VALIDATION_BLOCKED');
     assert.equal(current.normalHandoff,null);
