@@ -739,7 +739,10 @@ export function deriveLifecycleHandoff(value) {
   const empty = metadata === null || (
     metadata.isDirectory()
     && !metadata.isSymbolicLink()
-    && fs.readdirSync(executionRoot).every((name) => isOsMetadata(name))
+    && fs.readdirSync(executionRoot).every((name) => {
+      const file = lstatOrNull(path.join(executionRoot, name));
+      return name === '.DS_Store' && file?.isFile() && file.nlink === 1;
+    })
   );
   if (empty) {
     return Object.freeze({
@@ -757,6 +760,7 @@ export function deriveLifecycleHandoff(value) {
     lifecycle_status: 'ready',
     execution_state: null,
     authority: 'execution-runtime-required',
+    reason: 'Existing execution or unsafe contents require execution runtime inspection',
     normal_handoff: null,
     legal_execution_operations: null,
   });

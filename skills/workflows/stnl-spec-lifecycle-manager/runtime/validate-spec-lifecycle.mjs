@@ -32,7 +32,21 @@ else {
         const workspace = validateWorkspace(parsed.positional[0]);
         process.stdout.write(`PASS: ${workspace.root} status=${workspace.status} ids=${workspace.items.size}\n`);
       } else if (command === 'handoff') {
-        process.stdout.write(`${JSON.stringify(deriveLifecycleHandoff(parsed.positional[0]))}\n`);
+        const target = parsed.positional[0];
+        let result = deriveLifecycleHandoff(target);
+        if (result.execution_state === 'EMPTY') {
+          const {inspectInitialDestination} = await import('./lib/execution-publication.mjs');
+          const {resolveExecutionWorkspace} = await import('./lib/execution-workspace.mjs');
+          try {
+            const {inspectPlanExclusion} = await import('./lib/publisher.mjs');
+            await inspectPlanExclusion(target);
+            await inspectInitialDestination(await resolveExecutionWorkspace(target));
+          } catch (error) {
+            result = {lifecycle_status:'ready',execution_state:null,authority:'execution-runtime-required',
+              normal_handoff:null,legal_execution_operations:null,reason:error.message};
+          }
+        }
+        process.stdout.write(JSON.stringify(result)+'\n');
       } else if (command === 'init-transition') {
         const workspace = validateInitTransition(...parsed.positional);
         process.stdout.write(`PASS: INIT published ${workspace.root} status=${workspace.status} ids=${workspace.items.size}\n`);

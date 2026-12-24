@@ -32,7 +32,7 @@ import {deriveFinalQaSuccessor} from './final-qa-successor.mjs';
 import {withExecutionPublicationLock,assertNoPendingExecutionPublication,readOwnedFile,readBoundedOwnedFile,writeNew,persistAllocation,captureExecutionTree,
   reserveCurrentExecutionOperation,publishCurrentExecutionOperation,abortCurrentExecutionOperation,copyCurrentCandidateTree,
   recoverCurrentExecutionOperation,restorePreActivationExecutionOperation,withCurrentNativeBindRecovery,finishCurrentExecutionCleanup,syncLockParent,publishExecutionUpdate,recoverDocumentaryResumptionPublication,lifecycleCommonLeaseBinding,withLifecycleRecoveryPublicationLock,assertExecutionPublicationLock} from './execution-publication.mjs';
-import {resolveExecutionFilesystemRoots,resolveExecutionFilesystemContext,ensureExecutionMaterialRoot,hasUntrustedGitAuthorityOverride,validateCurrentOperationAllocationBinding} from './execution-publication.mjs';
+import {initialMetadata,resolveExecutionFilesystemRoots,resolveExecutionFilesystemContext,ensureExecutionMaterialRoot,hasUntrustedGitAuthorityOverride,validateCurrentOperationAllocationBinding} from './execution-publication.mjs';
 
 import {projectDocumentaryPreparation,restoreDocumentaryPreparationArtifacts,projectInitialPreparation,approveInitialPreparation,validateCurrentPreparation} from './execution-preparation-current.mjs';
 
@@ -2082,7 +2082,7 @@ async function preparedCandidate(op,composed,image,{checkpoint=null}={}) {
     }
   }
   for(const entry of [...proof.baseTree].sort((a,b)=>b.path.length-a.path.length)) {
-    if(entry.path==='activation.json' || composed.files.has(entry.path)) continue;
+    if(initialMetadata(entry) || entry.path==='activation.json' || composed.files.has(entry.path)) continue;
     const target=path.join(candidatePath,...entry.path.split('/'));
     if(entry.type==='file' && tree.files.some(item=>item.path===entry.path)) await fs.unlink(target);
     else if(entry.type==='directory' && tree.files.some(item=>item.path===entry.path)
@@ -2090,7 +2090,7 @@ async function preparedCandidate(op,composed,image,{checkpoint=null}={}) {
       await fs.rmdir(target);
   }
   const finalTree=await captureExecutionTree(candidatePath);
-  const required=new Set(['activation.json',...composed.files.keys()]);
+  const required=new Set(['activation.json',...proof.baseTree.filter(initialMetadata).map(item=>item.path),...composed.files.keys()]);
   for(const name of composed.files.keys())
     for(let parent=path.posix.dirname(name);parent!=='.';parent=path.posix.dirname(parent))
       required.add(parent);
@@ -2448,7 +2448,7 @@ export async function publish(handle,{checkpoint=null,historicalEvidenceFile=nul
     if(proof && now.record.normalization?.status!=='settled') {
       const tree=await captureExecutionTree(path.join(now.root,now.binding.candidatePath));
       const base=new Map(proof.baseTree.map(item=>[item.path,item]));
-      const required=new Set(['activation.json',...composed.files.keys()]);
+      const required=new Set(['activation.json',...proof.baseTree.filter(initialMetadata).map(item=>item.path),...composed.files.keys()]);
       for(const name of composed.files.keys())
         for(let parent=path.posix.dirname(name);parent!=='.';parent=path.posix.dirname(parent))
           required.add(parent);
@@ -2456,6 +2456,7 @@ export async function publish(handle,{checkpoint=null,historicalEvidenceFile=nul
         && tree.files.length===required.size && tree.files.every(entry=>{
           if(!required.has(entry.path)) return false;
           if(entry.type==='directory') return true;
+          if(initialMetadata(entry))return same(entry,base.get(entry.path));
           const target=entry.path==='activation.json'?image.activationBytes:composed.files.get(entry.path);
           return entry.type==='file' && target!==undefined && entry.sha256===sha(target)
             && entry.mode===(base.get(entry.path)?.mode??0o644);

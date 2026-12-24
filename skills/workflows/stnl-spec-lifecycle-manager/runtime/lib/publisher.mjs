@@ -5010,7 +5010,7 @@ async function publishCandidate(mode, target, candidate, options = {}) {
     return record!=null&&(record.transactionId!==null||record.state==='active');
   }
   if(legacyInspection)return {inspectLifecycleLocatorTransition};
-  return {journalPath,lockPath,readinessAttestationPath,publishCandidate,recoverIncompletePublication,recoverTerminalRetirement,hasPendingPublication,preflightInputs};
+  return {proveLifecycleTemporaryExclusion,journalPath,lockPath,readinessAttestationPath,publishCandidate,recoverIncompletePublication,recoverTerminalRetirement,hasPendingPublication,preflightInputs};
 }
 
 async function lifecycleRoots(target,filesystemContext,{allocate=false}={}) {
@@ -5034,6 +5034,12 @@ async function lifecycleRoots(target,filesystemContext,{allocate=false}={}) {
     catch{fail('TEMP_ROOT_UNPROVEN: Git exclusion query failed; publication blocked before writing');}
   }
   return ensureExecutionMaterialRoot(workspace,roots);
+}
+export async function inspectPlanExclusion(target) {
+  const roots=await lifecycleRoots(target,null);
+  const workspace={specRoot:roots.specRoot,executionRoot:roots.executionRoot};
+  await assertNoLegacyExecutionControls(workspace);
+  await lifecyclePublisher(roots).proveLifecycleTemporaryExclusion(workspace,null);
 }
 export async function journalPath(target,{filesystemContext=null}={}) {return (await lifecycleRoots(target,filesystemContext)).lifecycleJournal;}
 export async function lockPath(target,{filesystemContext=null}={}) {return (await lifecycleRoots(target,filesystemContext)).lifecycleLock;}

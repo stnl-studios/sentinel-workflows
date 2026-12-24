@@ -6,7 +6,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {resolveCurrentExecutionContext,projectCurrentRequirements,isIgnoredMetadata} from './execution-workspace.mjs';
-import {readOwnedFile,readBoundedOwnedFile,listBoundedDirectory} from './execution-publication.mjs';
+import {readOwnedFile,readBoundedOwnedFile,listBoundedDirectory,registeredInitialExecutionDraft,captureInitialDraftTree,emptyInitialContainer} from './execution-publication.mjs';
 import {parseCurrentJson,validateCurrentActivation,validateCurrentCandidate,validateCurrentImage,resolveLogicalProductClaim,currentTerminalProjection,validateCurrentAbortDisposition,currentEvidenceLastAttempt} from './execution-current.mjs';
 import {validateCurrentPreparation} from './execution-preparation-current.mjs';
 import {inspectCurrentEvidence,inspectPostConversionEvidence,validateCurrentEvidenceCarriers,
@@ -134,6 +134,10 @@ async function capturedImage(root,activation) {
   const expectedRoot=new Set(['activation.json','approved-preparation.json','continuity.json','plan.md','tasks.md','plans','tasks']);
   if (names.some(name=>name.startsWith('evidence/'))) expectedRoot.add('evidence');
   const actualRoot=await directoryNames(root,'execution root');
+  if(actualRoot.includes('.DS_Store')){
+    await readOwnedFile(path.join(root,'.DS_Store'));
+    actualRoot.splice(actualRoot.indexOf('.DS_Store'),1);
+  }
   if (!equal(actualRoot,[...expectedRoot].sort(ordinal)))
     fail('INVALID_CURRENT_IMAGE','official execution root has missing or foreign entries','integrity',root,'layout');
   const groups=new Map([['plans',new Set()],['tasks',new Set()],['evidence',new Set()]]);
@@ -968,7 +972,18 @@ async function readCurrentExecution(specPath,withCapture=false,expectedOwner=nul
   await realDirectory(root,'execution root');
   const activationFile=path.join(root,'activation.json');
   const activationA=await statOrNull(activationFile);
-  if (activationA===null) fail('CURRENT_FORMAT_REQUIRED','execution exists without activation','integrity','activation.json');
+  if(activationA===null){
+    const tree=await captureInitialDraftTree(workspace);
+    const draft=await registeredInitialExecutionDraft(workspace,tree);
+    if(!draft&&!emptyInitialContainer(workspace,tree)||withCapture||reviewFiles!==null||expectedOwner!==null)
+      fail('CURRENT_FORMAT_REQUIRED','execution exists without activation','integrity','activation.json');
+    await compareDocuments(workspace,documents);
+    if(!equal(tree,await captureInitialDraftTree(workspace))||await statOrNull(activationFile)!==null||!equal(boundaries,await physicalBoundaries(context)))
+      fail('STALE_BASE','draft changed while reading its non-executable status');
+    return {activationId:null,sequence:null,requirementsAuthority:projected.requirementsAuthority,
+      preparationRevision:null,deliveries:[],completed:[],...(draft?{executionDraft:true}:{initialRoot:tree}),
+      state:projected.documentStatus==='closed'?'SPEC_CLOSED':'NO_EXECUTION',normalHandoff:null,diagnostics:[]};
+  }
   const a=await safeRead(activationFile);
   const liveActivation=activationFormat(a.bytes);
   if(reviewFiles!==null&&liveActivation.activeAttempt!==null)
