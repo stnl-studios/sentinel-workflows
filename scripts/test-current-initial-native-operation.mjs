@@ -38,6 +38,27 @@ import {captureExecutionTree,resolveExecutionFilesystemRoots,executionLockIdenti
 const run=promisify(execFile);
 const repo=path.resolve('.');
 const operationCli=path.join(repo,'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs');
+// JSON escapes each quote once. This crosses 4 MiB even without TAP escaping backslashes.
+const largeQaQuotes=2_200_000;
+const emitLargeQa=`console.log(String.fromCharCode(34).repeat(${largeQaQuotes}));`;
+async function assertLargeQaReceipt(row,t){
+  const bytes=await fs.readFile(row.receipt);
+  const receipt=JSON.parse(bytes),[check]=receipt.checks;
+  assert.equal(receipt.status,'completed');
+  assert.equal(check.exit,0);
+  assert.equal(digest(check.stdout),check.stdoutSha256);
+  assert.equal(digest(check.stderr),check.stderrSha256);
+  // TAP can insert a diagnostic prefix between chunks of a single write.
+  let quotes=0;
+  for(const char of check.stdout)if(char==='"')quotes++;
+  assert.equal(quotes,largeQaQuotes,'large output retained in full');
+  const outputBytes=Buffer.byteLength(check.stdout)+Buffer.byteLength(check.stderr);
+  t.diagnostic(`Final QA output ${outputBytes} bytes, persisted receipt ${bytes.length} bytes`);
+  assert.ok(outputBytes<4*1024*1024);
+  assert.ok(bytes.length>4*1024*1024);
+  return receipt;
+}
+
 const digest=bytes=>`sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 async function fixture({otherInput=false,kind='standalone',entry='file',sharedAncestor=false,missingAncestor=false,outputRoot='docs/missing',reportPair=false,single=false,independentAreas=false,productRefs=false,futureLeaf=false,closeReady=false,inputTest=false,coverageOmission=false,staleMode='none',blockedInput=false,downstreamTestInput=false,finalQa=false,finalQaSecond=false,byteQaSecond=false,byteQaOnly=false,byteQaMixed=false,finalQaDistinct=false,finalQaBusiness=false,finalQaCompanion=null,pauseFormalCheck=false,scratchRoot=path.join(repo,'tmp')}={}) {
   const root=await fs.mkdtemp(path.join(scratchRoot,'stnl Initial test '));
@@ -119,7 +140,7 @@ async function fixture({otherInput=false,kind='standalone',entry='file',sharedAn
       `:'test("AC-001",()=>assert.equal(pay(),"paid"));\n')
     :`import test from "node:test";import fs from "node:fs";test("AC-001",()=>{const file=new URL("./pay.mjs",import.meta.url);${staleMode==='once'?'if(!fs.existsSync(file))':''}fs.appendFileSync(file,"// verifier mutation\\n");});\n`);
   if(byteQaMixed)await fs.appendFile(path.join(root,'src/pay.test.mjs'),
-    "\ntest('large original Final QA receipt',()=>{if(process.env.STNL_LARGE_QA_FIXTURE==='1')console.log(String.fromCharCode(92).repeat(1400000));});\n");
+    `\ntest('large original Final QA receipt',()=>{if(process.env.STNL_LARGE_QA_FIXTURE==='1')${emitLargeQa}});\n`);
   if(independentAreas){await fs.mkdir(path.join(root,'other'));await fs.copyFile(path.join(root,'src/pay.test.mjs'),path.join(root,'other/pay.test.mjs'));}
   if(blockedInput){await fs.mkdir(path.join(root,'docs'));await fs.writeFile(path.join(root,'docs/qa.html'),'QA pending\n');}
   if(otherInput) await fs.writeFile(path.join(root,'src/other.txt'),'independent input\n');
@@ -4974,7 +4995,7 @@ test('Native Final QA binds an approved companion and rejects stale cross-repo e
   const {inspectWorkspace}=await import(pathToFileURL(path.join(runtime,'lib/core.mjs')));
   const env={...process.env,...desktopSitesGit,STNL_QA_FIXTURE_HOST_ONLY:'must-not-reach-the-check'};
   const git=async(root,args)=>(await run('git',['-C',root,'-c','user.name=Multi fixture','-c','user.email=fixture@example.invalid',...args])).stdout.trim();
-  for(const mode of ['failed','passed','finding'])await t.test(mode,async branch=>{
+  for(const mode of ['failed','passed','finding','large restricted receipt'])await t.test(mode,async branch=>{
     const expected=mode==='failed'?'failed':'passed';
     const root=await fs.mkdtemp(path.join(scratch,'qa-multi-'));
     branch.after(async()=>{await fs.rm(root,{recursive:true,force:true});});
@@ -4998,6 +5019,7 @@ test('Native Final QA binds an approved companion and rejects stale cross-repo e
 import assert from 'node:assert/strict';
 import {acceptContract} from './pay.mjs';
 assert.equal(acceptContract({version:1,units:'3'}),null);
+${mode==='large restricted receipt'?`if(process.permission)${emitLargeQa}`:''}
 `);
     await fs.writeFile(path.join(f.root,'src/companion-read.mjs'),`
 import assert from 'node:assert/strict';
@@ -5033,6 +5055,15 @@ export const acceptContract=row=>row.version===1&&Number.isInteger(row.units)?ro
     assert.match(receipt.checks[0].stdout,/UNAPPROVED_INPUTS_DENIED/u);
     const observed=JSON.parse(receipt.checks[0].stdout.match(/INTEGRATION (\{[^}]+\})/u)[1]);
     assert.equal(observed.actual,expected==='passed'?3:null);
+    if(mode==='large restricted receipt'){
+      const large=await assertLargeQaReceipt(rejected,branch);
+      assert.equal(large.executionContext.invocation.binding.isolation,'node-permission-v1');
+      const {args}=large.checks[0].request;
+      assert.equal(args[0],'--permission');
+      assert.equal(args.at(-1),path.join(f.root,'src/companion-reject.mjs'));
+      assert.equal(integrated.status,'observed','later companion check reads the large receipt');
+      return;
+    }
     const inspection=await inspectWorkspace(f.specPath,'SPEC',{});
     const manifest={contract_version:1,title:'Synthetic producer and consumer',summary:'A consumes the explicit producer contract.',
       scope:inspection.scope,configuration:inspection.configuration,
@@ -5843,7 +5874,7 @@ test(`a missing ${byteQaMixed?'executable':'typed'} original cannot mix QA bases
   assert.equal(initial.state,'QA_OBSERVED',JSON.stringify(initial));
   if(byteQaMixed){
     assert.equal(initial.checks[2].status,'observed','later check can read an earlier valid large receipt');
-    assert.ok((await fs.stat(initial.checks[1].receipt)).size>4*1024*1024);
+    await assertLargeQaReceipt(initial.checks[1],t);
   }
   const head=initial.checks[0].testedWork[0].revision;
   const first=await fs.readFile(initial.checks[0].receipt);
