@@ -1138,3 +1138,163 @@ for(const change of ['empty','foreign','link'])test('Initial restore preserves d
  assert.equal((await fs.lstat(root)).ino,other);
  assert.ok((await fs.stat(allocation)).isFile());
 });
+
+async function interruptInitialBinding(t,initialRoot,phase){
+ const f=await fixture(t,{form:'lifecycle',initialRoot,single:true});
+ const {binding}=await preparationDraftPaths(f),stage=binding+'.pending';
+ const method=phase==='before link'?'link':'unlink',original=fs[method];
+ const fault=t.mock.method(fs,method,async(file,...args)=>{
+  if(file!==stage)return original(file,...args);
+  if(phase==='after unlink')await original(file,...args);
+  throw Object.assign(new Error('binding interruption'),{code:'EIO'});
+ });
+ await assert.rejects(createPreparationDraft(f),/binding interruption/u);
+ fault.mock.restore();
+ const root=path.join(path.dirname(f.specPath),'execution');
+ return {f,root,binding,stage,plan:()=>preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'})};
+}
+
+for(const initialRoot of ['absent','empty','metadata'])for(const phase of ['before link','after link','after unlink'])
+test('Initial binding retry '+phase+' '+initialRoot,async t=>{
+ const {f,root,binding,stage,plan}=await interruptInitialBinding(t,initialRoot,phase);
+ const before=(await fs.stat(root)).ino;
+ if(phase==='after link'){
+  assert.equal((await fs.lstat(binding)).nlink,2);
+  assert.equal((await fs.lstat(stage)).ino,(await fs.lstat(binding)).ino);
+  await assert.rejects(capturePreparationDraft(f));
+  assert.equal((await fs.lstat(binding)).nlink,2);
+ }
+ if(phase!=='after unlink'){
+  assert.equal((await handoff(f.specPath)).normal_handoff.invocation,'OPERATION=PLAN');
+  assert.equal((await inspectCurrentExecution(f.specPath)).executionDraft,undefined);
+ }
+ assert.equal((await plan()).candidateExecutionRoot,f.candidateExecutionRoot);
+ if(phase==='after link')assert.equal((await fs.lstat(stage)).nlink,2);
+ assert.equal((await createPreparationDraft(f)).draftRoot,root);
+ assert.equal((await fs.stat(root)).ino,before);
+ assert.equal((await fs.lstat(binding)).nlink,1);
+ await assert.rejects(fs.lstat(stage),{code:'ENOENT'});
+ assert.equal((await createPreparationDraft(f)).reused,true);
+ if(initialRoot==='metadata')assert.equal(await fs.readFile(path.join(root,'.DS_Store'),'utf8'),'Finder metadata');
+ assert.equal((await capturePreparationDraft(f)).status,'AWAITING_USER_APPROVAL');
+});
+
+for(const change of ['third link','foreign alias','wrong bytes','wrong claim','seed file','changed metadata','foreign stage','approval present','wrong identity'])
+test('Initial binding refuses '+change,async t=>{
+ const {f,root,binding,stage,plan}=await interruptInitialBinding(t,change==='changed metadata'?'metadata':'absent','after link');
+ if(change==='third link')await fs.link(stage,stage+'.other');
+ if(change==='foreign stage'){await fs.rename(stage,stage+'.other');await fs.copyFile(binding,stage);}
+ if(change==='approval present')await fs.writeFile((await preparationDraftPaths(f)).approval,'foreign');
+ if(change==='wrong identity'){
+  const value=JSON.parse(await fs.readFile(binding));value.draftIdentity.ino='0';
+  await fs.writeFile(binding,JSON.stringify(value)+'\n');
+ }
+ if(change==='foreign alias')await fs.rename(stage,stage+'.other');
+ if(change==='wrong bytes')await fs.appendFile(stage,' ');
+ if(change==='wrong claim'){
+  const {specDraftClaimPath}=await import('../skills/workflows/stnl-execution-planner/runtime/execution-publication.mjs');
+  await fs.rename(specDraftClaimPath(f.candidateExecutionRoot,f.specPath),stage+'.claim');
+ }
+ if(change==='seed file')await fs.copyFile(path.join(f.candidateExecutionRoot,'plan.md'),path.join(root,'plan.md'));
+ if(change==='changed metadata')await fs.writeFile(path.join(root,'.DS_Store'),'changed');
+ const before=await fs.lstat(binding),bytes=await fs.readFile(binding);
+ assert.equal((await handoff(f.specPath)).normal_handoff,null);
+ await assert.rejects(plan());await assert.rejects(createPreparationDraft(f));
+ assert.equal((await fs.lstat(binding)).nlink,before.nlink);
+ assert.deepEqual(await fs.readFile(binding),bytes);
+ if(change==='seed file')assert.deepEqual(await fs.readFile(path.join(root,'plan.md')),await fs.readFile(path.join(f.candidateExecutionRoot,'plan.md')));
+ if(change==='changed metadata')assert.equal(await fs.readFile(path.join(root,'.DS_Store'),'utf8'),'changed');
+});
+
+async function interruptedSeed(t,initialRoot,relative,phase='linked'){
+ const f=await fixture(t,{form:'lifecycle',single:true,initialRoot});
+ const root=path.join(path.dirname(f.specPath),'execution'),target=path.join(root,relative);
+ const link=fs.link,unlink=fs.unlink;
+ let stage;
+ const publish=t.mock.method(fs,'link',async(from,to)=>{
+  if(to===target){stage=from;if(phase==='before')throw Object.assign(new Error('seed interruption'),{code:'EIO'});}
+  return link(from,to);
+ });
+ const cleanup=t.mock.method(fs,'unlink',async file=>{
+  if(file!==stage)return unlink(file);
+  if(phase==='after')await unlink(file);
+  throw Object.assign(new Error('seed interruption'),{code:'EIO'});
+ });
+ await assert.rejects(createPreparationDraft(f),/seed interruption/u);
+ publish.mock.restore();cleanup.mock.restore();
+ assert.ok(stage.includes('.init-write-'));
+ return {f,root,target,stage,plan:()=>preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'})};
+}
+
+for(const initialRoot of ['absent','empty','metadata'])for(const relative of ['plan.md','tasks.md','plans/slice-01.md','tasks/slice-01.md'])
+test('Initial linked seed retry '+initialRoot+' '+relative,async t=>{
+ const {f,root,target,stage,plan}=await interruptedSeed(t,initialRoot,relative);
+ const before=await fs.lstat(target);
+ const {captureExecutionTree}=await import('../skills/workflows/stnl-execution-planner/runtime/execution-publication.mjs');
+ await assert.rejects(captureExecutionTree(root));
+ assert.equal(before.nlink,2);
+ await assert.rejects(capturePreparationDraft(f));
+ assert.equal((await plan()).candidateExecutionRoot,f.candidateExecutionRoot);
+ assert.equal((await fs.lstat(stage)).nlink,2);
+ assert.equal((await createPreparationDraft(f)).draftRoot,root);
+ assert.equal((await fs.lstat(target)).ino,before.ino);
+ assert.equal((await fs.lstat(target)).nlink,1);
+ await assert.rejects(fs.lstat(stage),{code:'ENOENT'});
+ assert.deepEqual(await fs.readFile(target),await fs.readFile(path.join(f.candidateExecutionRoot,relative)));
+ if(initialRoot==='metadata')assert.equal(await fs.readFile(path.join(root,'.DS_Store'),'utf8'),'Finder metadata');
+ assert.equal((await capturePreparationDraft(f)).status,'AWAITING_USER_APPROVAL');
+});
+
+for(const phase of ['before','after'])test('Initial seed retry '+phase+' link cleanup',async t=>{
+ const {f,target,stage}=await interruptedSeed(t,'absent','tasks.md',phase);
+ assert.equal((await createPreparationDraft(f)).reused,true);
+ assert.equal((await fs.lstat(target)).nlink,1);
+ await assert.rejects(fs.lstat(stage),{code:'ENOENT'});
+});
+
+for(const change of ['third','alias','bytes','wrong hash','injection','future seed','wrong claim','symlink','binding','approval'])
+test('Initial linked seed rejects '+change,async t=>{
+ const {f,root,target,stage,plan}=await interruptedSeed(t,'empty','plan.md');
+ const {binding,approval}=await preparationDraftPaths(f);
+ let retained=stage;
+ if(change==='third')await fs.link(stage,stage+'.other');
+ if(change==='alias'||change==='wrong hash'||change==='symlink'){
+  retained=change==='wrong hash'?stage.replace(/init-write-[a-f0-9]{64}/u,'init-write-'+'0'.repeat(64)):stage+'.other';
+  await fs.rename(stage,retained);
+  if(change==='symlink')await fs.symlink(retained,stage);
+ }
+ if(change==='bytes')await fs.appendFile(target,'foreign');
+ if(change==='injection')await fs.writeFile(path.join(root,'foreign.txt'),'keep');
+ if(change==='future seed')await fs.copyFile(path.join(f.candidateExecutionRoot,'tasks.md'),path.join(root,'tasks.md'));
+ if(change==='wrong claim'){
+  const {specDraftClaimPath}=await import('../skills/workflows/stnl-execution-planner/runtime/execution-publication.mjs');
+  await fs.rename(specDraftClaimPath(f.candidateExecutionRoot,f.specPath),binding+'.claim');
+ }
+ if(change==='binding'){const state=JSON.parse(await fs.readFile(binding));delete state.initializing;await fs.writeFile(binding,JSON.stringify(state));}
+ if(change==='approval')await fs.writeFile(approval,'keep');
+ const original=await fs.readFile(target),before=await fs.lstat(retained);
+ await assert.rejects(plan());await assert.rejects(createPreparationDraft(f));
+ assert.equal((await fs.lstat(retained)).nlink,before.nlink);
+ assert.deepEqual(await fs.readFile(target),original);
+});
+
+for(const change of ['none','wrong bytes','extra link'])test('Initial SPEC claim after link '+change,async t=>{
+ const f=await fixture(t,{form:'lifecycle',single:true}),unlink=fs.unlink;
+ let stage;
+ const fault=t.mock.method(fs,'unlink',async file=>{
+  if(file.includes('.claim-stage-')){stage=file;throw Object.assign(new Error('claim interruption'),{code:'EIO'});}
+  return unlink(file);
+ });
+ await assert.rejects(createPreparationDraft(f),/claim interruption/u);fault.mock.restore();
+ assert.equal((await fs.lstat(stage)).nlink,2);
+ if(change==='none'){
+  assert.equal((await preparePreparationCandidate({specPath:f.specPath,operation:'PLAN'})).candidateExecutionRoot,f.candidateExecutionRoot);
+  assert.equal((await createPreparationDraft(f)).status,'EDITABLE_DRAFT');
+  await assert.rejects(fs.lstat(stage),{code:'ENOENT'});
+ }else{
+  if(change==='wrong bytes')await fs.appendFile(stage,'foreign');
+  else await fs.link(stage,stage+'.extra');
+  await assert.rejects(createPreparationDraft(f));
+  assert.ok((await fs.lstat(stage)).nlink>=2);
+ }
+});

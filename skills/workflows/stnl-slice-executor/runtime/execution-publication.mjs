@@ -1641,22 +1641,39 @@ async function withPublicationLease(lease, action) {
   return result;
 }
 
-export async function captureExecutionTree(root, {maxBytes = Infinity, maxEntries = Infinity} = {}) {
+export async function captureExecutionTree(root,limits) {
+  return captureTree(root,limits);
+}
+
+// Only Initial inspection may encounter a seed still linked to its private
+// stage. All publication, activation and candidate snapshots stay single-link.
+export async function captureInitialDraftTree(workspace,limits) {
+  return captureTree(workspace.executionRoot,limits,workspace.kind==='lifecycle'?workspace:null);
+}
+
+async function captureTree(root, {maxBytes = Infinity, maxEntries = Infinity} = {},initial=null) {
   await ancestry(root);
   const metadata = await stat(root);
   if (!metadata) return null;
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) fail('execution tree is not a real directory');
   const files = [];
-  let remaining = maxBytes;
+  let remaining = maxBytes,linkedSeed=false;
   async function walk(directory, prefix = '') {
     for (const entry of (await listBoundedDirectory(directory,maxEntries-files.length)).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
       if(files.length>=maxEntries)throw Object.assign(new Error('Preview inventory exceeds entry limit'),{code:'PREVIEW_LIMIT'});
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      // Seeding follows this same sorted walk and finishes one link at a
+      // time. A later document cannot belong to this interrupted write.
+      if(linkedSeed&&relative!=='.DS_Store')fail('Unexpected entry after linked draft seed');
       const target = path.join(directory, entry.name); const item = await fs.lstat(target);
       if (item.isSymbolicLink()) fail(`symlink in execution tree: ${relative}`);
       if (item.isDirectory()) { files.push({ path: relative, type: 'directory' }); await walk(target, relative); }
       else {
-        const captured = Number.isFinite(remaining)?await readBoundedOwnedFile(target,remaining):await readOwnedFile(target);
+        let captured;
+        if(initial&&!linkedSeed&&item.isFile()&&item.nlink===2){
+          captured=await readInitialSeed(initial,identity(metadata),relative,{maxBytes:remaining,maxEntries});
+          linkedSeed=true;
+        }else captured=Number.isFinite(remaining)?await readBoundedOwnedFile(target,remaining):await readOwnedFile(target);
         remaining-=captured.bytes.length;
         files.push({ path: relative, type: 'file', sha256: digest(captured.bytes), mode: captured.mode });
       }
@@ -1694,19 +1711,73 @@ export function specDraftClaimPath(candidate,specPath) {
   return path.join(path.dirname(path.dirname(candidate)),'draft-directory-'+digest(Buffer.from(path.dirname(specPath))).slice(7)+'.json');
 }
 
-// mkdir can finish before the binding is published. Only an existing SPEC
-// claim and a still empty, unbound destination permit retry of this PLAN.
-// This is not a registered draft and grants no publication authority.
-async function interruptedInitialRoot(workspace,marker,tree,limits) {
-  if(workspace.kind!=='lifecycle'||marker.operation!=='PLAN'||marker.source!==null||marker.initialRoot
-    ||marker.preparationRevision!==1||marker.expectedActivationId!==null||!tree||tree.files.length)return null;
+const initialControlBase=candidate=>path.join(path.dirname(candidate)+'-drafts',path.basename(candidate)+'.draft');
+const initialBindingPath=candidate=>initialControlBase(candidate)+'.owner.json';
+export function initialDraftBinding(workspace,candidate,tree) {
+  return {format:'stnl-editable-draft-v1',layout:'execution-root-v1',draftRoot:workspace.executionRoot,
+    draftIdentity:tree.identity,candidateExecutionRoot:candidate,specPath:workspace.authorityPath,initializing:true};
+}
+
+export function seedStageHash(name,prefix) {
+  if(!name.startsWith(prefix))return null;
+  return /^([a-f0-9]{64})-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.exec(name.slice(prefix.length))?.[1]??null;
+}
+
+export async function verifyDraftStageLink(stage,target,bytes) {
+  await ancestry(stage);
+  const alias=await fs.lstat(stage),item=await fs.lstat(target);
+  if(!alias.isFile()||alias.nlink!==2||!equal(identity(alias),identity(item)))fail('Foreign draft staging link');
+  const captured=await readFileWithLinks(target,[2],bytes.length);
+  if(!equal(captured.identity,identity(alias))||!captured.bytes.equals(bytes))fail('Draft staging bytes changed');
+  return captured;
+}
+
+async function hasInitialClaim(workspace,marker,limits) {
   const specPath=workspace.authorityPath,root=path.dirname(specPath);
   const file=specDraftClaimPath(marker.candidate,specPath);
-  if(!await stat(file))return null;
+  if(!await stat(file))return false;
   const claim=limits?await readBoundedOwnedFile(file,limits.maxBytes):await readOwnedFile(file);
-  if(!equal(parseStrictJson(claim.bytes.toString('utf8')),{format:'stnl-spec-draft-directory-v1',specPath,draftIdentity:identity(await fs.lstat(root))}))return null;
-  const base=path.join(path.dirname(marker.candidate)+'-drafts',path.basename(marker.candidate)+'.draft');
-  for(const suffix of ['.owner.json','.capture.json','.approval.json'])if(await stat(base+suffix))return null;
+  return equal(parseStrictJson(claim.bytes.toString('utf8')),{format:'stnl-spec-draft-directory-v1',specPath,draftIdentity:identity(await fs.lstat(root))});
+}
+
+async function readInitialSeed(workspace,rootIdentity,relative,limits) {
+  if(!/^(?:(?:plan|tasks)\.md|(?:plans|tasks)\/slice-[0-9]{2,}\.md)$/u.test(relative))fail('Unexpected linked Initial file');
+  const read=file=>Number.isFinite(limits.maxBytes)?readBoundedOwnedFile(file,limits.maxBytes):readOwnedFile(file);
+  const {allocations}=validatePreparationRegistry(parseStrictJson((await read(await preparationRegistryPath(workspace))).bytes.toString('utf8')),workspace);
+  const [entry]=allocations;
+  if(allocations.length!==1||entry.operation!=='PLAN'||entry.source!==null||entry.specPath!==workspace.authorityPath)
+    fail('Linked seed requires one registered PLAN');
+  await assertRegisteredPreparationAllocation(workspace,entry,limits);
+  if(!await hasInitialClaim(workspace,entry,limits))fail('Linked seed requires the original SPEC claim');
+  const base=initialControlBase(entry.candidate),binding=initialBindingPath(entry.candidate);
+  const expected=initialDraftBinding(workspace,entry.candidate,{identity:rootIdentity});
+  if(!(await read(binding)).bytes.equals(Buffer.from(JSON.stringify(expected)+'\n'))
+    ||await stat(binding+'.pending')||await stat(base+'.capture.json')||await stat(base+'.approval.json'))
+    fail('Linked seed requires an initializing draft');
+  const source=await read(path.join(entry.candidate,relative));
+  const directory=path.dirname(binding),prefix=path.basename(entry.candidate)+'.init-write-';
+  const stages=(await listBoundedDirectory(directory,limits.maxEntries)).filter(item=>item.name.startsWith(prefix));
+  if(stages.length!==1||seedStageHash(stages[0].name,prefix)!==digest(source.bytes).slice(7))fail('Unknown draft initialization stage');
+  return verifyDraftStageLink(path.join(directory,stages[0].name),path.join(workspace.executionRoot,relative),source.bytes);
+}
+
+// A mkdir or the exclusive binding link can outlive an interrupted create.
+// Readers recognize only a retry, never draft authority. Only locked create
+// may finish the link, before seeding any documents.
+async function interruptedInitialRoot(workspace,marker,tree,limits) {
+  if(workspace.kind!=='lifecycle'||marker.operation!=='PLAN'||marker.source!==null
+    ||marker.preparationRevision!==1||marker.expectedActivationId!==null||!tree
+    ||(marker.initialRoot?!equal(marker.initialRoot,tree):tree.files.length))return null;
+  if(!await hasInitialClaim(workspace,marker,limits))return null;
+  const base=initialControlBase(marker.candidate),binding=base+'.owner.json',stage=binding+'.pending';
+  for(const suffix of ['.capture.json','.approval.json'])if(await stat(base+suffix))return null;
+  const linked=await stat(binding),pending=await stat(stage);
+  if(linked&&(!pending||!linked.isFile()||linked.nlink!==2||!equal(identity(linked),identity(pending))))return null;
+  if(pending){
+    const expected=Buffer.from(JSON.stringify(initialDraftBinding(workspace,marker.candidate,tree))+'\n');
+    const observed=await readFileWithLinks(stage,[linked?2:1],Math.min(expected.length,limits?.maxBytes??Infinity));
+    if(!equal(observed.identity,identity(pending))||!observed.bytes.equals(linked?expected:expected.subarray(0,observed.bytes.length)))return null;
+  }
   return tree;
 }
 
@@ -1722,9 +1793,8 @@ export async function inspectInitialDestination(workspace) {
     if(allocations.length){
       const [entry]=allocations;
       if(allocations.length!==1||entry.operation!=='PLAN'||entry.specPath!==workspace.authorityPath)fail('Initial preparation destination identity differs');
-      await assertOwnedPreparationCandidate({candidateExecutionRoot:entry.candidate,resolveWorkspace:async()=>workspace});
-      const binding=path.join(path.dirname(entry.candidate)+'-drafts',path.basename(entry.candidate)+'.draft.owner.json');
-      if(await stat(binding))fail('Existing draft requires explicit continuation');
+      const owned=await assertOwnedPreparationCandidate({candidateExecutionRoot:entry.candidate,resolveWorkspace:async()=>workspace});
+      if(!owned.retryRoot&&await stat(initialBindingPath(entry.candidate)))fail('Existing draft requires explicit continuation');
     }
   }
   if(!equal(tree,await captureExecutionTree(workspace.executionRoot)))fail('Initial destination changed during inspection');
@@ -1748,7 +1818,11 @@ export async function registeredInitialExecutionDraft(workspace,tree=null,limits
     const owner=parseStrictJson((await read(entry.candidate+'.owner.json')).bytes.toString('utf8'));
     if(!hasOwnedAllocationEnvelope(owner,entry.candidate+'.owner.json')||!equal(preparationBinding(owner),entry))return null;
     await assertRegisteredPreparationAllocation(workspace,owner,limits);
-    const file=path.join(path.dirname(entry.candidate)+'-drafts',path.basename(entry.candidate)+'.draft.owner.json');
+    const file=initialBindingPath(entry.candidate);
+    if(await stat(file+'.pending')){
+      if(!await interruptedInitialRoot(workspace,owner,current,limits))fail('Initial draft stage conflicts with its destination');
+      return null;
+    }
     const state=parseStrictJson((await read(file)).bytes.toString('utf8'));
     if(Object.keys(state).sort().join(',')!==(state.initializing===true
       ? 'candidateExecutionRoot,draftIdentity,draftRoot,format,initializing,layout,specPath'
@@ -1761,7 +1835,7 @@ export async function registeredInitialExecutionDraft(workspace,tree=null,limits
       if(!seed||current.files.some(item=>!initialMetadata(item)&&!seed.files.some(source=>
         source.path===item.path&&source.type===item.type&&source.sha256===item.sha256)))return null;
     }
-    if(!equal(current,await captureExecutionTree(workspace.executionRoot,limits)))fail('registered Initial draft changed during capture');
+    if(!equal(current,await captureInitialDraftTree(workspace,limits)))fail('registered Initial draft changed during capture');
     return {candidate:entry.candidate,tree:current,initializing:state.initializing===true};
   }catch(error){if(error.code==='ENOENT')return null;throw error;}
 }
@@ -1781,9 +1855,12 @@ export async function assertOwnedPreparationCandidate({ candidateExecutionRoot, 
       ||selected.specRoot!==workspace.specRoot)fail('candidate preparation identity differs');
   }
   await assertRegisteredPreparationAllocation(workspace, marker, limits);
-  const physicalSource=await captureExecutionTree(workspace.executionRoot,limits);
+  const physicalSource=marker.operation==='PLAN'?await captureInitialDraftTree(workspace,limits):await captureExecutionTree(workspace.executionRoot,limits);
   let retryRoot=null;
-  if(!equal(marker.initialRoot??marker.source,physicalSource)){
+  if(marker.operation==='PLAN'&&workspace.kind==='lifecycle'&&await stat(initialBindingPath(root)+'.pending')){
+    retryRoot=await interruptedInitialRoot(workspace,marker,physicalSource,limits);
+    if(!retryRoot)fail('Initial draft stage conflicts with its destination');
+  }else if(!equal(marker.initialRoot??marker.source,physicalSource)){
     const draft=marker.operation==='PLAN'&&marker.source===null&&physicalSource
       ? await registeredInitialExecutionDraft(workspace,physicalSource,limits) : null;
     if(draft?.candidate!==root){

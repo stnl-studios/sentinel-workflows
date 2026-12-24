@@ -6,7 +6,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {resolveCurrentExecutionContext,projectCurrentRequirements,isIgnoredMetadata} from './execution-workspace.mjs';
-import {readOwnedFile,readBoundedOwnedFile,listBoundedDirectory,registeredInitialExecutionDraft,captureExecutionTree,emptyInitialContainer} from './execution-publication.mjs';
+import {readOwnedFile,readBoundedOwnedFile,listBoundedDirectory,registeredInitialExecutionDraft,captureInitialDraftTree,emptyInitialContainer} from './execution-publication.mjs';
 import {parseCurrentJson,validateCurrentActivation,validateCurrentCandidate,validateCurrentImage,resolveLogicalProductClaim,currentTerminalProjection,validateCurrentAbortDisposition,currentEvidenceLastAttempt} from './execution-current.mjs';
 import {validateCurrentPreparation} from './execution-preparation-current.mjs';
 import {inspectCurrentEvidence,inspectPostConversionEvidence,validateCurrentEvidenceCarriers,
@@ -973,12 +973,12 @@ async function readCurrentExecution(specPath,withCapture=false,expectedOwner=nul
   const activationFile=path.join(root,'activation.json');
   const activationA=await statOrNull(activationFile);
   if(activationA===null){
-    const tree=await captureExecutionTree(root);
+    const tree=await captureInitialDraftTree(workspace);
     const draft=await registeredInitialExecutionDraft(workspace,tree);
     if(!draft&&!emptyInitialContainer(workspace,tree)||withCapture||reviewFiles!==null||expectedOwner!==null)
       fail('CURRENT_FORMAT_REQUIRED','execution exists without activation','integrity','activation.json');
     await compareDocuments(workspace,documents);
-    if(!equal(tree,await captureExecutionTree(root))||await statOrNull(activationFile)!==null||!equal(boundaries,await physicalBoundaries(context)))
+    if(!equal(tree,await captureInitialDraftTree(workspace))||await statOrNull(activationFile)!==null||!equal(boundaries,await physicalBoundaries(context)))
       fail('STALE_BASE','draft changed while reading its non-executable status');
     return {activationId:null,sequence:null,requirementsAuthority:projected.requirementsAuthority,
       preparationRevision:null,deliveries:[],completed:[],...(draft?{executionDraft:true}:{initialRoot:tree}),
