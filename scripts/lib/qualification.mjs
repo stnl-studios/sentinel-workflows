@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +12,11 @@ export function outsideGit(root) {
     assert(!fs.lstatSync(path.join(dir, '.git'), {throwIfNoEntry:false}), 'Git ancestor at ' + dir);
     if (dir === path.dirname(dir)) break;
   }
+  const result = spawnSync('git', ['rev-parse','--git-dir'], {
+    cwd:root, encoding:'utf8', timeout:5000, env:{...process.env, LC_ALL:'C'}
+  });
+  assert(result.status === 128 && result.stderr.includes('not a git repository'),
+    'unexpected Git context at ' + root);
 }
 
 export function privateRoots(roots) {
@@ -33,16 +38,17 @@ export function checkCopy(file, copy, mode) {
 
 export function probe(root, folded) {
   const dir = fs.mkdtempSync(path.join(root, 'probe-'));
+  const original = fs.lstatSync(dir);
   try {
     for (const mode of [0o644, 0o755]) {
-      const file = path.join(dir, 'probe' + mode);
+      const file = path.join(dir, mode === 0o644 ? 'plain' : 'executable');
       fs.writeFileSync(file, '#!/bin/sh\nexit 0\n', {mode});
       fs.cpSync(file, file + '.copy');
       checkCopy(file, file + '.copy', mode);
     }
-    assert.equal(fs.existsSync(path.join(dir, 'PROBE420')), folded, 'unexpected case behavior');
-    fs.symlinkSync('probe420', path.join(dir, 'link'));
-    assert.equal(fs.realpathSync(path.join(dir, 'link')), path.join(dir, 'probe420'));
+    assert.equal(fs.existsSync(path.join(dir, 'PLAIN')), folded, 'unexpected case behavior');
+    fs.symlinkSync('plain', path.join(dir, 'link'));
+    assert.equal(fs.realpathSync(path.join(dir, 'link')), path.join(dir, 'plain'));
     for (const relative of ['bench', 'fixtures/todo']) {
       const source = path.join(repositoryRoot, 'benchmarks/sentinel', relative);
       const copy = path.join(dir, relative);
@@ -50,7 +56,10 @@ export function probe(root, folded) {
       assert.deepEqual(treeManifest(copy), treeManifest(source));
     }
   } finally {
-    fs.rmSync(dir, {recursive:true, force:true});
+    const current = fs.lstatSync(dir);
+    assert(current.isDirectory() && original.ino === current.ino && original.dev === current.dev,
+      'refusing cleanup of replaced probe');
+    fs.rmSync(dir, {recursive:true});
   }
 }
 

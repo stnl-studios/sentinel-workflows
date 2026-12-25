@@ -16,6 +16,7 @@ const mac = process.platform === 'darwin';
 assert(mac || process.platform === 'linux');
 assert(!Object.keys(process.env).some(key => /^(GIT_|SENTINEL_|NODE_OPTIONS|NODE_PATH)/.test(key)),
   'use the clean qualification environment');
+assert(process.env.HOME && process.env.TMPDIR, 'set isolated HOME and TMPDIR');
 const tmp = os.tmpdir();
 privateRoots([tmp, os.homedir(), evidence]);
 outsideGit(path.dirname(repositoryRoot));
@@ -31,6 +32,7 @@ function output(command, ...args) {
 }
 const git = (...args) => output('git', '--no-replace-objects', ...args);
 process.env.GIT_NO_LAZY_FETCH = '1';
+assert(fs.lstatSync('.git').isDirectory(), 'use a standalone clone');
 assert.equal(git('rev-parse','--show-toplevel'), repositoryRoot);
 assert.equal(git('rev-parse','HEAD'), commit, 'unexpected commit');
 assert.equal(git('rev-parse','HEAD^{tree}'), tree, 'unexpected tree');
@@ -43,7 +45,7 @@ const pins = new Set(fs.readdirSync(profiles).filter(name => name.endsWith('.jso
 for (const pin of pins) {
   assert.match(pin, /^[a-f0-9]{40}$/);
   git('cat-file','-e',pin + '^{commit}');
-  git('ls-tree','-r',pin);
+  git('rev-list','--objects','--missing=error',pin + '^{tree}');
 }
 
 const node = process.versions.node;
@@ -64,6 +66,8 @@ execFileSync(process.execPath, ['--input-type=module','-e',`
   import {Codex} from '@openai/codex-sdk';
   if (process.umask() !== 0o022 || typeof Codex !== 'function') process.exit(1);
 `], {cwd:'agents/codex', timeout:10000});
+delete process.env.GIT_NO_LAZY_FETCH;
+assert.equal(fs.existsSync('SCRIPTS/QUALIFY-OFFLINE.MJS'), mac, 'unexpected checkout case behavior');
 probe(tmp, mac);
 const profile = {commit,tree,tools,sdk,locks,pins:[...pins],platform:process.platform,
   release:os.release(),arch:process.arch,tmp,evidence,checkout:repositoryRoot,pid:process.pid,started:new Date()};
@@ -78,6 +82,14 @@ if (action === 'run') {
   process.env.SENTINEL_TEST_PAUSE_AFTER_SECONDS = '240';
   if (previous) process.env.SENTINEL_TEST_RESUME_FROM = previous;
   // The existing full runner owns all receipt, validation and resume decisions.
-  await main();
-  save('end.json', {ended:new Date(),exitCode:process.exitCode ?? 0});
+  try {
+    await main();
+    const exitCode = process.exitCode ?? 0;
+    const outcome = exitCode === 130 ? 'pause-requested' :
+      fs.existsSync(process.env.SENTINEL_TEST_REPORT) ? 'terminal' : 'incomplete';
+    save('end.json', {ended:new Date(),exitCode,outcome});
+  } catch (error) {
+    save('end.json', {ended:new Date(),outcome:'incomplete'});
+    throw error;
+  }
 }
