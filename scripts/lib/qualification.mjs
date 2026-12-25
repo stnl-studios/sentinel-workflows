@@ -25,9 +25,9 @@ export function privateRoots(roots) {
     const stat = fs.statSync(dir);
     assert(stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o077), 'require private root ' + dir);
     assert(!roots.some(other => other !== dir && dir.startsWith(other + '/')), 'roots overlap');
-    outsideGit(dir);
   }
   assert.equal(new Set(roots).size, roots.length, 'roots overlap');
+  roots.forEach(outsideGit);
 }
 
 export function checkCopy(file, copy, mode) {

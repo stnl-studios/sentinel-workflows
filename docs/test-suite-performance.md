@@ -1,6 +1,7 @@
 # Test suite execution audit (2026-11-08)
 
 For release evidence use the [offline qualification runbook](offline-qualification.md).
+
 ## Coverage-preserving changes
 
 - The launcher contract and validation-runner contract Node suites still execute in full, once each.

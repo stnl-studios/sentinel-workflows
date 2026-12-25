@@ -20,6 +20,7 @@ assert(process.env.HOME && process.env.TMPDIR, 'set isolated HOME and TMPDIR');
 const tmp = os.tmpdir();
 privateRoots([tmp, os.homedir(), evidence]);
 outsideGit(path.dirname(repositoryRoot));
+assert.equal(fs.statSync(tmp).dev, fs.statSync(repositoryRoot).dev, 'checkout and fixtures need the same filesystem');
 assert(![tmp, os.homedir(), evidence].some(dir => repositoryRoot.startsWith(dir + '/')), 'checkout overlap');
 if (mac) {
   assert.equal(process.arch, 'arm64');
@@ -37,7 +38,7 @@ assert.equal(git('rev-parse','--show-toplevel'), repositoryRoot);
 assert.equal(git('rev-parse','HEAD'), commit, 'unexpected commit');
 assert.equal(git('rev-parse','HEAD^{tree}'), tree, 'unexpected tree');
 assert.equal(git('rev-parse','--is-shallow-repository'), 'false', 'shallow checkout');
-assert.equal(git('status','--porcelain','--untracked-files=all'), '', 'dirty checkout');
+assert.equal(git('-c','core.fileMode=true','status','--porcelain','--untracked-files=all'), '', 'dirty checkout');
 const profiles = 'benchmarks/sentinel/bench/profiles';
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const pins = new Set(fs.readdirSync(profiles).filter(name => name.endsWith('.json'))

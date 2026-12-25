@@ -30,6 +30,8 @@ test('evidence cannot alias or nest under fixtures', t => {
 
 test('probe verifies executable files and preserves unrelated bytes', t => {
   const base = fixture(t);
+  const mask = process.umask(0o022);
+  t.after(() => process.umask(mask));
   fs.writeFileSync(base + '/file', 'a');
   fs.writeFileSync(base + '/copy', 'b');
   assert.throws(() => checkCopy(base + '/file', base + '/copy', 0o644), /hash/);
