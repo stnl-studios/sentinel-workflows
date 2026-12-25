@@ -2475,8 +2475,18 @@ test(`Benchmark uses quiet native refusal to reserve and verify an independent s
 for(const {priorPass,terminal,blockedTerminal,blockedLocal,retryScenario} of [
   ...[false,true,'legacy'].flatMap(priorPass=>(priorPass==='legacy'?[false]:[false,true]).map(terminal=>({priorPass,terminal}))),
   ...['plain','after-findings'].flatMap(blockedTerminal=>[false,true].flatMap(blockedLocal=>[false,true].map(retryScenario=>({priorPass:false,terminal:false,blockedTerminal,blockedLocal,retryScenario}))))
-])test(`Initial native judgment EXECUTE, formal NEEDS_FIX, APPLY and new formal use one selected variant${terminal?' with terminal request binding':''}${priorPass?' after prior local PASS':''}${priorPass==='legacy'?' with authenticated historical recovery':''}${blockedTerminal?(blockedLocal?' local':' terminal')+' BLOCKED '+blockedTerminal:''}${retryScenario?' explicit blocked revalidation':''}`,async()=>{
+])test(`Initial native judgment EXECUTE, formal NEEDS_FIX, APPLY and new formal use one selected variant${terminal?' with terminal request binding':''}${priorPass?' after prior local PASS':''}${priorPass==='legacy'?' with authenticated historical recovery':''}${blockedTerminal?(blockedLocal?' local':' terminal')+' BLOCKED '+blockedTerminal:''}${retryScenario?' explicit blocked revalidation':''}`,async t=>{
   const f=await fixture({single:!!blockedTerminal,inputTest:!!retryScenario,blockedInput:!!retryScenario});
+  // This negative deliberately leaves a dangling history link after archival.
+  // Retire only the fixture we allocated before the next segment checks scratch.
+  if(priorPass==='legacy') {
+    const owned=await fs.lstat(f.root);
+    t.after(async()=>{
+      const current=await fs.lstat(f.root);
+      assert.ok(current.isDirectory()&&current.dev===owned.dev&&current.ino===owned.ino);
+      await fs.rm(f.root,{recursive:true});
+    });
+  }
   await installCurrentInitial(f);
   let ordinal=0,hasFindings=false,findingsResolved=false,historicalEvidenceFile=null,lastRunnerId=null;
   let legacyPublish=null;
