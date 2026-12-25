@@ -205,7 +205,8 @@ test("CLI arity permits omitted options and rejects excess arguments", async (t)
 
 test("Runbook reads loose, packed, detached and linked-worktree HEAD without a process capability", async (t) => {
   const { readTestedRevision } = await import("../lib/tested-revision.mjs");
-  const home = path.dirname(await copyFixture(t));
+  // Final QA supplies a physical product root even when TMPDIR has an alias.
+  const home = await fs.realpath(path.dirname(await copyFixture(t)));
   const clone = path.join(home, "fresh-repo");
   const linked = path.join(home, "linked-repo");
   await fs.mkdir(clone);
@@ -225,4 +226,35 @@ test("Runbook reads loose, packed, detached and linked-worktree HEAD without a p
   assert.equal(await readTestedRevision(linked), head);
   git("switch", "--detach", head);
   assert.equal(await readTestedRevision(clone), head);
+
+  const alias = path.join(home, "alias");
+  await fs.symlink(clone, alias, "dir");
+  assert.equal(await readTestedRevision(alias), null, "noncanonical root");
+
+  // A copied worktree pointer still points back to the original worktree.
+  const foreign = path.join(home, "foreign");
+  await fs.mkdir(foreign);
+  await fs.copyFile(path.join(linked, ".git"), path.join(foreign, ".git"));
+  assert.equal(await readTestedRevision(foreign), null, "nonreciprocal worktree");
+
+  assert.equal(Object.hasOwn(process.env, "GIT_DIR"), false);
+  try {
+    process.env.GIT_DIR = path.join(clone, ".git");
+    assert.equal(await readTestedRevision(clone), null, "Git authority override");
+  } finally {
+    delete process.env.GIT_DIR;
+  }
+
+  const metadata = path.join(clone, ".git", "HEAD");
+  const copy = path.join(home, "saved-head");
+  await fs.link(metadata, copy);
+  assert.equal(await readTestedRevision(clone), null, "hardlinked HEAD");
+  await fs.unlink(metadata);
+  await fs.symlink(copy, metadata);
+  assert.equal(await readTestedRevision(clone), null, "symlinked HEAD");
+  await fs.unlink(metadata);
+  await fs.writeFile(metadata, head.padEnd(4096));
+  assert.equal(await readTestedRevision(clone), head);
+  await fs.appendFile(metadata, " ");
+  assert.equal(await readTestedRevision(clone), null, "oversized HEAD");
 });
