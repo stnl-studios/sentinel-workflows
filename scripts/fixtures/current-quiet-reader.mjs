@@ -28,7 +28,8 @@ export async function authoredImage({kind='standalone',withExecution=true}={}) {
   const scratch=path.join(repo,'tmp','current-quiet-reader','test-runs');
   await fsp.mkdir(scratch,{recursive:true});
   const temporary=await fsp.mkdtemp(path.join(scratch,'stnl-quiet-reader-'));
-  const project=path.join(temporary,'repo with spaces');
+  // Keep the literal /workspace marker in the real path to catch double relocation.
+  const project=path.join(temporary,'workspace with spaces');
   const spec=path.join(project,'specs','pay');
   const source=path.join(spec,kind==='standalone'?'requirements.md':'feature_spec.md');
   const execution=path.join(spec,kind==='standalone'?'requirements-execution':'execution');
