@@ -45,8 +45,10 @@ clean=(env -i PATH="$BIN" HOME="$Q/home" TMPDIR="$T" LANG=C TZ=UTC)
 
 Use a populated cache with npm's offline option for disconnected preparation.
 Keep the check output with the image or host record. Both lockfiles must match
-Git, the Codex SDK must import locally at 0.163.0, and the historical profile
-objects must exist. Failures here are setup failures. Repair the isolated
+Git. Ajv must compile a schema, the Codex SDK must import locally at 0.163.0,
+and the historical profile objects must exist. Reject alternates, hidden index
+entries and redirects under `tmp` or `benchmark-temp`. Fixture bytes and modes
+must match HEAD. Failures here are setup failures. Repair the isolated
 environment before starting. Do not override discovery or relax file checks.
 
 ## Run one bounded segment at a time

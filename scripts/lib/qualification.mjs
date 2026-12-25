@@ -75,3 +75,48 @@ export function allocate(root, segment) {
   fs.mkdirSync(dir, {mode:0o700});
   return {dir, previous};
 }
+
+// Ignored scratch directories can survive a segment. Never follow redirects
+// from them into the proof directory or any other external workspace.
+export function checkScratch(root) {
+  const device = fs.statSync(root).dev;
+  function visit(dir) {
+    const stat = fs.lstatSync(dir, {throwIfNoEntry:false});
+    if (!stat) return;
+    assert(stat.isDirectory() && stat.dev === device &&
+      fs.realpathSync(dir) === dir, 'unsafe scratch directory ' + dir);
+    for (const entry of fs.readdirSync(dir, {withFileTypes:true})) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(file);
+      else assert(entry.isFile() && fs.statSync(file).nlink === 1, 'unsafe scratch entry ' + file);
+    }
+  }
+  for (const dir of ['tmp', 'benchmark-temp']) visit(path.join(root, dir));
+}
+
+export function checkGitStorage(root, index) {
+  for (const name of ['.git/objects/info/alternates', '.git/objects/info/http-alternates', '.git/commondir']) {
+    assert(!fs.lstatSync(path.join(root, name), {throwIfNoEntry:false}), 'external Git storage ' + name);
+  }
+  const objects = path.join(root, '.git/objects');
+  assert.equal(fs.realpathSync(objects), objects, 'redirected Git objects');
+  assert(index.split('\0').every(item => !item || item.startsWith('H ')), 'hidden or unmerged index entries');
+}
+
+export function checkFixtures(root, git) {
+  for (const relative of ['benchmarks/sentinel/bench', 'benchmarks/sentinel/fixtures/todo']) {
+    const files = treeManifest(path.join(root, relative));
+    const entries = git('ls-tree','-rz','HEAD','--',relative).split('\0').filter(Boolean);
+    assert(entries.length && entries.length === Object.keys(files).length, 'fixture inventory drift');
+    const names = entries.map(entry => entry.slice(entry.indexOf('\t') + 1));
+    const blobs = git('hash-object','--no-filters','--', ...names).split('\n');
+    for (const [i, entry] of entries.entries()) {
+      const [metadata, file] = entry.split('\t');
+      const [mode, type, oid] = metadata.split(' ');
+      const actual = files[path.relative(relative, file)];
+      assert(type === 'blob' && actual && ['100644','100755'].includes(mode), 'unexpected fixture ' + file);
+      assert.equal(actual.mode, parseInt(mode.slice(-3),8), 'fixture mode ' + file);
+      assert.equal(blobs[i], oid, 'fixture bytes ' + file);
+    }
+  }
+}

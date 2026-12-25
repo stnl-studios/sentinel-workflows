@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {repositoryRoot} from './run-benchmark.mjs';
-import {allocate, hash, outsideGit, privateRoots, probe} from './lib/qualification.mjs';
+import {allocate, checkFixtures, checkGitStorage, checkScratch, hash, outsideGit, privateRoots, probe} from './lib/qualification.mjs';
 import {main} from './run-tests.mjs';
 
 const [action, commit, tree, evidence, number] = process.argv.slice(2);
@@ -34,11 +34,14 @@ function output(command, ...args) {
 const git = (...args) => output('git', '--no-replace-objects', ...args);
 process.env.GIT_NO_LAZY_FETCH = '1';
 assert(fs.lstatSync('.git').isDirectory(), 'use a standalone clone');
+checkScratch(repositoryRoot);
+checkGitStorage(repositoryRoot, git('ls-files','-v','-z'));
 assert.equal(git('rev-parse','--show-toplevel'), repositoryRoot);
 assert.equal(git('rev-parse','HEAD'), commit, 'unexpected commit');
 assert.equal(git('rev-parse','HEAD^{tree}'), tree, 'unexpected tree');
 assert.equal(git('rev-parse','--is-shallow-repository'), 'false', 'shallow checkout');
 assert.equal(git('-c','core.fileMode=true','status','--porcelain','--untracked-files=all'), '', 'dirty checkout');
+checkFixtures(repositoryRoot, git);
 const profiles = 'benchmarks/sentinel/bench/profiles';
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const pins = new Set(fs.readdirSync(profiles).filter(name => name.endsWith('.json'))
@@ -61,6 +64,12 @@ for (const dir of ['.', 'agents/codex']) {
   locks[file] = hash(file);
   output('npm','--offline','--prefix',dir,'ls','--all');
 }
+const ajv = json('node_modules/ajv/package.json').version;
+assert.equal(ajv, json('package-lock.json').packages['node_modules/ajv'].version);
+execFileSync(process.execPath, ['--input-type=module','-e',`
+  import Ajv from 'ajv';
+  new Ajv().compile({type:'string'});
+`], {timeout:10000});
 const sdk = json('agents/codex/node_modules/@openai/codex-sdk/package.json').version;
 assert.equal(sdk, '0.163.0');
 execFileSync(process.execPath, ['--input-type=module','-e',`
@@ -70,7 +79,7 @@ execFileSync(process.execPath, ['--input-type=module','-e',`
 delete process.env.GIT_NO_LAZY_FETCH;
 assert.equal(fs.existsSync('SCRIPTS/QUALIFY-OFFLINE.MJS'), mac, 'unexpected checkout case behavior');
 probe(tmp, mac);
-const profile = {commit,tree,tools,sdk,locks,pins:[...pins],platform:process.platform,
+const profile = {commit,tree,tools,ajv,sdk,locks,pins:[...pins],platform:process.platform,
   release:os.release(),arch:process.arch,tmp,evidence,checkout:repositoryRoot,pid:process.pid,started:new Date()};
 console.log(JSON.stringify(profile));
 if (action === 'run') {
