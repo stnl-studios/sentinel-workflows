@@ -52,10 +52,11 @@ export async function campaignImage({kind='PASS',rounds=1,historicalMismatch=fal
         cycle:'attempt-01',firstCheckId:checks[0].id,lastCheckId:checks.at(-1).id,recordsSha256:raw(json(checks))};
     }
     const created=status==='NEEDS_FIX'?[formal.finding(1,1)]:[];
+    // Keep the template cwd until adapt() relocates the formal capture.
     const cap=adapt(formal.capture({request,approvedAuthority:authority,work,status,newFindings:created,
       findingReferences:created.length||afterApply?'finding-01':'none',
       findingDispositions:created.length?'finding-01=active':afterApply?'finding-01=resolved':'none',
-      command:'node verify/check.mjs',resolved:oracle.decode(initialRounds[0].verificationObservation).resolved}).cap);
+      command:'node verify/check.mjs'}).cap);
     if(rejected) {
       const response=oracle.decode(cap.rawResponse);response.result.status='TESTS_NOT_APPLICABLE';
       formal.rebindRaw(cap,response);const receipt=oracle.decode(cap.receipt);
@@ -232,7 +233,7 @@ export async function overlappingActiveImage({status='PASS'}={}) {
       scopePaths:['verify/check.mjs'],priorScopePaths:['verify/check.mjs']});
     const result=index===1?status:'PASS';
     const captured=adapt(formal.capture({request,approvedAuthority:authority,work,status:result,
-      command:'node verify/check.mjs',resolved:observed.resolved}).cap);
+      command:'node verify/check.mjs'}).cap);
     base=composeCurrentValidationEvidence({context,authority,owner:validationOwner,
       previous:{bundleBytes:base.bytes,counters:base.counters},capture:captured});
     current.validation=result==='PASS'?'current':'revalidation-required';current.counters=base.counters;current.baseline=before;
