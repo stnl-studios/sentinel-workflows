@@ -1,0 +1,9 @@
+[
+  "skills/workflows/stnl-execution-planner/runtime/runner-result-contract.mjs",
+  "skills/workflows/stnl-plan-reviewer/runtime/runner-result-contract.mjs",
+  "skills/workflows/stnl-slice-executor/runtime/runner-result-contract.mjs",
+  "skills/workflows/stnl-slice-quality-manager/runtime/runner-result-contract.mjs",
+  "skills/workflows/stnl-spec-lifecycle-manager/runtime/lib/runner-result-contract.mjs",
+  "skills/workflows/stnl-spec-roadmap/runtime/runner-result-contract.mjs",
+  "skills/workflows/stnl-spec-test-runbook/runtime/runner-result-contract.mjs"
+]
