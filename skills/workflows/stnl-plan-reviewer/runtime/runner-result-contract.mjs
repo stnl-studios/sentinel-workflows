@@ -387,4 +387,3 @@ export function deriveCanonicalRunnerRejection({ receipt, response }) {
 
 export const executionFields = operation => MACHINE_EXECUTION_FIELDS[operation].map(entry => [...entry]);
 export const isExplanatoryExecutionField = name => EXPLANATORY_EXECUTION_FIELDS.has(name);
-// Intentional stale artifact for the #147 PR gate. Do not merge.
