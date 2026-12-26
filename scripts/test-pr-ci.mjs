@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { counts, verify } from './pr-report.mjs';
-import { delegationRow, journalSeed, receiptChain, structuralFile } from './lib/test-progress.mjs';
+import { counts, verifyRecords } from './pr-report.mjs';
+import { delegationRow, journalSeed, progressHeader, receiptChain, structuralFile } from './lib/test-progress.mjs';
 
 test('PR wiring pins the head and actions, fails closed and uses the full runner once', () => {
   const workflow = fs.readFileSync(new URL('../.github/workflows/pr-offline.yml', import.meta.url), 'utf8');
@@ -35,7 +35,8 @@ const log = '✔ independent verdict, receipt, rejection and recovery expectatio
 
 test('missing oracle, partial results and unexpected skips block a reported pass', () => {
   assert.throws(() => counts(oracle, summary));
-  for (const invalid of ['', summary.replace('pass 2', 'pass 1'), summary.replace('fail 0', 'fail 1'),
+  for (const invalid of ['', log + log, log.replace('fail 0', 'fail 1') + log,
+    '✖ unexpected failure (1ms)\n' + log, log.replace('✔', ' '), summary.replace('pass 2', 'pass 1'), summary.replace('fail 0', 'fail 1'),
     summary.replace('todo 0', 'todo 1'), summary.replace('cancelled 0', 'cancelled 1'),
     '﹣ required case (1ms) # SKIP' + summary.replace('pass 2', 'pass 1').replace('skipped 0', 'skipped 1')]) {
     assert.throws(() => counts(benchmark, invalid));
@@ -44,43 +45,74 @@ test('missing oracle, partial results and unexpected skips block a reported pass
 
 test('report must match ordered jobs, delegation, preflight, chain and private logs', async t => {
   // Miniature verifier inputs only. These are never qualification artifacts.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-report-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pr-report-')));
+  const root = path.join(parent, 'proof');
+  fs.mkdirSync(root, { mode: 0o700 });
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const journal = path.join(root, 'progress.jsonl');
   const files = [benchmark, oracle];
   const delegations = files.map(target => ({ file: target + '.sh', target, coveredBy: oracle, reason: 'fixture' }));
   const catalog = { files, delegations, excluded: [] };
   const profile = { commit: 'fixture', tree: 'tree', evidence: root };
   const write = (name, data) => fs.writeFileSync(path.join(root, name + '.json'), JSON.stringify(data));
-  write('before', profile);
-  write('after', profile);
+  const observed = { ...profile, pid: 1, started: new Date() };
+  write('before', observed);
+  write('after', observed);
   function row(file, number) {
     const name = journal + '.' + number + '.log';
     fs.writeFileSync(name, log, { mode: 0o600 });
-    return { file, exitCode: 0, status: 'passed', log: name,
+    return { file, durationSeconds: 0, exitCode: 0, status: 'passed', log: name,
       logSha256: createHash('sha256').update(log).digest('hex') };
   }
   const results = [row(benchmark, 1), row(oracle, 2)];
   results.push(...delegations.map(item => delegationRow(item, results)), row(structuralFile, 5));
   const report = { format: 'sentinel-test-report-v1', status: 'passed', results };
-  const header = { journal, previous: null, inherited: 0 };
-  let chain = journalSeed(header);
-  const records = results.map(item => ({ ...item, receipt: chain = receiptChain(chain, item) }));
-  const save = () => fs.writeFileSync(journal, [header, ...records].map(x => JSON.stringify(x)).join('\n'));
+  const identity = { source: 'current', environment: 'clean' }, boot = { session: 'current' };
+  const header = progressHeader(identity, boot, journal, null, 0, null);
+  function save(first = header) {
+    let chain = journalSeed(first);
+    const records = results.map(item => ({ ...item, receipt: chain = receiptChain(chain, item) }));
+    fs.writeFileSync(journal, [first, ...records].map(x => JSON.stringify(x)).join('\n') + '\n');
+  }
   save();
   write('report', report);
-  const check = () => verify(root, catalog, profile.commit, profile.tree);
+  const check = () => verifyRecords(root, catalog, profile, identity, boot);
   assert.equal((await check()).tests, 4);
-  write('after', { ...profile, tree: 'other' });
+  for (const invalid of [{ journal, previous: null, inherited: 0 }, { ...header, format: 'unknown' },
+    { ...header, identity: { ...identity, source: 'other' } }, { ...header, boot: null },
+    { ...header, structural: {} }, { ...header, previous: 'old', inherited: 1 }]) {
+    save(invalid); // Even a recomputed, internally consistent chain must fail.
+    await assert.rejects(check, /journal header/);
+  }
+  save();
+  for (const file of [root, journal, path.join(root, 'report.json'), path.join(root, 'before.json'),
+    path.join(root, 'after.json'), results[0].log]) {
+    const saved = path.join(parent, 'saved');
+    fs.renameSync(file, saved);
+    fs.symlinkSync(saved, file);
+    await assert.rejects(check, /Unsafe proof/);
+    fs.unlinkSync(file);
+    fs.renameSync(saved, file);
+    if (file === root) continue;
+    fs.linkSync(file, saved);
+    await assert.rejects(check, /Unsafe proof/);
+    fs.unlinkSync(saved);
+  }
+  assert.equal((await check()).tests, 4);
+  write('after', { ...observed, tree: 'other' });
   await assert.rejects(check, /identity changed/);
-  write('after', profile);
+  write('before', { ...observed, tree: 'other' });
+  await assert.rejects(check, /identity changed/);
+  write('before', observed);
+  write('after', observed);
+  write('report', { ...report, reusedFiles: 0 });
+  await assert.rejects(check, /resumed/);
   write('report', { ...report, results: results.slice(0, -1) });
   await assert.rejects(check);
   write('report', report);
   fs.appendFileSync(results[0].log, 'changed');
   await assert.rejects(check);
   fs.writeFileSync(results[0].log, log);
-  records[2].receipt = 'invalid';
-  save();
+  fs.writeFileSync(journal, fs.readFileSync(journal, 'utf8').replace('"receipt":"', '"receipt":"broken'));
   await assert.rejects(check);
 });

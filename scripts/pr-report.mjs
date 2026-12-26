@@ -1,9 +1,10 @@
 // Verify one uninterrupted Linux PR run. The runner owns discovery and receipts.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { delegationRow, jobLogDigest, journalSeed, receiptChain, structuralFile } from './lib/test-progress.mjs';
+import { delegationRow, jobLogDigest, journalSeed, linuxBootIdentity, progressHeader, progressIdentity, receiptChain, structuralFile } from './lib/test-progress.mjs';
 
 const oracle = 'scripts/test-runner-result-distribution.mjs';
 const benchmark = 'scripts/test-benchmark-v2.mjs';
@@ -23,10 +24,12 @@ const linuxSkips = new Map([
 ]);
 
 export function counts(file, log) {
-  const match = /\nℹ tests (\d+)\nℹ suites \d+\nℹ pass (\d+)\nℹ fail 0\nℹ cancelled 0\nℹ skipped (\d+)\nℹ todo 0\nℹ duration_ms [\d.]+\n?$/.exec(log);
+  const match = /\nℹ tests (\d+)\nℹ suites \d+\nℹ pass (\d+)\nℹ fail 0\nℹ cancelled 0\nℹ skipped (\d+)\nℹ todo 0\nℹ duration_ms \d+(?:\.\d+)?\n?$/.exec(log);
   assert.ok(match, 'Missing clean Node summary: ' + file);
+  assert.doesNotMatch(log.slice(0, match.index), /^\s*(?:✖ |ℹ (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) )/mu, file);
   const [tests, passed, skipped] = match.slice(1).map(Number);
   assert.ok(tests > 0 && passed + skipped === tests, file);
+  assert.equal(log.match(/^\s*✔ /gmu)?.length ?? 0, passed, file);
   const lines = log.split('\n').filter(line => line.trimStart().startsWith('﹣ '));
   assert.equal(lines.length, skipped, file);
   for (const line of lines) assert.ok(linuxSkips.get(path.basename(file))?.test(line), file + ': ' + line);
@@ -37,19 +40,47 @@ export function counts(file, log) {
   return { tests, passed, skipped };
 }
 
+// Flat, private proof directory. Also used before shell writes and archiving.
+export function checkProof(root) {
+  const dir = fs.lstatSync(root);
+  assert.ok(dir.isDirectory() && dir.uid === process.getuid() && !(dir.mode & 0o077)
+    && fs.realpathSync(root) === root, 'Unsafe proof root');
+  for (const name of fs.readdirSync(root)) {
+    const stat = fs.lstatSync(path.join(root, name));
+    assert.ok(stat.isFile() && stat.uid === dir.uid && stat.nlink === 1, 'Unsafe proof file: ' + name);
+  }
+}
+
+function profile({ pid, started, ...fields }) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0 && Number.isFinite(Date.parse(started)));
+  return fields;
+}
+
 export async function verify(root, catalog, commit, tree) {
-  const { pid, started, ...before } = json(path.join(root, 'before.json'));
-  const { pid: afterPid, started: afterStart, ...after } = json(path.join(root, 'after.json'));
-  assert.deepEqual(after, before, 'Preflight identity changed');
-  assert.deepEqual([before.commit, before.tree, before.evidence], [commit, tree, root]);
+  checkProof(root);
+  // Re-observe the live checkout with the same guard as both recorded preflights.
+  const current = profile(JSON.parse(execFileSync(process.execPath,
+    ['scripts/qualify-offline.mjs', 'check', commit, tree, root], { encoding: 'utf8' })));
+  const boot = await linuxBootIdentity();
+  assert.ok(boot, 'Missing Linux boot identity');
+  const identity = await progressIdentity(current.checkout, catalog.files, boot);
+  return verifyRecords(root, catalog, current, identity, boot);
+}
+
+export async function verifyRecords(root, catalog, current, identity, boot) {
+  checkProof(root);
+  for (const file of ['before.json', 'after.json']) {
+    assert.deepEqual(profile(json(path.join(root, file))), current, 'Preflight identity changed: ' + file);
+  }
   const report = json(path.join(root, 'report.json'));
   assert.equal(report.format, 'sentinel-test-report-v1');
   assert.equal(report.status, 'passed');
+  assert.ok(!('timing' in report || 'resumeReason' in report || 'reusedFiles' in report), 'Unexpected resumed report');
   const journal = path.join(root, 'progress.jsonl');
-  const [header, ...records] = read(journal).trimEnd().split('\n').map(line => JSON.parse(line));
-  assert.equal(header.journal, journal);
-  assert.equal(header.previous, null);
-  assert.equal(header.inherited, 0);
+  const content = read(journal);
+  assert.ok(content.endsWith('\n'), 'Truncated progress file');
+  const [header, ...records] = content.slice(0, -1).split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(header, progressHeader(identity, boot, journal, null, 0, null), 'Unexpected PR journal header');
   let chain = journalSeed(header);
   const rows = records.map(({ receipt, ...row }) => {
     chain = receiptChain(chain, row);
@@ -69,6 +100,7 @@ export async function verify(root, catalog, commit, tree) {
       assert.equal(row.status, 'passed-delegation');
       continue;
     }
+    assert.ok(!('error' in row) && Number.isFinite(row.durationSeconds) && row.durationSeconds >= 0, row.file);
     assert.equal(row.exitCode, 0, row.file);
     assert.equal(row.status, 'passed', row.file);
     assert.equal(row.log, journal + '.' + (index + 1) + '.log');

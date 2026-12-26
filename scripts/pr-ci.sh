@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One clean hosted runner. The repository runner owns discovery and execution.
 set -euo pipefail
+set -C # Never truncate an existing evidence file.
 umask 022
 root="${RUNNER_TEMP:?}/sentinel-ci"
 proof="$root/proof"
@@ -12,8 +13,16 @@ if [[ $stage == distribution ]]; then
   mkdir -m 700 "$root" "$proof" "$root/home" "$root/tmp"
 fi
 
+guard() {
+  "${clean[@]}" node --input-type=module -e \
+    'import {checkProof} from "./scripts/pr-report.mjs"; checkProof(process.argv[1])' "$proof"
+}
+guard
+# Retire the previous stage archive before starting this stage.
+rm -f "$root/proof.tar.gz"
 finish() {
   local code=$?
+  guard
   echo "$stage exit=$code" | tee -a "$proof/status" >&3
   if (( code != 0 )); then
     # Prefix output so test text cannot become a workflow command.
@@ -24,10 +33,9 @@ finish() {
   size=$(du -sb "$proof" | cut -f1)
   if (( size > 33554432 )); then
     echo 'Evidence exceeded 32 MiB' >&3
-    rm -f "$root/proof.tar.gz"
     exit 1
   fi
-  tar -czf "$root/proof.tar.gz" -C "$proof" .
+  tar -czf - -C "$proof" . > "$root/proof.tar.gz"
   exit "$code"
 }
 trap finish EXIT
@@ -69,7 +77,9 @@ case "$stage" in
         grep -F '"status":"failed' "$proof/suite.log" | head -c 4096 | sed 's/^/| /' >&3 || true
         exit "$code"
       }
+    guard
     "${clean[@]}" "${check[@]}" > "$proof/after.json"
-    "${clean[@]}" node scripts/pr-report.mjs "$proof" "$head" "$tree" | tee "$proof/counts.json" >&3
+    "${clean[@]}" node scripts/pr-report.mjs "$proof" "$head" "$tree" > "$proof/counts.json"
+    cat "$proof/counts.json" >&3
     ;;
 esac

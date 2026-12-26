@@ -38,6 +38,16 @@ Review and explicit integration approval. The gate does not qualify a merge.
    Node output format explicitly. No live services, provider credentials, global
    installs or model sessions are required. Hosted networking is not disabled.
 
+The reporter reruns the qualification check against the live checkout and
+compares both profiles, except their process IDs and timestamps. It rebuilds
+the original journal header using the runner's source, runtime, environment
+and Linux boot identity. No inherited rows, structural result or resumed report
+are allowed. A file needs a single consistent Node summary and matching case
+markers. The proof directory must be private, canonical and flat. Only owned,
+single-link regular files may be read or archived. Use a dedicated checkout
+and proof root without concurrent writers. These checks do not provide atomic
+protection against hostile replacement or authenticate a compromised runner.
+
 ## Evidence and failure handling
 
 The 300-minute job gives setup 15 minutes and the suite 270 minutes. A timeout,
@@ -50,8 +60,7 @@ Download the attempt-specific artifact within 14 days. It contains the run URL,
 event, identities, lock and catalog digests, stage exits and logs. A completed
 suite also supplies per-file diagnostics, preflight profiles, journal, report
 and verified counts. The archive is limited to 32 MiB of source evidence. A
-limit violation fails the job. On abrupt termination a prior-stage archive can
-remain. Check the Actions conclusion, outcomes, archive digest and terminal
+limit violation fails the job. Abrupt termination can leave no usable archive. Check the Actions conclusion, outcomes, archive digest and terminal
 records together. Treat PR artifacts and PR-authored scripts as untrusted input.
 Never execute extracted files. Inspect failures by file using the journal's
 numbered logs. Code Review must also check the workflow and catalog diff.
