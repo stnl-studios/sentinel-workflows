@@ -283,6 +283,27 @@ function checkRunnerParity(codex, claude) {
 }
 
 function checkRunnerContract(contract, readmeFile, platform) {
+  const privateClause=contract.split('# Conferência privada futura\n');
+  const scope=privateClause[1]?.split('\n# Resposta semântica\n')[0]??'';
+  if(privateClause.length!==2||!/^CONTRATO_CANONICO=stnl-validation-runner\/v16$/mu.test(contract)
+    ||!contract.includes('A instrução de preflight literal abaixo vale somente para a modalidade literal vigente.')
+    ||!['stnl-private-draft-v1 está restrito à fixture sintética','Cada cliente real exige qualificação própria',
+      'Controlador e cliente selecionam explicitamente o mesmo perfil antes da admissão',
+      'primeira rodada de VALIDATE_SLICE ordinário novo e não terminal','Sem seleção no legado, siga o protocolo literal',
+      'exige parada sem fallback, troca de sessão, retransmissão ou substituição',
+      'Somente o julgador original vinculado, depois de verify-native completo, pode ler e gravar o JSON integral no objeto pré-alocado designado na origem',
+      'no mesmo turno, geração, sessão, diretório e contexto natural',
+      'É proibido criar, trocar, renomear, remover, executar conteúdo, alterar permissões ou gravar controles.',
+      'pelo descritor antes de truncar e depois da escrita','raiz privada 0700, arquivo regular 0600, dono, link único e identidade física',
+      'Sem custódia exclusiva ou revisão integral, pare.',
+      'validate-native-response-file --origin-file ORIGIN --response-file FILE','menor teto aplicável até 1048576 bytes',
+      'valid-envelope, captured=false, comprimento e SHA-256','antes do primeiro terminal, no mesmo objeto e turno',
+      'sem repetir a receita nem declarar êxito','primeira resposta oficial integral permanece a única fonte',
+      'confronta comprimento, digest e todos os bytes antes da projeção','mantém negativas mesmo sem arquivo',
+      'Só o controlador descarta o objeto após compromisso, leitura confirmada e liberação da retenção.'
+    ].every(rule=>scope.includes(rule)))reject('R032_PRIVATE_DRAFT','private review authority or retention differs');
+  forbidPattern(contract,/(?:permita|permite-se|pode|autorize) (?:usar fallback|trocar de modalidade|gravar controles|criar o rascunho|substituir o arquivo)/iu,
+    'R032_PRIVATE_DRAFT','private review grants fallback or extra writes');
 
   requirePattern(contract, /^CONTRATO_CANONICO=stnl-validation-runner\/v[0-9]+$/mu, "R013_SYNTAX", "canonical runner contract ID is missing");
   const operations = /^OPERACOES_SUPORTADAS=([^\n]+)$/mu.exec(contract)?.[1];

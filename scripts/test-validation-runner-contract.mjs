@@ -41,6 +41,37 @@ function expectCategory(result, category) {
   assert.match(result.stderr, new RegExp(`CONTRACT_ERROR\\[${category}\\]`));
 }
 
+test('A04 parity and private draft authority',{timeout:15000},async t=>{
+  const root=await fixture(t);
+  const shared=()=>spawnSync(process.execPath,[checker,'validation-runner','--root',root],{encoding:'utf8'});
+  assert.equal(shared().status,0);
+  const clients=[['codex/.codex/agents/stnl_validation_runner.toml',check],
+    ['claude-code/.claude/agents/stnl-validation-runner.md',checkClaude]];
+  const bodies=[];
+  for(const [name,gate] of clients) {
+    const file=path.join(root,name),original=await fs.readFile(file,'utf8');
+    bodies.push(original.split('# Conferência privada futura')[1].split('# Resposta semântica')[0]);
+    assert.equal(gate(root).status,0);
+    for(const [allowed,altered] of [
+      ['É proibido criar, trocar','É permitido criar, trocar'],
+      ['exige parada sem fallback','permite usar fallback'],
+      ['Somente o julgador original vinculado','Qualquer agente'],
+      ['antes de truncar e depois da escrita','depois da escrita'],
+      ['após compromisso, leitura confirmada e liberação da retenção','ao terminar a escrita']
+    ]) {
+      assert.ok(original.includes(allowed));
+      await fs.writeFile(file,original.replace(allowed,altered));
+      expectCategory(gate(root),'R032_PRIVATE_DRAFT');
+      expectCategory(shared(),'R032_PRIVATE_DRAFT');
+    }
+    await fs.writeFile(file,original);
+    assert.equal(gate(root).status,0);
+  }
+  assert.equal(bodies[0],bodies[1]);
+  assert.match(bodies[0],/valid-envelope, captured=false[\s\S]+antes da projeção/u);
+  assert.equal(shared().status,0);
+});
+
 test("accepts the canonical independent semantic runner", async (t) => {
   assert.equal(check(await fixture(t)).status, 0);
 });
@@ -314,7 +345,7 @@ test("native generic spawn loads the complete selected runner contract in an ind
   const quality = await fs.readFile(path.join(repository, "skills/workflows/stnl-slice-quality-manager/SKILL.md"), "utf8");
   const guide = await fs.readFile(path.join(canonical, "README.md"), "utf8");
   const contract = await fs.readFile(path.join(canonical, "codex/.codex/agents/stnl_validation_runner.toml"), "utf8");
-  assert.match(contract, /name = "stnl_validation_runner"[\s\S]*developer_instructions = """\nCONTRATO_CANONICO=stnl-validation-runner\/v15/u);
+  assert.match(contract, /name = "stnl_validation_runner"[\s\S]*developer_instructions = """\nCONTRATO_CANONICO=stnl-validation-runner\/v16/u);
   for (const [owner, skill] of [['stnl-slice-executor', executor], ['stnl-slice-quality-manager', quality]]) {
     const invocation = await fs.readFile(path.join(repository, 'skills/workflows', owner, 'references/runner-invocation.md'), 'utf8');
     assertIndependentNativeInvocation(skill, invocation);
@@ -349,7 +380,7 @@ test('native invocation rejects missing independence, selected identity and no-w
 test("Initial EC-1 native test selects one complete candidate contract before dispatch", async () => {
   const contract = await fs.readFile(path.join(canonical, 'codex/.codex/agents/stnl_validation_runner.toml'), 'utf8');
   const operation = await fs.readFile(path.join(repository, 'skills/workflows/stnl-slice-executor/runtime/execution-current-operation.mjs'), 'utf8');
-  assert.match(contract, /CONTRATO_CANONICO=stnl-validation-runner\/v15/u);
+  assert.match(contract, /CONTRATO_CANONICO=stnl-validation-runner\/v16/u);
   assert.match(contract, /stnl-current-validation-response-v1/u);
   assert.match(contract, /stnl-current-findings-response-v1/u);
   assert.match(contract, /origin\.workspace/u);

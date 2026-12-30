@@ -95,6 +95,10 @@ Run only this operation when current inspection returns its exact handoff; follo
 
 Run only this operation when current inspection returns its exact handoff; follow the admission/capture/publication and bounded recovery procedures above.
 
+## Private formal response boundary
+
+Keep the literal protocol for all deployed clients. Only the isolated replay fixture may select `stnl-private-draft-v1` bilaterally before admitting a fresh ordinary nonterminal VALIDATE_SLICE, round one. No EXECUTE_SLICE, APPLY_FINDINGS, recovery or continuation receives this exception. Follow the mandatory invocation guide for the original reviewer's single designated object. The controller alone reserves, authenticates, captures, retains and releases it. Stop on uncertainty, denial, mixed selection or loss of full action and content review. This change itself must be judged by the separate integrated literal distribution. Synthetic results grant no client qualification or installation authority.
+
 ## Allowed Effects
 
 Use only the current producer-owned operation and its approved scope. The executor may edit authorized product/tests after admission; the quality manager owns only the formal result through the current producer. Preserve all other authority and evidence.
