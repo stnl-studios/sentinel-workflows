@@ -23,7 +23,24 @@ async function fixture(t,temporaryParent=os.tmpdir()) {
   const root=await fs.realpath(await fs.mkdtemp(path.join(temporaryParent,'sentinel-structural-proof-')));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
   await fs.mkdir(path.join(root,'docs/missing'),{recursive:true});
-  await fs.writeFile(path.join(root,'docs/missing/report.md'),'Approved output.\n');
+  const privateRoot=await realDirectory(root);
+  assert.equal(privateRoot.mode&0o7777,0o700);
+  assert.equal(privateRoot.uid,process.getuid());
+  const report=path.join(root,'docs/missing/report.md');
+  await realDirectory(path.dirname(report));
+  const file=await fs.open(report,'wx+',0o600);
+  try {
+    const created=await file.stat();
+    assert.ok(created.isFile()&&created.nlink===1&&created.uid===privateRoot.uid);
+    await file.writeFile('Approved output.\n');
+    await file.chmod(0o644);
+    for(const entry of [await file.stat(),await fs.lstat(report)]) {
+      assert.ok(entry.isFile()&&entry.nlink===1);
+      assert.deepEqual([entry.dev,entry.ino,entry.uid,entry.mode&0o7777],
+        [created.dev,created.ino,privateRoot.uid,420]);
+    }
+    assert.deepEqual(await fs.readFile(report),Buffer.from('Approved output.\n'));
+  } finally {await file.close();}
   const before={format:'stnl-current-work-v1',entries:[{path:'docs',kind:'directory',children:[]},{path:'docs/missing',kind:'absent'}]};
   const after={format:'stnl-current-work-v1',entries:[{path:'docs',kind:'directory',children:['missing']},{path:'docs/missing',kind:'directory',children:['report.md']},
     {path:'docs/missing/report.md',kind:'file',sha256:sha(Buffer.from('Approved output.\n')),mode:420}]};
@@ -40,7 +57,24 @@ async function fixture(t,temporaryParent=os.tmpdir()) {
   };
   await refresh();return {root,image,current,before,after,observation,refresh,check:()=>check(image,{...current,operation:'EXECUTE_SLICE'},current.baseline)};
 }
-test('first output creation proves the entire physical structural chain',async t=>assert.doesNotReject((await fixture(t)).check));
+test('first output creation proves the entire physical structural chain',async t=>{
+  const positive=await fixture(t);
+  await assert.doesNotReject(positive.check);
+  const negative=await fixture(t);
+  assert.notEqual(negative.root,positive.root);
+  await assert.doesNotReject(negative.check);
+  const sealed=structuredClone(negative.after);
+  const file=await fs.open(path.join(negative.root,'docs/missing/report.md'),'r');
+  try {
+    const before=await file.stat();
+    assert.equal(before.mode&0o7777,420);
+    assert.deepEqual({dev:String(before.dev),ino:String(before.ino)},negative.observation.identities.get('docs/missing/report.md'));
+    await file.chmod(0o600);
+    assert.equal((await file.stat()).mode&0o7777,0o600);
+  } finally {await file.close();}
+  await assert.rejects(negative.check,{code:'EVIDENCE_STALE'});
+  assert.deepEqual(negative.after,sealed);
+});
 test('temporary parent aliases produce a physical fixture root',async t=>{
   const parent=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'sentinel-temp-alias-')));
   t.after(()=>fs.rm(parent,{recursive:true,force:true}));

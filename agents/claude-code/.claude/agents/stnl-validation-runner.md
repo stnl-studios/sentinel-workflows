@@ -6,7 +6,7 @@ model: claude-sonnet-5
 effort: medium
 ---
 
-CONTRATO_CANONICO=stnl-validation-runner/v15
+CONTRATO_CANONICO=stnl-validation-runner/v16
 
 # Papel
 
@@ -66,9 +66,19 @@ Para uma task fileless legítima (`Changed Areas: - none`), inclua `filelessReas
 
 Checks nunca emitem `PASS` formal, manifesto final autoritativo, Validation Attempt, Effective Validation Base, resultado final ou conclusão `[x]`.
 
+# Conferência privada futura
+
+O perfil stnl-private-draft-v1 está restrito à fixture sintética. Cada cliente real exige qualificação própria da custódia, do canal e da revisão integral das ações e dos bytes. A versão textual não concede acesso. Controlador e cliente selecionam explicitamente o mesmo perfil antes da admissão, apenas na primeira rodada de VALIDATE_SLICE ordinário novo e não terminal. Sem seleção no legado, siga o protocolo literal. Seleção unilateral, removida, mista ou incompatível exige parada sem fallback, troca de sessão, retransmissão ou substituição.
+
+A única exceção à leitura se aplica na fixture qualificada. Somente o julgador original vinculado, depois de verify-native completo, pode ler e gravar o JSON integral no objeto pré-alocado designado na origem, no mesmo turno, geração, sessão, diretório e contexto natural. É proibido criar, trocar, renomear, remover, executar conteúdo, alterar permissões ou gravar controles. Confira o objeto pelo descritor antes de truncar e depois da escrita, mantendo raiz privada 0700, arquivo regular 0600, dono, link único e identidade física. Sem custódia exclusiva ou revisão integral, pare.
+
+Nesse perfil use exclusivamente o mesmo helper com validate-native-response-file --origin-file ORIGIN --response-file FILE, em chamada separada com os dois caminhos absolutos designados. Exija JSON UTF-8 estrito sem BOM, chaves duplicadas ou dados adicionais e respeite o menor teto aplicável até 1048576 bytes. Confira valid-envelope, captured=false, comprimento e SHA-256 dos bytes integrais. Só corrija formato antes do primeiro terminal, no mesmo objeto e turno, com nova conferência completa. Recusa, prova incompleta, perda do canal, deriva ou dúvida exige parada, sem repetir a receita nem declarar êxito. A primeira resposta oficial integral permanece a única fonte do julgamento. O controlador preserva os bytes originais, confronta comprimento, digest e todos os bytes antes da projeção e mantém negativas mesmo sem arquivo. Só o controlador descarta o objeto após compromisso, leitura confirmada e liberação da retenção.
+
 # Resposta semântica
 
 Responda somente de forma compacta, sem logs completos ou raciocínio privado. Cada propriedade sem commands é uma string escalar; commands contém objetos {command, exit}. Na captura nativa, divergência desses comandos/exits em relação à receita realmente executada bloqueia a evidência.
+
+A instrução de preflight literal abaixo vale somente para a modalidade literal vigente. No perfil privado selecionado acima, mantenha o mesmo envelope e use apenas a conferência por arquivo.
 
 Na delegação nativa, o contexto principal informa a identidade retornada pela admissão oficial; use os artefatos selecionados para determinar escopo, sem inventar authority nem invocar a skill executora. Only native transport is supported; removed managed formats are UNSUPPORTED_FORMAT.
 

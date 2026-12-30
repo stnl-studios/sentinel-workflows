@@ -487,10 +487,292 @@ function blockedRevalidation(image,slice,operation,{successor=false,activeOwner=
   }
   return current;
 }
-export async function begin({specPath,slice,expectedActivationId,operation='VALIDATE_SLICE',successor=false,filesystemContext=null,documentaryRequest=null,retryBlocked=false}) {
+// The file profile is intentionally unavailable to deployed clients. Only the
+// isolated replay fixture has a cooperative, single-turn host for this protocol.
+const fileProtocol='stnl-private-draft-v1';
+const draftLimit=1024*1024;
+const draftEntry=fileURLToPath(new URL('../../../../scripts/test-same-operation-replay.mjs',import.meta.url));
+function requireDraft(condition,reason,code='DRAFT_AUTHORITY') {
+  if(!condition)fail(code,reason);
+}
+function checkDraftPair(pair) {
+  const {controller,reviewer,client,turn,session,generation,maxBytes,reviewable,exclusive}=pair??{};
+  requireDraft(isDeepStrictEqual(pair,{controller,reviewer,client,turn,session,generation,maxBytes,reviewable,exclusive})
+    &&controller===fileProtocol&&reviewer===fileProtocol&&['synthetic-codex','synthetic-claude'].includes(client)
+    &&[session,turn,generation].every(value=>typeof value==='string'&&/^[a-f0-9-]{36}$/u.test(value))
+    &&new Set([session,turn,generation]).size===3&&reviewable===true&&exclusive===true
+    &&Number.isSafeInteger(maxBytes)&&maxBytes>0&&maxBytes<=draftLimit,'incompatible or unreviewable draft profile');
+}
+async function admitDraft(pair,{operation,specPath,successor,retryBlocked,documentaryRequest,filesystemContext,terminal}) {
+  checkDraftPair(pair);
+  const product=path.dirname(specPath);
+  requireDraft(operation==='VALIDATE_SLICE'&&!successor&&!retryBlocked&&!documentaryRequest&&!filesystemContext
+    &&terminal===false&&process.env.NODE_TEST_CONTEXT&&path.resolve(process.argv[1])===draftEntry
+    &&path.dirname(product)===path.resolve('tmp/current-seeds')&&path.basename(product).startsWith('ec1-')
+    &&specPath===path.join(product,'requirements.md')&&typeof process.getuid==='function'
+    &&Number.isInteger(fs.constants.O_NOFOLLOW)&&Number.isInteger(fs.constants.O_NONBLOCK),
+    'file profile requires the isolated ordinary formal fixture');
+  const stat=await realDirectory(product);
+  requireDraft(stat.uid===process.getuid()&&(stat.mode&0o7777)===0o700,'private fixture workspace required');
+  return {pair:structuredClone(pair),hostPid:process.pid,cwd:process.cwd(),executable:process.execPath,helper:here,
+    productIdentity:identity(stat)};
+}
+function draftSession(binding) {
+  const selected=binding.privateDraft;
+  checkDraftPair(selected?.pair);
+  requireDraft(selected.helper===here&&selected.cwd===process.cwd()&&selected.executable===process.execPath
+    &&(selected.hostPid===process.pid||selected.hostPid===process.ppid&&path.resolve(process.argv[1])===here),
+    'original draft session, helper and working directory required','DRAFT_SESSION');
+  return selected;
+}
+function draftLocation(binding) {
+  const root=path.join(binding.filesystemContext.temporaryRoot,'draft-'+binding.operationId);
+  return {root,file:path.join(root,'response.json')};
+}
+function draftIdentity(s) {
+  return {...identity(s),birth:String(s.birthtimeNs),uid:String(s.uid),mode:Number(s.mode&0o7777n)};
+}
+function draftVersion(s) {
+  return {identity:draftIdentity(s),size:Number(s.size),mtime:String(s.mtimeNs),ctime:String(s.ctimeNs)};
+}
+async function draftDirectories(binding,root) {
+  const product=binding.filesystemContext.productRoot;
+  const dirs=[product,path.join(product,'tmp'),binding.filesystemContext.temporaryRoot,root];
+  const chain=[];
+  for(const dir of dirs) {
+    const s=await fs.lstat(dir,{bigint:true});
+    requireDraft(s.isDirectory()&&!s.isSymbolicLink()&&await fs.realpath(dir)===dir
+      &&s.uid===BigInt(process.getuid())&&String(s.dev)===String(binding.filesystemDevice)
+      &&(dir===root?(s.mode&0o7777n)===0o700n:(s.mode&0o022n)===0n),'unprotected draft ancestor','DRAFT_IDENTITY');
+    chain.push(draftIdentity(s));
+  }
+  requireDraft(same(identity(chain[0]),binding.privateDraft.productIdentity)
+    &&same(identity(chain[2]),binding.filesystemBinding.leaseParentIdentity),'draft parent changed','DRAFT_IDENTITY');
+  return chain;
+}
+function regularDraft(stat,expected) {
+  const id=draftIdentity(stat);
+  requireDraft(stat.isFile()&&stat.nlink===1n&&id.uid===String(process.getuid())&&id.mode===0o600
+    &&(!expected||same(id,expected)),'private draft file identity, type, links, owner or mode changed','DRAFT_IDENTITY');
+  return id;
+}
+async function allocateDraft(op,dispatchId) {
+  const selected=draftSession(op.binding);
+  const {root,file}=draftLocation(op.binding);
+  const {O_CREAT,O_EXCL,O_RDWR,O_NOFOLLOW}=fs.constants;
+  await fs.mkdir(root,{mode:0o700});
+  const chain=await draftDirectories(op.binding,root);
+  const fd=await fs.open(file,O_CREAT|O_EXCL|O_RDWR|O_NOFOLLOW,0o600);
+  try {
+    const s=await fd.stat({bigint:true}),object=regularDraft(s);
+    regularDraft(await fs.lstat(file,{bigint:true}),object);
+    requireDraft(s.size===0n&&same(chain,await draftDirectories(op.binding,root)),'unstable private allocation','DRAFT_IDENTITY');
+    await fd.sync();
+    return {format:fileProtocol,purpose:'formal-preflight',...draftLocation(op.binding),chain,object,
+      generation:selected.pair.generation,maxBytes:selected.pair.maxBytes,dispatchId,
+      operationAttemptId:op.owner.operationAttemptId,selectionSha256:sha(json(selected))};
+  } finally {await fd.close();}
+}
+async function draftBinding(op,origin,originBytes) {
+  const selected=op.binding.privateDraft,seal=op.record.runner?.draftSeal;
+  if(!selected&&!Object.hasOwn(origin,'privateDraft')&&!seal)return null;
+  const d=origin.privateDraft;
+  requireDraft(selected&&d&&seal&&op.owner.operation==='VALIDATE_SLICE'&&!op.binding.normalization
+    &&!op.record.preVerificationContinuation&&!op.record.interruptedFormalReviewSource&&!op.record.ownedNativeLaunch
+    &&origin.attempt===1&&!Object.hasOwn(origin,'terminalPreparationUtf8')&&origin.responseVariant===NATIVE_JUDGMENT_VARIANT
+    &&same(origin.admission?.binding,op.binding)&&same(origin.owner,op.owner)
+    &&d.format===fileProtocol&&d.purpose==='formal-preflight'&&d.dispatchId===op.record.runner.dispatchId
+    &&origin.dispatchId===d.dispatchId&&d.operationAttemptId===op.owner.operationAttemptId
+    &&d.generation===selected.pair.generation&&d.maxBytes===selected.pair.maxBytes
+    &&d.selectionSha256===sha(json(selected))&&d.file===draftLocation(op.binding).file&&d.root===draftLocation(op.binding).root
+    &&seal.mode===fileProtocol&&seal.descriptorSha256===sha(json(d))&&seal.originSha256===sha(originBytes)
+    &&origin.requestSha256===sha((await readOwnedFile(op.record.runner.requestFile)).bytes),
+    'reserved private transport, origin or request differs');
+  draftSession(op.binding);
+  return d;
+}
+async function draftStat(binding,d,fd=null) {
+  requireDraft(same(await draftDirectories(binding,d.root),d.chain),'draft directory was replaced','DRAFT_IDENTITY');
+  const leaf=await fs.lstat(d.file,{bigint:true});
+  regularDraft(leaf,d.object);
+  if(fd) {
+    const current=await fd.stat({bigint:true});
+    regularDraft(current,d.object);
+    requireDraft(same(draftVersion(current),draftVersion(leaf)),'draft descriptor and path differ','DRAFT_CHANGED');
+  }
+  return draftVersion(leaf);
+}
+async function withDraft(binding,d,write,action) {
+  const before=await draftStat(binding,d);
+  const {O_RDWR,O_RDONLY,O_NOFOLLOW,O_NONBLOCK}=fs.constants;
+  const fd=await fs.open(d.file,(write?O_RDWR:O_RDONLY)|O_NOFOLLOW|O_NONBLOCK);
+  try {
+    requireDraft(same(before,await draftStat(binding,d,fd)),'draft changed before open','DRAFT_CHANGED');
+    return await action(fd,before);
+  } finally {await fd.close();}
+}
+async function readDraft(binding,d) {
+  return withDraft(binding,d,false,async(fd,before)=>{
+    requireDraft(before.size>0&&before.size<=Math.min(d.maxBytes,draftLimit),'empty or oversized private document','DRAFT_SIZE');
+    const bytes=Buffer.alloc(before.size);
+    const got=await fd.read(bytes,0,bytes.length,0);
+    const eof=await fd.read(Buffer.alloc(1),0,1,bytes.length);
+    requireDraft(got.bytesRead===bytes.length&&!eof.bytesRead&&same(before,await draftStat(binding,d,fd)),
+      'short read, trailing bytes or concurrent draft mutation','DRAFT_CHANGED');
+    return {bytes,version:before};
+  });
+}
+function decodeDraft(bytes) {
+  try {
+    const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+    if(text.startsWith('\uFEFF'))throw new Error('unexpected BOM');
+    parseCurrentJson(text);
+    return text;
+  } catch(error) {fail('DRAFT_DOCUMENT','invalid private JSON document: '+error.message);}
+}
+async function authorizedDraft(originFile,responseFile) {
+  requireDraft(typeof originFile==='string'&&path.isAbsolute(originFile)&&path.resolve(originFile)===originFile,
+    'canonical absolute draft origin required','DRAFT_PATH');
+  const {op,origin}=await opFromOrigin(originFile);
+  const d=origin.privateDraft,runner=op.record.runner;
+  requireDraft(d&&responseFile===d.file,'only the designated absolute response file is allowed','DRAFT_PATH');
+  requireDraft(runner.status==='running'&&runner.agentId&&!await maybe(runner.responseFile),'draft turn is closed','DRAFT_FENCED');
+  const agent=await readJson(path.join(op.root,'round-1.agent.json'));
+  const claim=await readJson(path.join(op.root,'round-1.claim.json'));
+  requireDraft(agent.agentId===runner.agentId&&agent.originFile===originFile&&claim.agentId===agent.agentId
+    &&claim.originFile===originFile&&same(claim.owner,op.owner),'draft reviewer changed');
+  const observed=path.join(op.root,'round-1.observation.json'),receipt=path.join(op.root,'round-1.verification.json');
+  requireDraft(await maybe(receipt)&&await maybe(observed),'draft requires complete verification','EVIDENCE_INCOMPLETE');
+  const image=await requireA1(op),work=image.observedByDelivery.get(op.owner.deliveryId);
+  const obs=await readJson(observed),proof=await readJson(receipt);
+  requireDraft(obs.status==='completed'&&obs.binding?.agentId===agent.agentId&&obs.binding.dispatchId===d.dispatchId
+    &&obs.binding.requestSha256===origin.requestSha256&&same(obs.owner,op.owner)&&same(obs.checks,proof.checks)
+    &&same(obs.executionContext,proof.executionContext)&&claim.boundWorkSha256===boundNativeWorkSha256(work),
+    'draft observation or bound work changed','EVIDENCE_STALE');
+  assertCompletedRunnerReceipt(proof,{verification:origin.verification,outputFile:receipt,workState:work.manifest,
+    invocationBinding:{owner:op.owner,round:1,dispatchId:d.dispatchId,agentId:agent.agentId,
+      requestSha256:origin.requestSha256,originSha256:runner.draftSeal.originSha256}});
+  return {op,d,agentId:agent.agentId};
+}
+
+// The host owns the reviewed bytes and identity. No create, chmod, rename,
+// removal or truncation on open. Serialize cooperative writers on this object.
+const writingDrafts=new Set();
+export async function writeNativeResponseFile(originFile,responseFile,bytes,actor) {
+  requireDraft(!writingDrafts.has(responseFile),'draft writer is already active','DRAFT_BUSY');
+  writingDrafts.add(responseFile);
+  try {
+    const {op,d,agentId}=await authorizedDraft(originFile,responseFile);
+    const {session,turn,generation}=op.binding.privateDraft.pair;
+    requireDraft(isDeepStrictEqual(actor,{agentId,session,turn,generation,dispatchId:d.dispatchId})
+      &&Buffer.isBuffer(bytes)&&bytes.length>0&&bytes.length<=d.maxBytes,'unapproved draft writer or bytes');
+    const reviewed=Buffer.from(bytes);
+    decodeDraft(reviewed);
+    return await withDraft(op.binding,d,true,async(fd,before)=>{
+      await authorizedDraft(originFile,responseFile);
+      requireDraft(same(before,await draftStat(op.binding,d,fd)),'draft changed before truncation','DRAFT_CHANGED');
+      await fd.truncate(0);
+      const written=await fd.write(reviewed,0,reviewed.length,0);
+      await fd.sync();
+      requireDraft(written.bytesWritten===reviewed.length&&same(before.identity,(await draftStat(op.binding,d,fd)).identity)
+        &&(await readDraft(op.binding,d)).bytes.equals(reviewed),'draft write or readback differs','DRAFT_CHANGED');
+      return {size:reviewed.length,sha256:sha(reviewed)};
+    });
+  } finally {writingDrafts.delete(responseFile);}
+}
+function reviewKey(op,d,version,digest) {
+  return sha(json({version,digest,dispatchId:d.dispatchId,agentId:op.record.runner.agentId,
+    originSha256:op.record.runner.draftSeal.originSha256}));
+}
+export async function validateNativeResponseFile(originFile,responseFile) {
+  if(arguments.length!==2)fail('INVALID_ARGUMENTS','only origin and response file are admitted');
+  const {op,d}=await authorizedDraft(originFile,responseFile);
+  const {bytes,version}=await readDraft(op.binding,d);
+  const result=await preflightNativeResponse(originFile,decodeDraft(bytes),d);
+  requireDraft(same(version,await draftStat(op.binding,d))&&result.responseSha256===sha(bytes),
+    'draft changed during preflight','DRAFT_CHANGED');
+  return {...result,byteLength:bytes.length,reviewKey:reviewKey(op,d,version,result.responseSha256)};
+}
+
+// A consultative result is only a client-side gate. There is no second
+// receipt or trusted verdict here. Capture independently authenticates the
+// observation and parses the original terminal after the byte comparison.
+async function compareDraft(op,d,raw,review) {
+  const {bytes,version}=await readDraft(op.binding,d);
+  const digest=sha(bytes);
+  requireDraft(bytes.length===raw.length&&digest===sha(raw)&&bytes.equals(raw),
+    'official terminal differs from private bytes','DRAFT_MISMATCH');
+  requireDraft(review?.status==='valid-envelope'&&review.operation==='VALIDATE_SLICE'&&review.captured===false
+    &&review.byteLength===raw.length&&review.responseSha256===digest&&review.reviewKey===reviewKey(op,d,version,digest),
+    'missing or stale review of the original bytes','DRAFT_REVIEW');
+  decodeDraft(bytes);
+  return version;
+}
+async function retainDraftTerminal(op,tool,raw,review) {
+  const runner=op.record.runner;
+  await writeNew(runner.responseFile,raw);
+  await put(path.join(op.root,'round-1.tool-result.json'),tool);
+  try {
+    const originBytes=(await readOwnedFile(runner.originFile)).bytes;
+    const d=await draftBinding(op,parseCurrentJson(originBytes.toString('utf8')),originBytes);
+    requireDraft(d&&raw.length>0&&raw.length<=d.maxBytes,'missing or oversized official terminal','DRAFT_SIZE');
+    // The official negative must remain reportable even when no draft exists.
+    if(review===null&&parseCurrentJson(raw.toString('utf8')).result?.status==='BLOCKED')return;
+    runner.draftSeal.reviewedVersion=await compareDraft(op,d,raw,review);
+  } catch(error) {
+    runner.status='uncertain';
+    runner.draftSeal.failure=error.code??'DRAFT_BLOCKED';
+    await persistAllocation(op.marker,op.record);
+    throw error;
+  }
+}
+
+// Explicit owner action, separate from publication and ordinary registry cleanup.
+// Any incomplete transition, negative outcome, replacement or missing replica
+// keeps the draft under retention. Historical reads use only the native bundle.
+export async function releaseNativeResponseFile(handle,{releaseRetention=false}={}) {
+  const prior=await load(handle,{requireRegistry:false});
+  requireDraft(releaseRetention===true&&prior.binding.privateDraft,'draft retention remains active','DRAFT_RETAINED');
+  return withExecutionPublicationLock(prior.workspace,async()=>{
+    const op=await load(handle,{requireRegistry:false}),r=op.record,runner=r.runner;
+    requireDraft(!op.registry.operations.length&&r.phase==='committed'&&r.cleanup?.status==='complete'
+      &&r.terminalTransition?.outcome==='recorded'&&runner?.status==='captured'&&runner.draftSeal?.reviewedVersion
+      &&['PASS','NEEDS_FIX'].includes(runner.resultStatus),'draft commitment is not confirmed','DRAFT_RETAINED');
+    const image=await quiet(handle.specPath);
+    requireDraft(same(image.activation,r.expectedInstalledActivation)&&image.activation.activationId===r.confirmation?.activationId
+      &&image.activation.lastAttempt?.operationAttemptId===op.owner.operationAttemptId,'unconfirmed draft readback','DRAFT_RETAINED');
+    const item=parseCurrentJson(Buffer.from(image.files.get('continuity.json')).toString('utf8')).deliveries
+      .find(value=>value.deliveryId===op.owner.deliveryId);
+    const bundle=parseCurrentJson(Buffer.from(image.files.get(item.evidence.path)).toString('utf8'));
+    const cap=restoreCaptureSources('current-validation',bundle.validation,new Map(bundle.objects.map(o=>[o.id,Buffer.from(o.bytesBase64,'base64')])));
+    const live=await capturedSources(op);
+    for(const name of ['origin','rawResponse','concludedToolResult','receipt','verificationObservation','validationRequest','agentBinding','agentClaim'])
+      requireDraft(Buffer.from(cap[name]).equals(live[name]),'official evidence replica differs','DRAFT_RETAINED');
+    const d=await draftBinding(op,parseCurrentJson(live.origin.toString('utf8')),live.origin);
+    const {bytes,version}=await readDraft(op.binding,d);
+    requireDraft(bytes.equals(live.rawResponse)&&same(version,runner.draftSeal.reviewedVersion)
+      &&same(await fs.readdir(d.root),[path.basename(d.file)]),'retained object changed','DRAFT_RETAINED');
+    await withDraft(op.binding,d,false,async(fd,current)=>{
+      requireDraft(same(current,version)&&same(await draftStat(op.binding,d,fd),version),'unsafe draft deletion','DRAFT_CHANGED');
+      await fs.unlink(d.file);
+      requireDraft((await fd.stat()).nlink===0,'original draft was not removed','DRAFT_CHANGED');
+    });
+    requireDraft(same(await draftDirectories(op.binding,d.root),d.chain),'draft parent changed','DRAFT_IDENTITY');
+    await fs.rmdir(d.root);
+    delete runner.draftSeal;
+    await persistAllocation(op.marker,r);
+    return {status:'removed',responseSha256:sha(bytes)};
+  });
+}
+
+export async function begin({specPath,slice,expectedActivationId,operation='VALIDATE_SLICE',successor=false,filesystemContext=null,documentaryRequest=null,retryBlocked=false,draftProfile=null,terminal=false}) {
+  const privateDraft=draftProfile===null?null:await admitDraft(draftProfile,{operation,specPath,successor,retryBlocked,documentaryRequest,filesystemContext,terminal});
   if(typeof retryBlocked!=='boolean')fail('INVALID_ARGUMENTS','retryBlocked must be boolean');
   const first=await quiet(specPath,documentaryRequest?.requestedSlice??null);
   const provenance=resumptionOf(first);
+  if(privateDraft)requireDraft(!provenance&&!first.activation.activeAttempt&&!first.activation.lastAttempt
+    &&first.inspection.normalHandoff?.operation==='VALIDATE_SLICE'&&first.inspection.normalHandoff.slice===slice,
+    'private draft requires a new ordinary formal handoff');
   let request=null;
   if(provenance) {
     if(successor)fail('RESUMPTION_ATTEMPT_CONSUMED','a successor cannot renew a documentary request');
@@ -519,6 +801,7 @@ export async function begin({specPath,slice,expectedActivationId,operation='VALI
     baseActivationId:expectedActivationId,baseTree:await captureExecutionTree(context.logicalExecutionRoot),
     candidatePath:'candidate',previousPath:'previous',namespaceIdentity:location.identity,
     filesystemDevice:location.device,filesystemContext:location.filesystemContext,filesystemBinding:location.filesystemBinding,
+    ...(privateDraft?{privateDraft}:{}),
     ...(request?{documentaryRequest:request}:{}),
     ...(successor?{normalization:{...current.normalization,
       sourceEvidenceSha256:current.evidence.sha256,sourceActivationId:expectedActivationId}}:{})};
@@ -790,7 +1073,7 @@ async function checkedStaleDivergence(operation,image,round) {
   return {divergence,origin,producer,baseline,observed};
 }
 
-export async function reserveDispatch(handle,{responseVariant=null,terminal=false,ownedLaunchContractSha256=null}={}) {
+export async function reserveDispatch(handle,{responseVariant=null,terminal=false,ownedLaunchContractSha256=null,draftProfile=null}={}) {
   if(ownedLaunchContractSha256!==null&&!/^sha256:[a-f0-9]{64}$/u.test(ownedLaunchContractSha256))
     fail('INVALID_ARGUMENTS','invalid owned launch contract digest');
   if(typeof terminal!=='boolean') fail('INVALID_CURRENT_IMAGE','terminal selection must be boolean');
@@ -808,6 +1091,12 @@ export async function reserveDispatch(handle,{responseVariant=null,terminal=fals
     const auxiliary=now.owner.operation!=='VALIDATE_SLICE';
     if(ownedLaunchContractSha256!==null&&(auxiliary||responseVariant!==NATIVE_JUDGMENT_VARIANT||now.binding.normalization||now.record.runner))
       fail('OWNER_UNCERTAIN','optional launch can register only the first formal validation dispatch');
+    if(now.binding.privateDraft||draftProfile!==null) {
+      requireDraft(now.binding.privateDraft&&isDeepStrictEqual(now.binding.privateDraft.pair,draftProfile)
+        &&!terminal&&!auxiliary&&!ownedLaunchContractSha256&&!now.record.runner&&!now.binding.normalization
+        &&responseVariant===NATIVE_JUDGMENT_VARIANT,'draft selection cannot change after admission');
+      draftSession(now.binding);
+    }
     if(terminal && auxiliary) fail('INVALID_CURRENT_IMAGE','terminal judgment requires VALIDATE_SLICE');
     const previousRound=now.record.runner?.round??0;
     if(previousRound && (now.record.responseVariant??null)!==responseVariant)
@@ -925,9 +1214,11 @@ export async function reserveDispatch(handle,{responseVariant=null,terminal=fals
       fail('STALE_BASE','A0 artifacts differ from A1');
     const continuity=parseCurrentJson(Buffer.from(image.files.get('continuity.json')).toString('utf8'));
     const allDeliveries=[...continuity.deliveries,...continuity.completed];
+    const draft=now.binding.privateDraft?await allocateDraft(now,dispatchId):null;
     const origin={transport:'native',specPath:now.context.logicalAuthorityPath,
       workspace:now.context.productRoot,owner:now.owner,verification:info.resolved,
       dispatchId,attempt:round,
+      ...(draft?{privateDraft:draft}:{}),
       ...(responseVariant?{responseVariant,requestSha256:sha(json(request))}:{}),
       admission:{binding:now.binding,baseActivation,reservedActivation:image.activation},
       ...(terminal?{terminalPreparationUtf8:Buffer.from(image.files.get('approved-preparation.json')).toString('utf8')}:{}),
@@ -944,6 +1235,7 @@ export async function reserveDispatch(handle,{responseVariant=null,terminal=fals
     await put(path.join(now.root,`round-${round}.baseline.json`),baseline);
     await put(originFile,origin);
     now.record.runner={dispatchId,agentId:null,status:'reserved',round,consumedInvocations:round,
+      ...(draft?{draftSeal:{mode:fileProtocol,descriptorSha256:sha(json(draft)),originSha256:sha(json(origin))}}:{}),
       ...(productDrift?{productDrift}:{}),
       originFile,requestFile:path.join(now.root,`round-${round}.request.json`),
       responseFile:path.join(now.root,`round-${round}.response.json`)};
@@ -956,6 +1248,7 @@ export async function reserveDispatch(handle,{responseVariant=null,terminal=fals
       ...(coveragePrefix?.testCoverageClarification?{testCoverageClarification:coveragePrefix.testCoverageClarification}:{}),
       originFile,requestFile:now.record.runner.requestFile,requestSha256:sha(json(request)),
       verificationHelper:here,dispatchId,round,
+      ...(draft?{responseFile:draft.file}:{}),
       ...(responseVariant?{responseVariant}:{})};
   });
 }
@@ -1075,6 +1368,9 @@ export async function bindNative(handle,agentId,{checkpoint=null,providerBinding
     if(now.record.phase!=='working' || now.record.runner?.status!=='reserved'
       || now.record.runner.agentId!==null)
       fail('OWNER_UNCERTAIN','native binding already exists or is uncertain');
+    const reservedBytes=(await readOwnedFile(now.record.runner.originFile)).bytes;
+    const d=await draftBinding(now,parseCurrentJson(reservedBytes.toString('utf8')),reservedBytes);
+    if(d)requireDraft(!providerBinding&&(await draftStat(now.binding,d)).size===0,'private draft must be empty at bind');
     const agentFile=path.join(now.root,`round-${round}.agent.json`);
     const claimFile=path.join(now.root,`round-${round}.claim.json`);
     const hasAgent=await maybe(agentFile),hasClaim=await maybe(claimFile);
@@ -1171,8 +1467,10 @@ export async function bindNative(handle,agentId,{checkpoint=null,providerBinding
 // Only this producer decides local eligibility. The native collector supplies
 // the authenticated concluded turn; the caller reserves cost before admission.
 export async function prepareNativeContinuation(handle,{toolResultFile,binding,firstTurnId,commit=true}) {
-  if((await load(handle)).binding.documentaryRequest)fail('RESUMPTION_ATTEMPT_CONSUMED','a documentary request does not authorize an additional native invocation');
-  const op=await load(handle),toolBytes=(await readOwnedFile(toolResultFile)).bytes;
+  const op=await load(handle);
+  if(op.binding.privateDraft)return null;
+  if(op.binding.documentaryRequest)fail('RESUMPTION_ATTEMPT_CONSUMED','a documentary request does not authorize an additional native invocation');
+  const toolBytes=(await readOwnedFile(toolResultFile)).bytes;
   return withExecutionPublicationLock(op.workspace,async()=>{
     const now=await load(handle),runner=now.record.runner,round=runner?.round;
     const existing=now.record.preVerificationContinuation;
@@ -1239,7 +1537,8 @@ async function opFromOrigin(originFile) {
   if(!match)
     fail('OWNER_MISMATCH','noncanonical native origin path');
   const round=Number(match[1]);
-  const origin=await readJson(originFile);
+  const originBytes=(await readOwnedFile(originFile)).bytes;
+  const origin=parseCurrentJson(originBytes.toString('utf8'));
   const operationId=origin.admission?.binding?.operationId;
   const handle={format:'stnl-current-operation-handle-v1',specPath:origin.specPath,
     operationId,ownershipToken:origin.owner?.ownershipToken,filesystemContext:origin.admission?.binding?.filesystemContext};
@@ -1250,6 +1549,7 @@ async function opFromOrigin(originFile) {
     || (origin.responseVariant??null)!==(op.record.responseVariant??null)
     || op.record.runner?.round!==round)
     fail('OWNER_MISMATCH','native origin does not belong to reserved dispatch');
+  await draftBinding(op,origin,originBytes);
   return {op,origin,round};
 }
 async function boundAgent(op,originFile,round,bindWaitUntil=null) {
@@ -1493,6 +1793,10 @@ async function nativeCorrectionFeedback(op,image,round) {
 }
 
 export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
+  return measureNative(originFile,bindWaitUntil,false);
+}
+async function measureNative(originFile,bindWaitUntil,consultative) {
+  const supplied=originFile;
   if(bindWaitUntil!==null&&(!Number.isSafeInteger(bindWaitUntil)||bindWaitUntil<1))fail('INVALID_ARGUMENTS','invalid absolute native bind wait deadline');
   // CLI and API callers may use cwd-relative paths; ownership still uses the
   // absolute lexical path, never realpath (symlink aliases remain rejected).
@@ -1502,6 +1806,12 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
   const continuation=op.record.preVerificationContinuation?.round===round?op.record.preVerificationContinuation:null;
   const generation=op.record.preVerificationContinuation?.id??null;
   const agentId=await boundAgent(op,originFile,round,bindWaitUntil);
+  if(origin.privateDraft) {
+    requireDraft(supplied===originFile,'absolute private origin required','DRAFT_PATH');
+    const version=await draftStat(op.binding,origin.privateDraft);
+    if(!consultative)requireDraft(version.size===0&&!await maybe(path.join(op.root,'round-1.verification.json')),
+      'private verification already started or draft is occupied','DRAFT_FENCED');
+  }
   const image=await requireA1(op);
   if(op.owner.operation==='VALIDATE_SLICE'&&image.inspection.deliveries.find(item=>item.deliveryId===op.owner.deliveryId)?.formalStatus==='BLOCKED')
     blockedRevalidation(image,op.owner.slice,op.owner.operation,{activeOwner:op.owner});
@@ -1559,6 +1869,7 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
       requestSha256:sha(requestBefore),originSha256:sha((await readOwnedFile(originFile)).bytes)},
     captureChangedState:async()=>workState((await requireA1(op)).observedByDelivery.get(op.owner.deliveryId)),
     startGuard:action=>withExecutionPublicationLock(op.workspace,async()=>{
+      if(consultative)fail('EVIDENCE_INCOMPLETE','preflight cannot start verification');
       const current=await load(op.handle);
       assertOriginalFormalAuthority(current);
       if(bindWaitUntil!==null&&Date.now()>=bindWaitUntil)
@@ -1574,6 +1885,7 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
     })}); }
   catch(error) {
     const verificationFile=path.join(op.root,`round-${round}.verification.json`);
+    if(consultative)throw error;
     const saved=await maybe(verificationFile)?await readJson(verificationFile):null;
     if(saved?.status!=='inputs-changed'||!same(saved.verification,origin.verification)
       ||!saved.workStateBefore||!saved.workStateAfter||!Array.isArray(saved.checks))throw error;
@@ -1591,6 +1903,7 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
   const final=after.observedByDelivery.get(op.owner.deliveryId);
   if(!final)fail('EVIDENCE_INCOMPLETE','product observation is absent after native recipe');
   if(!same(before.manifest,final.manifest)||!same([...before.identities],[...final.identities])) {
+    if(consultative)fail('EVIDENCE_STALE','preflight work changed');
     const divergenceFile=await preserveNativeDivergence(op,origin,round,recipe.recipe,workState(before),workState(final),
       result.checks,origin.verification.recipeSha256);
     fail('EVIDENCE_STALE',`product changed during native recipe; divergence preserved at ${divergenceFile}`);
@@ -1611,7 +1924,9 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
     if(continuation)observation.binding.continuationSha256=nativeContinuationSha256(continuation);
   }
   const observationFile=path.join(op.root,`round-${round}.observation.json`);
-  await withExecutionPublicationLock(op.workspace,async()=>{
+  if(consultative) {
+    if(!same(await readJson(observationFile),observation))fail('EVIDENCE_STALE','preflight observation differs');
+  } else await withExecutionPublicationLock(op.workspace,async()=>{
     assertOriginalFormalAuthority(await load(op.handle));
     if(await maybe(observationFile)) {
       if(!same(await readJson(observationFile),observation)) fail('OWNER_UNCERTAIN','native recipe observation differs on replay');
@@ -1639,11 +1954,16 @@ export async function verifyNative(originFile,{bindWaitUntil=null}={}) {
 // Local draft-envelope check BEFORE the agent's first concluded response.
 // It neither captures a response nor grants a second conclusion/continuation.
 export async function validateNativeResponse(originFile,rawText) {
+  if(arguments.length!==2)fail('INVALID_ARGUMENTS','only origin and literal are admitted');
+  return preflightNativeResponse(originFile,rawText,null);
+}
+async function preflightNativeResponse(originFile,rawText,designated) {
   // CLI and API callers may use cwd-relative paths; ownership still uses the
   // absolute lexical path, never realpath (symlink aliases remain rejected).
   if(typeof originFile==='string') originFile=path.resolve(originFile);
   const {op,origin,round}=await opFromOrigin(originFile);
   assertOriginalFormalAuthority(op);
+  requireDraft(same(origin.privateDraft??null,designated),'draft transport cannot be switched');
   if(origin.responseVariant!==NATIVE_JUDGMENT_VARIANT)fail('UNSUPPORTED_FORMAT','draft response preflight requires selected native judgment variant');
   if(op.record.runner?.status!=='running'||await maybe(op.record.runner.responseFile))
     fail('OWNER_MISMATCH','captured response is immutable; draft preflight is only before first conclusion');
@@ -1656,7 +1976,7 @@ export async function validateNativeResponse(originFile,rawText) {
   if((await readJson(verificationFile)).format==='stnl-runner-verification-v1')
     fail('LEGACY_VERIFICATION_CONTEXT_UNAVAILABLE','Legacy verification has no context fingerprint. This new draft helper is unavailable; preserve the original proof and use the original same-operation verify/capture flow without claiming context-bound replay. Never delete output or rerun checks.');
   // Existing complete output is replayed, never a new verification execution.
-  const measured=await verifyNative(originFile);
+  const measured=await measureNative(originFile,null,true);
   const requestBytes=(await readOwnedFile(path.join(op.root,`round-${round}.request.json`))).bytes;
   const observation=await readJson(observationFile);
   const projected=projectNativeJudgment({origin,observation,requestBytes,agentId:measured.agentId,
@@ -1729,7 +2049,7 @@ export function settleInterruptedFormalReview(handle,reviewId,{checkpoint=null}=
   return captureNative(handle,null,{checkpoint,[OWNED_INDEPENDENT_REVIEW]:reviewId});
 }
 
-export async function captureNative(handle,toolResultFile,{reviewTriageFile=null,checkpoint=null,[OWNED_INDEPENDENT_REVIEW]:reviewId=null}={}) {
+export async function captureNative(handle,toolResultFile,{reviewTriageFile=null,checkpoint=null,draftReview=null,[OWNED_INDEPENDENT_REVIEW]:reviewId=null}={}) {
   const op=await load(handle);
   const provided=reviewId===null?await readJson(toolResultFile):null;
   if(provided?.independentReview!==undefined)
@@ -1747,6 +2067,8 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
     const tool=reviewId===null?provided:await ownedIndependentReviewTool(now,reviewId);
     if(typeof tool?.agentId!=='string'||tool.status!=='completed'||typeof tool.finalResponse!=='string')
       fail('OWNER_UNCERTAIN','official concluded tool result is required');
+    if(now.binding.privateDraft&&now.record.runner?.status==='uncertain')
+      fail('DRAFT_FENCED','preserve the first terminal after an uncertain draft comparison');
     if(!['running','captured','stale'].includes(now.record.runner?.status)
       ||now.record.runner.agentId!==agent.agentId||(!tool.independentReview&&agent.agentId!==tool.agentId))
       fail('OWNER_MISMATCH','concluded agent differs from bound dispatch');
@@ -1760,8 +2082,12 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
     }
     const responseFile=now.record.runner.responseFile;
     const raw=Buffer.from(tool.finalResponse,'utf8');
+    const fileMode=Boolean(now.binding.privateDraft||now.record.runner.draftSeal);
+    if(fileMode)requireDraft(!reviewId&&!reviewTriage&&!tool.preVerificationContinuation
+      &&now.record.runner.status==='running'&&!await maybe(responseFile),'private terminal already consumed or ineligible','DRAFT_FENCED');
+    else requireDraft(draftReview===null,'literal capture cannot use file review');
     const intent=now.record.formalCaptureIntent??null;
-    const canStage=!auxiliary && now.record.phase==='working' && now.record.runner.status==='running'
+    const canStage=!fileMode && !auxiliary && now.record.phase==='working' && now.record.runner.status==='running'
       && now.record.responseVariant===NATIVE_JUDGMENT_VARIANT && reviewTriage===null
       && !now.record.preVerificationContinuation && !await maybe(divergenceFile);
     if(intent&&!canStage)fail('OWNER_UNCERTAIN','formal capture intent cannot be used in another capture mode');
@@ -1775,9 +2101,11 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
       }
       if(!intent)fail('OWNER_UNCERTAIN','partial native capture exists without bound capture intent; preserve it');
     }
+    if(fileMode)await retainDraftTerminal(now,tool,raw,draftReview);
     const image=await requireA1(now);
     const originBytes=(await readOwnedFile(path.join(now.root,`round-${round}.origin.json`))).bytes;
     const origin=parseCurrentJson(originBytes.toString('utf8'));
+    await draftBinding(now,origin,originBytes);
     if((origin.responseVariant??null)!==(now.record.responseVariant??null))
       fail('OWNER_MISMATCH','native response variant differs from reserved dispatch');
     if(!same(image.activation,origin.admission.reservedActivation))
@@ -1836,7 +2164,7 @@ export async function captureNative(handle,toolResultFile,{reviewTriageFile=null
     const observed=image.observedByDelivery.get(now.owner.deliveryId);
     if(!observed || !same(observed.manifest,observation.after))
       fail('EVIDENCE_STALE','product changed before native conclusion');
-    if(!canStage) {
+    if(!canStage&&!fileMode) {
       await writeNew(responseFile,raw);
       await put(path.join(now.root,`round-${round}.tool-result.json`),tool);
     }
@@ -2424,6 +2752,12 @@ export async function publish(handle,{checkpoint=null,historicalEvidenceFile=nul
     ||op.record.runner?.status!=='captured'||!['working','prepared'].includes(op.record.phase)))
     fail('INVALID_ARGUMENTS','historical evidence recovery requires captured APPLY before publication');
   const historical=historicalEvidenceFile===null?null:await readOwnedFile(path.resolve(historicalEvidenceFile));
+  if(op.binding.privateDraft) {
+    const bytes=(await readOwnedFile(op.record.runner.originFile)).bytes;
+    await draftBinding(op,parseCurrentJson(bytes.toString('utf8')),bytes);
+    requireDraft(op.record.runner.resultStatus==='BLOCKED'||op.record.runner.draftSeal.reviewedVersion,
+      'a favorable capture needs the original reviewed document');
+  }
   const {image,observation,composed}=await capturedComposition(op,{historicalEvidenceBytes:historical?.bytes??null});
   if(historical) {
     const checked=await readOwnedFile(path.resolve(historicalEvidenceFile));
@@ -4139,7 +4473,8 @@ function commandArguments(argv) {
     'reserve-dispatch':[['--handle'],['--response-variant','--terminal']],
     'bind-native':[['--handle','--agent-id'],[]],'verify-native':[['--origin-file'],['--bind-wait-until']],
     'validate-native-response':[['--origin-file','--response-json'],[]],
-    'capture-native':[['--handle','--tool-result-file'],['--review-triage-file']],
+    'validate-native-response-file':[['--origin-file','--response-file'],[]],
+    'capture-native':[['--handle','--tool-result-file'],['--review-triage-file','--draft-review-json']],
     'settle-retained-review':[['--handle','--review-id'],[]],abort:[['--handle'],['--tool-result-file']],
     publish:[['--handle'],['--historical-evidence-file']],cleanup:[['--handle'],[]],resume:[[],['--handle','--agent-probe-file','--spec-path','--slice','--operation']],
     normalize:[[],['--handle','--spec-path','--slice','--expected-activation-id']]};
@@ -4210,7 +4545,9 @@ export async function main(argv=process.argv.slice(2)) {
       result=await verifyNative(flag('--origin-file'),{bindWaitUntil:until===null?null:Number(until)});
     }
     else if(command==='validate-native-response') result=await validateNativeResponse(flag('--origin-file'),flag('--response-json'));
-    else if(command==='capture-native') result=await captureNative(handle,flag('--tool-result-file'),{reviewTriageFile:flag('--review-triage-file')});
+    else if(command==='validate-native-response-file') result=await validateNativeResponseFile(flag('--origin-file'),flag('--response-file'));
+    else if(command==='capture-native') result=await captureNative(handle,flag('--tool-result-file'),{reviewTriageFile:flag('--review-triage-file'),
+      draftReview:flag('--draft-review-json')?parseCurrentJson(flag('--draft-review-json')):null});
     else if(command==='settle-retained-review') result=await settleInterruptedFormalReview(handle,flag('--review-id'));
     else if(command==='normalize' && handle) result=await normalize(handle);
     else if(command==='normalize') result=await normalizeSuccessor({specPath:flag('--spec-path'),
