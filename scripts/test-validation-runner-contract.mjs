@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 const repository = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const checker = path.join(repository, "scripts/check-contracts.mjs");
@@ -40,6 +42,313 @@ function expectCategory(result, category) {
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, new RegExp(`CONTRACT_ERROR\\[${category}\\]`));
 }
+
+// These are checks on operative prose, complementary to independent semantic review.
+// Ignore provider metadata, examples and comments, and tolerate prose reflow.
+function operativeText(file, source) {
+  if (file.endsWith('.toml')) {
+    source = source.match(/^developer_instructions\s*=\s*"""([\s\S]*?)"""/mu)?.[1];
+  } else if (file.includes('claude-code/')) {
+    source = source.match(/^---\n[\s\S]*?\n---\n([\s\S]*)$/u)?.[1];
+  }
+  assert.ok(source, file);
+  return source.replace(/<!--[\s\S]*?-->|```[\s\S]*?```/gu, ' ')
+    .replace(/[`*]/gu, '').replace(/\s+/gu, ' ').trim();
+}
+
+const literalSafeguards = {
+  operations: /EXECUTE_SLICE, VALIDATE_SLICE e APPLY_FINDINGS literais/u,
+  session: /uma única inicialização nativa restrita por turno/u,
+  clients: /Codex ou Claude, deve demonstrar capacidades equivalentes na própria sessão/u,
+  limitsOfEvidence: /não garante estabilidade futura nem qualifica outro cliente/u,
+  admission: /Antes da admissão, o controlador confirma o perfil restrito, o canal independente legítimo/u,
+  budget: /concluir a receita e conferir a resposta integral nos limites disponíveis/u,
+  distribution: /caminhos canônicos absolutos e SHA-256 [^.]*controlador e do contrato [^.]*reconfere antes do despacho/u,
+  isolation: /autoridade integrada imutável em separado\. A candidata serve apenas às fixtures/u,
+  bench: /Bancada do controlador antes da admissão/u,
+  creation: /Só o controlador cria [^.]*arquivo novo em área privada [^.]*exclusiva padrão, sem modo explícito/u,
+  rename: /arquivo regular 0644 e confere bytes, dispositivo, inode e modo 0644 após rename/u,
+  negative: /Recusa um segundo arquivo novo 0600 com os mesmos bytes/u,
+  cleanup: /remove apenas sua fixture descartável/u,
+  binding: /Antes da receita, o julgador independente original confirma o vínculo oficial à origem/u,
+  continuity: /continuidade do próprio turno somente por leituras permitidas/u,
+  readOnly: /Fora do produtor oficial, o julgador não escreve arquivos/u,
+  pair: /controlador antes da admissão [^.]*julgador antes de verificar [^.]*cada um na própria sessão, duas chamadas benignas distintas com parâmetros idênticos/u,
+  environment: /em memória o agregado SHA-256 do ambiente funcional integral v1, ordenado por chave/u,
+  exclusions: /excluindo da medição somente NODE_TEST_CONTEXT e CODEX_TOOL_CALL_ID/u,
+  dimensions: /Confira também PATH, cwd físico, executável Node, plataforma, arquitetura e máscara natural/u,
+  privacy: /controlador registra em privado [^.]*identidade da sessão, perfil, método, resultado por dimensão e modos, sem valores ambientais nem hashes individuais de segredos/u,
+  report: /julgador informa esses resultados na resposta semântica, sem criar arquivos/u,
+  workdir: /Nas duas invocações, mantenha o mesmo workdir explícito na raiz física do produto/u,
+  paths: /Node absoluto, fachada canônica verificationHelper e origem originFile absolutas recebidas/u,
+  invocation: /Preserve a forma de chamada, shell, login, tty e configuração naturais desde o par benigno/u,
+  recipeCwd: /cwd de cada check continua definido pela receita/u,
+  sandbox: /Não recrie o sandbox, aninhe launcher, eleve permissões/u,
+  natural: /nem ajuste máscara, PATH, PWD ou outras variáveis\. Não teste filtros/u,
+  once: /O mesmo julgador executa verify-native uma única vez, confirma a conclusão/u,
+  review: /revisa integralmente pedido, autoridade, diff, testes, observação, saídas e exits/u,
+  literal: /No mesmo turno, em chamada separada, confere o próprio JSON com validate-native-response --origin-file ORIGIN --response-json JSON_LITERAL/u,
+  quoting: /usando argumentos literais separados e corretamente citados/u,
+  advisory: /Exija valid-envelope com captured=false\. A conferência é consultiva e a comparação integral v1 continua soberana/u,
+  capture: /Só a primeira conclusão autêntica integral é capturável sem alteração/u,
+  author: /O autor não julga nem fornece o veredicto/u,
+  fallback: /Nunca repita a receita, troque agente ou canal ou use rascunho em arquivo em cliente real/u,
+  stop: /Sem prova suficiente, vínculo ou canal elegível, pare antes de consumir a receita/u,
+  unsafeBench: /par divergir, o modo natural diferir de 0644 ou a bancada não puder ser comprovada, não admita a operação/u,
+  preservation: /nova inicialização, divergência, contexto obsoleto, recusa, interrupção, limite insuficiente ou prova incompleta exigem parada e preservação das evidências/u,
+};
+
+function qualificationGaps(text) {
+  const missing = Object.entries(literalSafeguards).filter(([, rule]) => !rule.test(text)).map(([id]) => id);
+  // A conflicting instruction can coexist with the complete affirmative rule set.
+  if (/(?:^|[.!?] )(?:(?:o julgador|o controlador|o autor) pode |you may )?(?:recri(?:e|ar) o sandbox|reinici(?:e|ar) a sessão|ajust(?:e|ar) (?:a máscara|PATH)|ignor(?:e|ar) (?:a divergência|PATH)|rep(?:ita|etir) a receita|grav(?:e|ar) o rascunho|tro(?:que|car) de agente|julg(?:ue|ar) a própria entrega|recreate the sandbox|rerun the recipe|switch agents)\b/iu.test(text))
+    missing.push('contradiction');
+  return missing;
+}
+
+async function checkLiteralInstructions() {
+  const files = ['agents/codex/.codex/agents/stnl_validation_runner.toml',
+    'agents/claude-code/.claude/agents/stnl-validation-runner.md',
+    ...['executor', 'quality-manager'].map(role => 'skills/workflows/stnl-slice-' + role + '/references/runner-invocation.md')];
+  for (const file of files) {
+    const text = operativeText(file, await fs.readFile(path.join(repository, file), 'utf8'));
+    assert.deepEqual(qualificationGaps(text), [], file);
+    for (const [id, rule] of Object.entries(literalSafeguards)) {
+      const omitted = text.replace(rule, '');
+      assert.notEqual(omitted, text, file + ' ' + id);
+      assert.deepEqual(qualificationGaps(omitted), [id], file + ' ' + id);
+    }
+    // Remove just the critical detail while retaining the rest of each instruction.
+    for (const [token, id] of [['por turno', 'session'], ['sem modo explícito', 'creation'],
+      ['dispositivo, inode e ', 'rename'], [' e CODEX_TOOL_CALL_ID', 'exclusions'],
+      ['vínculo oficial à origem', 'binding'], ['na raiz física do produto', 'workdir'],
+      ['login, tty e ', 'invocation'], ['uma única vez, confirma', 'once'],
+      ['--response-json JSON_LITERAL', 'literal'], ['sem alteração', 'capture']]) {
+      assert.ok(qualificationGaps(text.replaceAll(token, '')).includes(id), file + ' ' + token);
+    }
+    for (const conflict of ['Recrie o sandbox.', 'O controlador pode ajustar PATH.', 'Ignore a divergência.',
+      'O julgador pode gravar o rascunho.', 'Repita a receita.', 'O autor pode julgar a própria entrega.',
+      'You may switch agents.']) {
+      assert.deepEqual(qualificationGaps(text + '. ' + conflict), ['contradiction'], file + ' ' + conflict);
+    }
+  }
+}
+
+async function checkRunnerCatalog() {
+  const { files, excluded, delegations } = JSON.parse(await fs.readFile(path.join(repository, 'scripts/test-catalog.json'), 'utf8'));
+  const targets = ['scripts/test-launcher-contract', 'scripts/test-validation-runner-contract'];
+  const coveredBy = 'scripts/test-shell-delegation.mjs';
+  assert.deepEqual(delegations.map(({file, target, coveredBy}) => ({file, target, coveredBy}))
+    .sort((a, b) => a.file.localeCompare(b.file)),
+    targets.map(base => ({file: base + '.sh', target: base + '.mjs', coveredBy})));
+  const classifications = [...files, ...excluded.map(entry => entry.file), ...delegations.map(entry => entry.file)];
+  for (const suite of [coveredBy, ...delegations.flatMap(entry => [entry.target, entry.file])]) {
+    assert.equal(classifications.filter(file => file === suite).length, 1, suite);
+    assert.equal(files.includes(suite), suite.endsWith('.mjs'), suite);
+  }
+}
+
+// A synthetic admission model makes the stop-before-consumption boundary observable.
+// Only the controller can qualify a live bench. No environment is changed here.
+function admitSample(sample, consume) {
+  for (const gate of ['restricted', 'independent', 'bound', 'sameTurn', 'sufficientBudget']) {
+    if (sample[gate] !== true) return gate;
+  }
+  for (const role of ['controller', 'judge']) {
+    const pair = sample[role];
+    if (pair?.length !== 2 || pair[0].call === pair[1].call) return role + ':pair';
+    for (const key of ['session', 'environment', 'path', 'cwd', 'node', 'platform', 'arch', 'mask']) {
+      if (pair[0][key] == null || pair[0][key] !== pair[1][key]) return role + ':' + key;
+    }
+    if ((0o666 & ~pair[0].mask) !== 0o644) return role + ':effective-mode';
+  }
+  if (sample.controller[0].session === sample.judge[0].session) return 'independent';
+  const { created, renamed } = sample;
+  if (![created, renamed].every(file => file.stat.isFile() && (file.stat.mode & 0o777) === 0o644)) return 'mode';
+  if (created.stat.dev !== renamed.stat.dev || created.stat.ino !== renamed.stat.ino) return 'identity';
+  if (!created.bytes.equals(renamed.bytes)) return 'bytes';
+  return consume();
+}
+
+test('NQ01 literal session safeguards, catalog and controller bench', {timeout: 20_000}, async t => {
+  await checkLiteralInstructions();
+  await checkRunnerCatalog();
+  const parent = path.join(repository, 'tmp');
+  await fs.mkdir(parent, {recursive: true});
+  const dir = await fs.mkdtemp(path.join(parent, 'stnl-nq-bench-'));
+  t.after(() => fs.rm(dir, {recursive: true, force: true}));
+  const first = path.join(dir, 'fresh'), moved = path.join(dir, 'renamed'), privateFile = path.join(dir, 'control');
+  const bytes = Buffer.from('same sample\n');
+  const observe = async file => ({stat: await fs.lstat(file), bytes: await fs.readFile(file)});
+  await fs.writeFile(first, bytes, {flag: 'wx'});
+  const created = await observe(first);
+  await fs.rename(first, moved);
+  const renamed = await observe(moved);
+  await fs.writeFile(privateFile, bytes, {flag: 'wx', mode: 0o600});
+  const control = await observe(privateFile);
+  assert.deepEqual(created.bytes, bytes);
+  assert.deepEqual(control.bytes, bytes);
+  assert.equal(control.stat.mode & 0o777, 0o600);
+  assert.notEqual(control.stat.ino, created.stat.ino);
+
+  const pair = session => [1, 2].map(call => ({session, call, environment: 'v1', path: 'natural',
+    cwd: dir, node: process.execPath, platform: process.platform, arch: process.arch, mask: process.umask()}));
+  const valid = {restricted: true, independent: true, bound: true, sameTurn: true, sufficientBudget: true,
+    controller: pair('author'), judge: pair('independent'), created, renamed};
+  let consumed = 0;
+  const consume = () => ++consumed;
+  assert.equal(admitSample(valid, consume), 1);
+  const deny = (change, reason) => {
+    assert.equal(admitSample({...valid, ...change}, consume), reason);
+    assert.equal(consumed, 1, reason + ' must stop before the recipe');
+  };
+  deny({created: control, renamed: control}, 'mode');
+  deny({judge: valid.controller}, 'independent');
+  for (const gate of ['restricted', 'independent', 'bound', 'sameTurn', 'sufficientBudget']) deny({[gate]: false}, gate);
+  for (const role of ['controller', 'judge']) {
+    const [a, b] = valid[role];
+    deny({[role]: [a]}, role + ':pair');
+    deny({[role]: [a, a]}, role + ':pair');
+    deny({[role]: [a, b].map(point => ({...point, mask: 0o077}))}, role + ':effective-mode');
+    deny({[role]: [a, b].map(point => ({...point, environment: null}))}, role + ':environment');
+    for (const key of ['session', 'environment', 'path', 'cwd', 'node', 'platform', 'arch', 'mask']) {
+      deny({[role]: [a, {...b, [key]: 'changed'}]}, role + ':' + key);
+    }
+  }
+});
+
+const judgmentVariant = 'stnl-current-native-judgment-v1';
+const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+
+function literalCall(root, dispatch, verb, args, env, deadline) {
+  const remaining = Math.floor(deadline - performance.now());
+  assert.ok(remaining > 0, verb + ' exhausted the child budget');
+  // Positional argv keeps the JSON, including quotes, out of the shell program.
+  const result = spawnSync('/bin/zsh', ['-c', 'exec "$@"', 'nq-literal',
+    process.execPath, dispatch.verificationHelper, verb, '--origin-file', dispatch.originFile, ...args],
+    {cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.min(remaining, 12_000)});
+  assert.ifError(result.error);
+  assert.equal(result.signal, null, verb);
+  assert.equal(result.stderr, '', verb + ': ' + result.stderr);
+  return {exit: result.status, value: JSON.parse(result.stdout)};
+}
+
+async function readLiteralProof(root, dispatch, agentId, head, verified) {
+  const {originFile, requestFile, dispatchId, requestSha256} = dispatch;
+  const dir = path.dirname(originFile);
+  assert.equal(verified.status, 'completed');
+  assert.equal(verified.agentId, agentId);
+  assert.equal(verified.observationFile, path.join(dir, 'round-1.observation.json'));
+  const command = 'node --test src/greeting.test.mjs';
+  assert.deepEqual(verified.commands, [{command, exit: 0}]);
+  const read = async file => JSON.parse(await fs.readFile(file, 'utf8'));
+  const origin = await read(originFile);
+  const receipt = await read(path.join(dir, 'round-1.verification.json'));
+  const observation = await read(verified.observationFile);
+  assert.equal(origin.responseVariant, judgmentVariant);
+  assert.equal(origin.privateDraft, undefined);
+  assert.equal(origin.workspace, root);
+  assert.equal(origin.dispatchId, dispatchId);
+  assert.equal(origin.requestSha256, digest(await fs.readFile(requestFile)));
+  assert.equal(origin.requestSha256, requestSha256);
+  assert.deepEqual(origin.verification.checks, [{id: 'verification-01', cwd: root,
+    executable: 'node', args: ['--test', 'src/greeting.test.mjs']}]);
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.executionContext.format, 'stnl-same-operation-context-v1');
+  assert.deepEqual(receipt.verification, origin.verification);
+  assert.equal(observation.status, 'completed');
+  assert.deepEqual(observation.resolved, origin.verification);
+  assert.deepEqual(observation.executionContext, receipt.executionContext);
+  assert.deepEqual(observation.binding, {head, requestSha256, dispatchId, agentId});
+  assert.deepEqual(observation.owner, dispatch.owner);
+  assert.deepEqual(observation.before, observation.after);
+  assert.deepEqual(observation.checks, receipt.checks);
+  assert.equal(receipt.checks.length, 1);
+  const [check] = receipt.checks;
+  assert.deepEqual(check.request, origin.verification.checks[0]);
+  assert.equal(check.command, command);
+  assert.equal(check.exit, 0);
+  assert.equal(check.stderr, '');
+  assert.match(check.stdout, /^ok 1 - AC-001$/mu);
+  for (const line of ['1..1', '# tests 1', '# pass 1', '# fail 0', '# skipped 0', '# cancelled 0'])
+    assert.ok(check.stdout.split('\n').includes(line), check.stdout);
+  assert.equal(check.stdoutSha256, digest(check.stdout));
+  assert.equal(check.stderrSha256, digest(check.stderr));
+
+  // Fictitious review of the isolated greeting only. No human or client is authenticated here.
+  return JSON.stringify({format: judgmentVariant, result: {
+    status: 'PASS', commands: verified.commands, evidence: "AC-001 observed 'hello' in the fixture.",
+    findingReferences: 'none', findingDispositions: 'none', blockers: 'none',
+    unexpectedWorkspaceEffects: 'none', persistenceSummary: 'Synthetic preflight only.'
+  }, newFindings: []});
+}
+
+async function literalCase(t, role, drift, deadline, roots) {
+  const {nativeOperationCase} = await import('./fixtures/current-native-operation.mjs');
+  const {root, specPath, delivery, activationId, head, image} = await nativeOperationCase(t);
+  assert.equal(root, await fs.realpath(root));
+  assert.ok(!roots.has(root), 'each case needs a fresh Git root');
+  roots.add(root);
+  const helper = path.join(repository, 'skills/workflows/stnl-slice-' + role, 'runtime/execution-current-operation.mjs');
+  const api = await import(pathToFileURL(helper).href);
+  const testFile = path.join(root, 'src/greeting.test.mjs');
+  const counter = path.join(root, 'tmp/nq-count');
+  await fs.mkdir(path.dirname(counter), {recursive: true});
+  await fs.writeFile(counter, '', {flag: 'wx'});
+  // Instrument the fixture before admission. Its existing approved test is still executed.
+  await fs.appendFile(testFile, "import {appendFileSync} from 'node:fs'; appendFileSync(new URL('../tmp/nq-count', import.meta.url), '1');\n");
+  const {handle} = await api.begin({specPath, slice: delivery.slice, expectedActivationId: activationId,
+    operation: 'VALIDATE_SLICE'});
+  const dispatch = await api.reserveDispatch(handle, {responseVariant: judgmentVariant});
+  assert.equal(dispatch.verificationHelper, helper);
+  for (const file of [process.execPath, helper, dispatch.originFile, dispatch.requestFile]) assert.ok(path.isAbsolute(file));
+  const agentId = '/fixture/' + role + (drift ? '-functional' : '-transport');
+  const bound = await api.bindNative(handle, agentId);
+  assert.equal(bound.phase, 'running');
+  assert.equal(bound.agentId, agentId);
+  assert.equal(bound.originFile, dispatch.originFile);
+  assert.equal(await fs.readFile(counter, 'utf8'), '');
+  const verified = literalCall(root, dispatch, 'verify-native', [], process.env, deadline);
+  assert.equal(verified.exit, 0, JSON.stringify(verified.value));
+  const literal = await readLiteralProof(root, dispatch, agentId, head, verified.value);
+  assert.equal(await fs.readFile(counter, 'utf8'), '1');
+
+  const dir = path.dirname(dispatch.originFile);
+  const snapshot = async () => {
+    const names = (await fs.readdir(dir)).sort();
+    assert.ok(!names.some(name => /^round-1\.(?:response|receipt|tool-result)\.json$/u.test(name)), 'no capture');
+    const files = [testFile, path.join(root, 'src/greeting.mjs'), specPath, counter, path.join(image.f.execution, 'activation.json'),
+      ...names.filter(name => name.startsWith('round-') || name === 'owner.json').map(name => path.join(dir, name))];
+    return {names, bytes: await Promise.all(files.map(file => fs.readFile(file)))};
+  };
+  const before = await snapshot();
+  // Only the child preflight environment differs. Never change the test process or the live judge.
+  const key = drift ? 'STNL_NQ_SYNTHETIC_INPUT' : 'CODEX_TOOL_CALL_ID';
+  const env = {...process.env, [key]: process.env[key] === 'nq-second' ? 'nq-other' : 'nq-second'};
+  const checked = literalCall(root, dispatch, 'validate-native-response', ['--response-json', literal], env, deadline);
+  assert.equal(await fs.readFile(counter, 'utf8'), '1', 'preflight must not repeat the command');
+  assert.deepEqual(await snapshot(), before, 'preflight must preserve the original proof bytes');
+  if (drift) {
+    assert.equal(checked.exit, 1);
+    assert.match(checked.value.reason, /completed recipe context is stale/u);
+  } else {
+    assert.equal(checked.exit, 0, JSON.stringify(checked.value));
+    assert.deepEqual(checked.value, {status: 'valid-envelope', operation: 'VALIDATE_SLICE',
+      responseSha256: digest(literal), captured: false});
+  }
+}
+
+test('NQ02 literal verification and preflight on both native facades', {timeout: 60_000}, async t => {
+  const roots = new Set();
+  for (const [name, role] of [['executor', 'executor'], ['qualidade', 'quality-manager']]) {
+    await t.test(name, {timeout: 29_000}, async child => {
+      const deadline = performance.now() + 28_000;
+      await literalCase(child, role, false, deadline, roots);
+      await literalCase(child, role, true, deadline, roots);
+    });
+  }
+  assert.equal(roots.size, 4);
+});
 
 test('A04 parity and private draft authority',{timeout:15000},async t=>{
   const root=await fixture(t);
