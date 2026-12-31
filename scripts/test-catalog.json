@@ -104,6 +104,7 @@
     "scripts/test-python-sql-campaign.mjs",
     "scripts/test-python-sql-native-replay.mjs",
     "scripts/test-repository-contract.mjs",
+    "scripts/test-resume-draft-continuity.mjs",
     "scripts/test-runbook-completed.mjs",
     "scripts/test-runbook-contracts.mjs",
     "scripts/test-runbook-presentation.mjs",

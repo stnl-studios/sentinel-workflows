@@ -777,6 +777,7 @@ async function approvePreparationDraftLocked(options){
  const captured=await assertDraftCapture(options);
  if(options.approvedCaptureSha256!==captured.captureSha256)fail('User approved a different capture');
  const file=await approvalPath(options),bytes=json({format:'stnl-user-draft-approval-v1',captureSha256:captured.captureSha256});
+ if(captured.executionDraftRoot&&!equal(captured,await assertDraftCapture(options)))fail('Initial capture changed before approval');
  if(captured.resumeDecisionSha256){
   await finishLinkedDraftBinding(file);
   if(await lstatMaybe(file)){
@@ -789,6 +790,13 @@ async function assertDraftCapture(options,limits){
  const owned=await assertPreparationCandidate(options.candidateExecutionRoot,options.specPath,{...options,limits});
  const binding=await draftBinding(owned,{limits}),bytes=(await readPreviewFile(await capturePath({...options,limits}),limits)).bytes,snapshot=parseStrictJson(bytes.toString('utf8'));
  if(!equal(Object.keys(snapshot).sort(),['format','draftRoot','draftIdentity','candidateExecutionRoot','specPath','requirementsAuthority','artifacts',...(canonicalLayout(binding.layout)?['layout','sourceArtifacts',...(binding.rollbackPredecessor?['rollbackPredecessor']:[]),...(binding.resumeDecisionSha256?['resumeDecisionSha256']:[])]:[])].sort())||snapshot.resumeDecisionSha256!==binding.resumeDecisionSha256||!equal(snapshot.rollbackPredecessor,binding.rollbackPredecessor)||snapshot.format!=='stnl-draft-capture-v1'||snapshot.layout!==binding.layout||!equal(snapshot.draftIdentity,binding.draftIdentity)||snapshot.candidateExecutionRoot!==owned.root||snapshot.draftRoot!==binding.draftRoot||snapshot.specPath!==owned.marker.specPath)fail('Capture allocation differs');
+ // The directory and the authored bytes survive a documentary RESUME.
+ // Their identity alone cannot confer credit under a different authority.
+ if(binding.layout===executionLayout&&owned.marker.operation==='PLAN'&&owned.workspace.kind==='lifecycle'){
+  const current=await inspectCurrentDocumentaryAuthority(owned.marker.specPath,limits,options.filesystemContext);
+  if(current.documentStatus!=='ready'||current.requirementsAuthority!==snapshot.requirementsAuthority)
+   fail('Initial capture no longer matches the current ready requirements authority; revise the registered draft');
+ }
  const expected=JSON.stringify(snapshot.artifacts);
  const authored=await editableArtifacts(binding,limits);
  const sourceMatches=canonicalLayout(binding.layout)?equal(snapshot.sourceArtifacts,sourceManifest(authored)):expected===JSON.stringify(manifest(authored));
@@ -815,6 +823,7 @@ export async function assertPreparationDraftApproval(options,{required=false}={}
  const captured=await assertDraftCapture(options);let approval;
  try{approval=await read(await approvalPath(options));}catch{fail('Explicit user approval is absent');}
  if(!equal(Object.keys(approval).sort(),['format','captureSha256'].sort())||approval.format!=='stnl-user-draft-approval-v1'||approval.captureSha256!==captured.captureSha256)fail('User approval is stale');
+ if(captured.executionDraftRoot&&!equal(captured,await assertDraftCapture(options)))fail('Initial capture changed during approval inspection');
  return captured;
 }
 // Resolve the owned paths before the staged candidate can move. The publisher
