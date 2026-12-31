@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {isDeepStrictEqual} from 'node:util';
 import {unicodeCaseFold} from './unicode-casefold.mjs';
-import {validateCurrentActivation,currentOperationBindingSha256,validateCurrentAbortDisposition} from './execution-current.mjs';
+import {validateCurrentImage,validateCurrentActivation,validateCurrentContinuity,currentOperationBindingSha256,validateCurrentAbortDisposition} from './execution-current.mjs';
 
 const digest = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 const equal = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -760,90 +760,231 @@ function closeArchivePath(roots,transactionId){
   if(!/^[0-9a-f]{32}$/u.test(transactionId??''))fail('invalid historical archive transaction');
   return path.join(roots.leaseParent,roots.specKey+'.close-history-'+transactionId+'.json');
 }
-// Inert, byte-exact final execution image. The archive binding authenticates
-// these bytes during retirement/recovery; this never grants a new live PASS.
-function validateCloseExecutionSnapshot(snapshot){
+// A path is only a candidate for the exception. It must still be admitted by
+// the original activation, preparation, continuity and evidence object graph.
+const evidenceFile=/^evidence\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.json$/u;
+const archiveHash=/^sha256:[a-f0-9]{64}$/u;
+const archiveUuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+function sourceCost(size,evidence=false){
+  if(!Number.isSafeInteger(size)||size<0||Object.is(size,-0)
+    ||size>(evidence?MAX_CLOSE_ARCHIVE_BYTES:MAX_CLOSE_ARCHIVE_SOURCE_BYTES))
+    fail('historical archive source size exceeds bounded size or is invalid');
+  return 4*Math.ceil(size/3);
+}
+function encodedLength(text,evidence=false){
+  if(typeof text!=='string'||text.length%4||text.length>MAX_CLOSE_ARCHIVE_BYTES)
+    fail('historical archive invalid base64 length');
+  const pad=text.endsWith('==')?2:text.endsWith('=')?1:0;
+  const length=text.length/4*3-pad;
+  sourceCost(length,evidence);
+  // Check both alphabet and unused bits without allocating a decoded copy.
+  const first=text.indexOf('='),tail=text[text.length-pad-1];
+  if(/[^a-zA-Z0-9+/=]/u.test(text)||first!==(pad?text.length-pad:-1)
+    ||pad===2&&!/[AQgw]/u.test(tail)||pad===1&&!/[AEIMQUYcgkosw048]/u.test(tail))
+    fail('historical archive noncanonical base64');
+  return length;
+}
+function executionRows(snapshot,field){
   closed(snapshot,['requirementsAuthority','activationId','files'],'historical execution snapshot');
-  if(!/^sha256:[a-f0-9]{64}$/u.test(snapshot.requirementsAuthority??'')
-    ||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(snapshot.activationId??''))
+  if(typeof snapshot.requirementsAuthority!=='string'||!archiveHash.test(snapshot.requirementsAuthority)
+    ||typeof snapshot.activationId!=='string'||!archiveUuid.test(snapshot.activationId))
     fail('historical execution authority invalid');
   if(!Array.isArray(snapshot.files)||!snapshot.files.length||snapshot.files.length>10000)
     fail('historical execution snapshot files invalid');
-  const files=new Map();let previous='';
-  for(const row of snapshot.files){
-    closed(row,['path','sha256','bytesBase64'],'historical execution file');
+  let previous='';
+  return snapshot.files.map(row=>{
+    closed(row,['path','sha256',field],'historical execution file');
     if(typeof row.path!=='string'||!row.path||row.path.includes('\\')||row.path.includes('\0')
-      ||row.path.startsWith('/')||row.path.split('/').some(part=>!part||part==='.'||part==='..')
-      ||row.path<=previous||typeof row.bytesBase64!=='string')fail('historical execution paths invalid');
+      ||path.win32.isAbsolute(row.path)||row.path.split('/').some(part=>!part||part==='.'||part==='..')
+      ||row.path<=previous)fail('historical execution paths invalid');
     previous=row.path;
-    const bytes=Buffer.from(row.bytesBase64,'base64');
-    if(bytes.length>MAX_CLOSE_ARCHIVE_SOURCE_BYTES||bytes.toString('base64')!==row.bytesBase64
-      ||digest(bytes)!==row.sha256)fail('historical execution bytes differ');
-    files.set(row.path,bytes);
-  }
-  if(!files.has('activation.json'))fail('historical execution activation absent');
-  const activation=parseStrictJson(files.get('activation.json').toString('utf8'));
-  if(activation.activationId!==snapshot.activationId||activation.requirementsAuthority!==snapshot.requirementsAuthority
-    ||activation.activeAttempt!==null||!Array.isArray(activation.artifacts)
-    ||activation.artifacts.length!==files.size-1||new Set(activation.artifacts.map(row=>row.path)).size!==activation.artifacts.length
-    ||activation.artifacts.some(row=>row.path==='activation.json'||!files.has(row.path)||digest(files.get(row.path))!==row.sha256))
-    fail('historical execution manifest differs');
-  return snapshot;
+    if(typeof row.sha256!=='string'||!archiveHash.test(row.sha256))fail('historical execution bytes differ');
+    const candidate=evidenceFile.test(row.path);
+    let size;
+    if(field==='bytesBase64')size=encodedLength(row.bytesBase64,candidate);
+    else if(field==='bytes'){
+      if(!(row.bytes instanceof Uint8Array))fail('historical execution bytes absent');
+      size=row.bytes.byteLength;
+    }else size=row.size;
+    sourceCost(size,candidate);
+    return {path:row.path,sha256:row.sha256,size};
+  });
 }
-export async function verifyLifecycleCloseArchive(roots,transactionId,binding,inventory){
-  if(binding===undefined)return null;
+function executionMetadata(snapshot,field){
+  return snapshot===null?null:{...snapshot,files:executionRows(snapshot,field)};
+}
+function archiveEnvelope(roots,transactionId,names,inventory,snapshot){
+  return {format:'stnl-close-history-v1',specRoot:roots.specRoot,executionRoot:roots.executionRoot,
+    transactionId,materialRootIdentity:roots.materialRootIdentity,names,
+    entries:inventory.map(role=>({role,bytesBase64:role.kind==='directory'?null:''})),
+    ...(snapshot===null?{}:{executionSnapshot:{...snapshot,files:snapshot.files.map(({path,sha256})=>({path,sha256,bytesBase64:''}))}})};
+}
+// Pure preflight. Sizes are decoded bytes, in inventory order (null for a
+// directory). This calculation alone authorizes neither a role nor a write.
+export function measureLifecycleCloseArchive(roots,transactionId,names,inventory,sizes,snapshot=null){
+  validateLifecycleRetirementManifest(inventory);
+  if(!Array.isArray(sizes)||sizes.length!==inventory.length||!Array.isArray(names)||names.length>1024
+    ||names.some(name=>typeof name!=='string'||!archiveUuid.test(name))||new Set(names).size!==names.length)
+    fail('historical archive inventory or owners invalid');
+  const identities=new Set(),paths=new Set();
+  for(const role of inventory){
+    const id=role.identity.dev+'/'+role.identity.ino;
+    const key=unicodeCaseFold(role.path.normalize('NFD'));
+    if(identities.has(id)||paths.has(key))fail('historical archive aliased source');
+    identities.add(id);paths.add(key);
+  }
+  const metadata=executionMetadata(snapshot,'size');
+  const empty=archiveEnvelope(roots,transactionId,names,inventory,metadata);
+  let total=Buffer.byteLength(JSON.stringify(empty))+1;
+  function charge(amount){
+    if(amount>MAX_CLOSE_ARCHIVE_BYTES-total)fail('historical archive exceeds bounded size');
+    total+=amount;
+  }
+  charge(0);
+  for(const [index,role] of inventory.entries()){
+    if(role.kind==='file')charge(sourceCost(sizes[index]));
+    else if(role.kind!=='directory'||sizes[index]!==null)fail('historical archive refuses links or special files');
+  }
+  for(const row of metadata?.files??[])charge(sourceCost(row.size,evidenceFile.test(row.path)));
+  return total;
+}
+function decodeArchiveJson(bytes){
+  return parseStrictJson(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes));
+}
+function authenticateExecution(snapshot,disposition){
+  const rows=new Map(snapshot.files.map(row=>[row.path,row]));
+  const read=name=>{
+    const row=rows.get(name);
+    if(!row)fail('historical execution manifest missing '+name);
+    const bytes=row.bytes??Buffer.from(row.bytesBase64,'base64');
+    if(digest(bytes)!==row.sha256)fail('historical execution bytes differ');
+    return bytes;
+  };
+  // Reject an unrelated large encoded payload before expanding it. Check
+  // the small original control files first, then prove the full raw image.
+  const activationBytes=read('activation.json');
+  const original=validateCurrentActivation(decodeArchiveJson(activationBytes));
+  if(original.activeAttempt!==null||original.activationId!==snapshot.activationId
+    ||original.requirementsAuthority!==snapshot.requirementsAuthority
+    ||original.artifacts.length!==rows.size-1
+    ||original.artifacts.some(item=>rows.get(item.path)?.sha256!==item.sha256))
+    fail('historical execution manifest differs');
+  const book=read('continuity.json');
+  const continuity=validateCurrentContinuity(decodeArchiveJson(book));
+  const deliveries=[...continuity.deliveries,...continuity.completed];
+  const evidence=new Set();
+  for(const delivery of deliveries){
+    const name='evidence/'+delivery.deliveryId+'.json';
+    if(delivery.validation!=='current'||delivery.evidence?.path!==name
+      ||delivery.evidence.sha256!==rows.get(name)?.sha256||evidence.has(name))
+      fail('historical execution lacks unique current delivery evidence');
+    evidence.add(name);
+  }
+  if(!evidence.size)fail('historical execution lacks deliveries');
+  const files=new Map([['continuity.json',book]]);
+  for(const name of rows.keys()){
+    if(name==='activation.json'||files.has(name))continue;
+    if(evidenceFile.test(name)&&!evidence.has(name))fail('historical execution has unbound evidence');
+    files.set(name,read(name));
+  }
+  // Pure image validation rejects duplicate keys/roles, aliases, stale hashes,
+  // missing and orphaned objects and mismatched delivery/authority bindings.
+  const {activation}=validateCurrentImage({activationBytes,files});
+  if(disposition!==undefined&&(disposition.kind!=='discard-current-complete'
+    ||disposition.activationId!==activation.activationId||disposition.requirementsAuthority!==activation.requirementsAuthority
+    ||disposition.artifactManifestSha256!==digest(JSON.stringify(activation.artifacts))))
+    fail('historical execution disposition differs');
+}
+async function readBoundArchive(roots,transactionId,binding){
   validateCloseArchiveBinding(binding);
   if(binding.path!==closeArchivePath(roots,transactionId)||binding.identity.dev!==roots.leaseParentIdentity.dev)fail('historical archive has foreign context');
   const read=await readFileWithLinks(binding.path,[1],binding.size);
   if(!equal(read.identity,binding.identity)||digest(read.bytes)!==binding.sha256||read.bytes.length!==binding.size||read.mode!==0o600)fail('historical archive identity or bytes changed');
-  const value=parseStrictJson(read.bytes.toString('utf8'));
-  closed(value,['format','specRoot','executionRoot','transactionId','materialRootIdentity','names','entries',...(Object.hasOwn(value,'executionSnapshot')?['executionSnapshot']:[])],'historical archive');
-  if(value.executionSnapshot!==undefined)validateCloseExecutionSnapshot(value.executionSnapshot);
-  else if(!binding.names.length)fail('historical archive lacks preserved execution or owners');
-  if(value.format!=='stnl-close-history-v1'||value.specRoot!==roots.specRoot||value.executionRoot!==roots.executionRoot
-    ||value.transactionId!==transactionId||!equal(value.names,binding.names)
-    ||!isDeepStrictEqual(value.materialRootIdentity,roots.materialRootIdentity??value.materialRootIdentity))fail('historical archive source context changed');
-  const expected=inventory;
-  if(!Array.isArray(value.entries)||value.entries.length!==expected.length)fail('historical archive inventory differs');
-  for(let index=0;index<expected.length;index++){
-    const entry=value.entries[index],row=expected[index];closed(entry,['role','bytesBase64'],'historical archive entry');
-    if(!isDeepStrictEqual(entry.role,row)||row.identity.dev!==binding.identity.dev)fail('historical archive source role differs');
-    if(row.kind==='directory'){if(entry.bytesBase64!==null)fail('historical archive directory payload differs');}
-    else if(row.kind==='file'){
-      if(typeof entry.bytesBase64!=='string')fail('historical archive file payload absent');
-      const bytes=Buffer.from(entry.bytesBase64,'base64');
-      if(bytes.length>MAX_CLOSE_ARCHIVE_SOURCE_BYTES||bytes.toString('base64')!==entry.bytesBase64||digest(bytes)!==row.sha256)fail('historical archive source bytes differ');
-    }else fail('historical archive refuses links or special files');
-  }
-  for(const name of binding.names){
+  return read.bytes;
+}
+function validateArchiveOwners(value,roots){
+  for(const name of value.names){
     const row=value.entries.find(entry=>entry.role.path===name+'/owner.json');
-    if(!row)fail('historical archive lacks owner');
-    const record=parseStrictJson(Buffer.from(row.bytesBase64,'base64').toString('utf8'));
+    if(row?.role.kind!=='file')fail('historical archive lacks owner');
+    const record=decodeArchiveJson(Buffer.from(row.bytesBase64,'base64'));
     validateCurrentOperationRetirementRecord(record);
     if(record.phase!=='committed'||record.binding.operationId!==name||record.binding.specKey!==roots.specKey
       ||record.binding.logicalSpecRoot!==roots.specRoot||record.binding.logicalExecutionRoot!==roots.executionRoot
       ||!isDeepStrictEqual(record.binding.namespaceIdentity,value.materialRootIdentity))fail('historical archive owner association differs');
   }
+}
+export async function verifyLifecycleCloseArchive(roots,transactionId,binding,inventory,disposition){
+  if(binding===undefined)return null;
+  const bytes=await readBoundArchive(roots,transactionId,binding);
+  const value=decodeArchiveJson(bytes);
+  const hasImage=Object.hasOwn(value,'executionSnapshot');
+  closed(value,['format','specRoot','executionRoot','transactionId','materialRootIdentity','names','entries',...(hasImage?['executionSnapshot']:[])],'historical archive');
+  if(value.format!=='stnl-close-history-v1'||value.specRoot!==roots.specRoot||value.executionRoot!==roots.executionRoot
+    ||value.transactionId!==transactionId||!equal(value.names,binding.names)||!hasPhysicalIdentity(value.materialRootIdentity)
+    ||!isDeepStrictEqual(value.materialRootIdentity,roots.materialRootIdentity??value.materialRootIdentity))fail('historical archive source context changed');
+  if(!hasImage&&!binding.names.length)fail('historical archive lacks preserved execution or owners');
+  if(!Array.isArray(value.entries)||value.entries.length!==inventory.length)fail('historical archive inventory differs');
+  const sizes=value.entries.map((entry,index)=>{
+    closed(entry,['role','bytesBase64'],'historical archive entry');
+    if(!isDeepStrictEqual(entry.role,inventory[index])||entry.role.identity.dev!==binding.identity.dev)fail('historical archive source role differs');
+    if(entry.role.kind!=='directory')return encodedLength(entry.bytesBase64);
+    if(entry.bytesBase64!==null)fail('historical archive directory payload differs');
+    return null;
+  });
+  const metadata=hasImage?executionMetadata(value.executionSnapshot,'bytesBase64'):null;
+  const projected=measureLifecycleCloseArchive(value,transactionId,value.names,inventory,sizes,metadata);
+  if(projected!==bytes.length||bytes.at(-1)!==10)fail('historical archive serialized size differs');
+  if(hasImage)authenticateExecution(value.executionSnapshot,disposition);
+  for(const {role,bytesBase64} of value.entries){
+    if(role.kind==='file'&&digest(Buffer.from(bytesBase64,'base64'))!==role.sha256)fail('historical archive source bytes differ');
+  }
+  validateArchiveOwners(value,roots);
   return value;
 }
-export async function createLifecycleCloseArchive(roots,transactionId,names,inventory,executionSnapshot=null){
-  if(executionSnapshot!==null)validateCloseExecutionSnapshot(executionSnapshot);
-  const entries=[];let total=0;
+async function measureMaterial(roots,inventory){
+  validateLifecycleRetirementManifest(inventory);
+  const sizes=[];
   for(const role of inventory){
-    let bytesBase64=null;
-    if(role.kind==='file'){
-      const read=await readFileWithLinks(path.join(roots.materialRoot,role.path),[1],MAX_CLOSE_ARCHIVE_SOURCE_BYTES);
-      if(!isDeepStrictEqual(read.identity,role.identity)||read.mode!==role.mode||digest(read.bytes)!==role.sha256)fail('historical archive source changed');
-      bytesBase64=read.bytes.toString('base64');total+=bytesBase64.length;
-      if(total>MAX_CLOSE_ARCHIVE_BYTES)fail('historical archive exceeds bounded size');
-    }else if(role.kind!=='directory')fail('historical archive refuses links or special files');
-    entries.push({role,bytesBase64});
+    const file=path.join(roots.materialRoot,role.path);
+    await ancestry(file);
+    const observed=await fs.lstat(file,{bigint:true});
+    if(!isDeepStrictEqual(identity(observed),role.identity)||Number(observed.mode&0o777n)!==role.mode
+      ||role.identity.dev!==roots.leaseParentIdentity.dev)fail('historical archive source changed');
+    if(role.kind==='directory'&&observed.isDirectory())sizes.push(null);
+    else if(role.kind==='file'&&observed.isFile()&&observed.nlink===1n){
+      const size=Number(observed.size);sourceCost(size);sizes.push(size);
+    }else fail('historical archive refuses links or special files');
   }
-  const bytes=Buffer.from(JSON.stringify({format:'stnl-close-history-v1',specRoot:roots.specRoot,executionRoot:roots.executionRoot,
-    transactionId,materialRootIdentity:roots.materialRootIdentity,names,entries,
-    ...(executionSnapshot===null?{}:{executionSnapshot})})+'\n');
-  if(bytes.length>MAX_CLOSE_ARCHIVE_BYTES)fail('historical archive exceeds bounded size');
-  const file=closeArchivePath(roots,transactionId);await ancestry(file);
+  return sizes;
+}
+export async function createLifecycleCloseArchive(roots,transactionId,names,inventory,executionSnapshot=null,disposition){
+  const raw=executionSnapshot?.files?.[0]?.bytes!==undefined;
+  const metadata=executionMetadata(executionSnapshot,raw?'bytes':'bytesBase64');
+  const file=closeArchivePath(roots,transactionId);
+  if(!hasPhysicalIdentity(roots.materialRootIdentity))fail('historical archive material root absent');
+  if(!metadata&&!names.length)fail('historical archive lacks preserved execution or owners');
+  const sizes=await measureMaterial(roots,inventory);
+  const projected=measureLifecycleCloseArchive(roots,transactionId,names,inventory,sizes,metadata);
+  if(metadata)authenticateExecution(executionSnapshot,disposition);
+  const value=archiveEnvelope(roots,transactionId,names,inventory,metadata);
+  for(const [index,entry] of value.entries.entries()){
+    const {role}=entry;
+    if(role.kind==='directory')continue;
+    const read=await readFileWithLinks(path.join(roots.materialRoot,role.path),[1],sizes[index]);
+    if(!isDeepStrictEqual(read.identity,role.identity)||read.mode!==role.mode||read.bytes.length!==sizes[index]
+      ||digest(read.bytes)!==role.sha256)fail('historical archive source changed');
+    entry.bytesBase64=read.bytes.toString('base64');
+  }
+  validateArchiveOwners(value,roots);
+  if(metadata)for(const [index,row] of executionSnapshot.files.entries()){
+    const output=value.executionSnapshot.files[index];
+    const bytes=raw?Buffer.from(row.bytes.buffer,row.bytes.byteOffset,row.bytes.byteLength):Buffer.from(row.bytesBase64,'base64');
+    if(bytes.length!==metadata.files[index].size||digest(bytes)!==output.sha256)fail('historical execution bytes changed');
+    output.bytesBase64=raw?bytes.toString('base64'):row.bytesBase64;
+  }
+  const bytes=Buffer.from(JSON.stringify(value)+'\n');
+  if(bytes.length!==projected||bytes.length>MAX_CLOSE_ARCHIVE_BYTES)fail('historical archive serialized size differs');
+  await ancestry(file);
   const handle=await fs.open(file,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
   let fileIdentity;
   try{fileIdentity=identity(await handle.stat());if(fileIdentity.dev!==roots.leaseParentIdentity.dev)fail('historical archive device differs');await handle.writeFile(bytes);await handle.sync();}
@@ -853,7 +994,7 @@ export async function createLifecycleCloseArchive(roots,transactionId,names,inve
   const parentHandle=await fs.open(roots.leaseParent,constants.O_RDONLY|(constants.O_DIRECTORY??0));
   try{await parentHandle.sync();}finally{await parentHandle.close();}
   const binding={format:'stnl-close-history-binding-v1',path:file,identity:fileIdentity,sha256:digest(bytes),size:bytes.length,names};
-  await verifyLifecycleCloseArchive(roots,transactionId,binding,inventory);
+  await verifyLifecycleCloseArchive(roots,transactionId,binding,inventory,disposition);
   return binding;
 }
 export function validateLifecycleCloseBinding(binding){
@@ -931,6 +1072,28 @@ export async function inspectLifecycleTerminalRetirement(workspace){
   if(chain.size!==groups.length)fail('terminal retirement has an unbound canonical or claim');
   return {location,records,groups,tip,intent};
 }
+// A restarted retirement may lack only a prefix of the actual removal order.
+// Arbitrary holes in the remaining originals are not interrupted cleanup.
+function lifecycleTerminalRemovalOrder(witness){
+  const controls=new Set(['lifecycle-transaction.json','lifecycle.lock',
+    '.'+path.basename(witness.filesystemContext.specRoot)+'.lifecycle-ownership-'+witness.transactionId+'.json']);
+  const compare=(a,b)=>{
+    const rank=Number(controls.has(a.path))-Number(controls.has(b.path))
+      ||b.path.split('/').length-a.path.split('/').length;
+    if(rank)return rank;
+    const left=Array.from(a.path),right=Array.from(b.path);
+    for(let i=0;i<Math.min(left.length,right.length);i++){
+      const difference=left[i].codePointAt(0)-right[i].codePointAt(0);
+      if(difference)return difference;
+    }
+    return left.length-right.length;
+  };
+  return [...witness.roles].sort(compare);
+}
+function requiresSingleLink(witness,name){
+  return witness.closeBinding.operationalInventory.some(role=>role.path===name)
+    ||name.split('/')[1]==='execution';
+}
 async function assertTerminalFilesystem(location,witness){
   const context=witness.filesystemContext,roots=await resolveExecutionFilesystemRoots({executionRoot:location.executionRoot,specRoot:context.specRoot,
     filesystemContext:{productRoot:context.productRoot,temporaryRoot:context.temporaryRoot,excludedRoots:context.excludedRoots}});
@@ -938,13 +1101,20 @@ async function assertTerminalFilesystem(location,witness){
     ||!isDeepStrictEqual(roots.targetParentIdentity,context.targetParentIdentity)
     ||roots.materialRootIdentity!==null&&!isDeepStrictEqual(roots.materialRootIdentity,witness.materialRootIdentity)
     ||!isDeepStrictEqual(roots.specRoot===context.specRoot?identity(await fs.lstat(roots.specRoot)):null,witness.targetIdentity))fail('terminal retirement physical context changed');
-  await verifyLifecycleCloseArchive(roots,witness.transactionId,witness.closeBinding.historicalArchive,witness.closeBinding.operationalInventory);
+  await verifyLifecycleCloseArchive({...roots,materialRootIdentity:witness.materialRootIdentity},witness.transactionId,
+    witness.closeBinding.historicalArchive,witness.closeBinding.operationalInventory,witness.closeBinding.sourceExecutionDisposition);
   const target=await captureLifecycleRetirementRoles(roots.specRoot);
   if(!isDeepStrictEqual(target,witness.targetRoles))fail('terminal closed target bytes, modes or topology changed');
+  let remaining=[];
   if(roots.materialRootIdentity!==null){const actual=await captureLifecycleRetirementRoles(roots.materialRoot),expected=new Map(witness.roles.map(row=>[row.path,row]));
     if(actual.some(row=>!isDeepStrictEqual(row,expected.get(row.path))))fail('terminal material has foreign, changed or unbound remaining roles');
+    const present=new Set(actual.map(row=>row.path));
+    remaining=lifecycleTerminalRemovalOrder(witness).slice(witness.roles.length-actual.length);
+    if(remaining.some(role=>!present.has(role.path)))fail('terminal material has missing remaining roles');
+    for(const role of remaining)if(role.kind==='file'&&requiresSingleLink(witness,role.path)&&(await fs.lstat(path.join(roots.materialRoot,role.path))).nlink!==1)
+      fail('terminal file has an unbound link');
   }
-  return roots;
+  return {...roots,remaining};
 }
 export async function assertLifecycleTerminalRetirementState(lease){
   await assertExecutionPublicationLock(lease);const record=validateTerminalHeader(parseStrictJson(lease.owned.bytes.toString('utf8')),lease);
@@ -1023,11 +1193,23 @@ export async function beginLifecycleTerminalRetirement(lease,intent) {
   }catch(error){error.retainExecutionLock=true;throw error;}
 }
 
+// Only a byte-identical witness on this lease can reuse the pure image check.
+// Reopen, check physical custody and hash the entire archive at *each* barrier.
+// A new lease (including recovery) starts without any remembered validation.
+const verifiedTerminalHistory=new WeakMap();
 async function terminalRoleLocation(lease,name){
   await assertExecutionPublicationLock(lease);
   const header=validateTerminalHeader(parseStrictJson(lease.owned.bytes.toString('utf8')),lease),witness=header.terminalRetirement;
   const roots=await resolveExecutionFilesystemRoots({executionRoot:lease.executionRoot,specRoot:witness.filesystemContext.specRoot,filesystemContext:lease.filesystemContext});
-  await verifyLifecycleCloseArchive(roots,witness.transactionId,witness.closeBinding.historicalArchive,witness.closeBinding.operationalInventory);
+  const {historicalArchive,operationalInventory,sourceExecutionDisposition}=witness.closeBinding;
+  if(historicalArchive){
+    const witnessHash=digest(lease.owned.bytes);
+    if(verifiedTerminalHistory.get(lease)===witnessHash)await readBoundArchive(roots,witness.transactionId,historicalArchive);
+    else{
+      await verifyLifecycleCloseArchive(roots,witness.transactionId,historicalArchive,operationalInventory,sourceExecutionDisposition);
+      verifiedTerminalHistory.set(lease,witnessHash);
+    }
+  }
   const row=witness.roles.find(row=>row.path===name);if(!row)fail('terminal cleanup did not seal this role');
   const file=path.resolve(roots.materialRoot,...name.split('/'));
   if(file===roots.materialRoot||!inside(file,roots.materialRoot))fail('terminal role escapes its sealed material root');
@@ -1039,10 +1221,11 @@ async function terminalRoleLocation(lease,name){
     if(!observed)return {row,file,roots,present:false};
     if(!observed.isDirectory()||observed.isSymbolicLink()||!expected||!equal(identity(observed),expected.identity))fail('terminal role ancestor changed');
   }
-  return {row,file,roots,present:await stat(file)};
+  return {row,file,roots,present:await stat(file),single:requiresSingleLink(witness,name)};
 }
 export async function removeLifecycleTerminalRetirementRole(lease,name){
-  const {row,file,roots,present}=await terminalRoleLocation(lease,name);if(!present)return false;
+  const {row,file,roots,present,single}=await terminalRoleLocation(lease,name);
+  if(!present)fail('terminal role disappeared before removal');
   if(!equal(identity(present),row.identity)||(present.mode&0o777)!==row.mode)fail('terminal role identity or mode changed before removal');
   if(row.kind==='directory'){
     if(!present.isDirectory()||present.isSymbolicLink()||(await fs.readdir(file)).length)fail('terminal directory is changed or not empty');
@@ -1050,12 +1233,12 @@ export async function removeLifecycleTerminalRetirementRole(lease,name){
     if(!present.isSymbolicLink()||await fs.readlink(file)!==row.linkTarget)fail('terminal symlink changed');
   }else{
     if(!present.isFile()||present.isSymbolicLink())fail('terminal file type changed');
-    const captured=await readFileWithLinks(file,[present.nlink]);if(!equal(captured.identity,row.identity)||digest(captured.bytes)!==row.sha256)fail('terminal file bytes changed');
+    const captured=await readFileWithLinks(file,[single?1:present.nlink]);if(!equal(captured.identity,row.identity)||digest(captured.bytes)!==row.sha256)fail('terminal file bytes changed');
   }
   const barrier=await terminalRoleLocation(lease,name),final=barrier.present;
   if(!final||!equal(identity(final),row.identity)||(final.mode&0o777)!==row.mode)fail('terminal role changed at removal barrier');
   if(row.kind==='file'){
-    const captured=await readFileWithLinks(file,[final.nlink]);
+    const captured=await readFileWithLinks(file,[single?1:present.nlink]);
     if(!equal(captured.identity,row.identity)||captured.mode!==row.mode||digest(captured.bytes)!==row.sha256)fail('terminal file bytes changed at removal barrier');
   }
   if(row.kind==='directory')await fs.rmdir(file);else await fs.unlink(file);
