@@ -977,6 +977,213 @@ test('RD11 discover the real distribution and account for the single catalog del
     t.diagnostic('143 -> 144, +'+suite);
   });
 });
+
+test('RD12 CLOSE respects a captured Initial draft throughout document RESUME',async t=>{
+  // Compare sensitive records locally. Even a failing reused helper must not
+  // print a lease, a claim or the private paths from the child process.
+  const safe = async (label,action)=>{
+    try { return await action(); }
+    catch (error) {
+      const line = /test-resume-draft-continuity\.mjs:(\d+):/u.exec(error.stack)?.[1];
+      assert.fail(label+' failed'+(line?' at suite line '+line:''));
+    }
+  };
+  const canonical = value=>JSON.stringify(value,(_key,item)=>
+    item && typeof item==='object' && !Array.isArray(item)
+      ?Object.fromEntries(Object.keys(item).sort().map(k=>[k,item[k]])):item)
+    .replace(/[\u0080-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+  const seal = value=>sha(canonical(value));
+  const same = (a,b)=>canonical(a)===canonical(b);
+  const dead = pid=>assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+  const discard = /CLOSE cannot discard execution: CURRENT_FORMAT_REQUIRED: .*execution exists without activation/u;
+  function close(f,reason,usage=false) {
+    const result = spawnSync(process.execPath,[PUBLISHER_CLI,'CLOSE',f.target,...(usage?[f.candidate]:[])],
+      {timeout:30000,encoding:'utf8'});
+    assert.ok(!result.error && !result.signal && result.status===(usage?2:1),'CLOSE exit and signal');
+    assert.ok(result.stdout==='' && (usage?/^usage: /u:/^FAIL: /u).test(result.stderr)
+      && reason.test(result.stderr) && !result.stderr.includes('PASS:'),'specific CLOSE guard');
+  }
+  const protection = async f=>seal([await preserved(f),await inventory(path.join(f.target,'shared')),
+    await inventory(f.candidate),...await Promise.all([f.roots.preparationRegistry,f.owner,f.claim,
+      f.paths.binding,f.capture.snapshotPath].map(inventory))]);
+  const quietNames = async f=>[
+    (await fs.readdir(f.roots.materialRoot)).filter(n=>n!==path.basename(f.roots.lifecycleLock)).sort(),
+    (await fs.readdir(f.roots.leaseParent)).sort()];
+  async function initial(t) {
+    const f = await fixture(t,{captured:true,approved:false});
+    await assertCaptureUsable(f,false);
+    f.protection = await protection(f);
+    f.names = await quietNames(f);
+    f.manifestHash = sha(await fs.readFile(f.manifest));
+    return f;
+  }
+  async function version(f,promoted,inode) {
+    const authority = await verifyVersion(f,promoted);
+    assert.ok(sameId(await identity(f.specPath),inode) && await protection(f)===f.protection);
+    assert.ok(!await exists(path.join(f.execution,'activation.json')));
+    return authority;
+  }
+  async function settled(f,promoted,inode) {
+    for (const retry of [false,true]) {
+      if (retry) assert.equal(await recoverIncompletePublication(f.target),false);
+      await version(f,promoted,inode);
+      assert.ok(!await exists(f.manifest) && !await exists(f.roots.lockPath));
+      assert.ok((await transactionResidues(f.target)).length===0 && same(await quietNames(f),f.names));
+      const released = await json(f.roots.lifecycleLock);
+      assert.ok(released.state==='released' && released.transaction_id===null);
+    }
+    if (!promoted) return assertCaptureUsable(f,false);
+    await verifyReuse(f);
+    const api = await guard('stnl-execution-planner');
+    await assert.rejects(api.inspectPreparationDraftForPreview({...options(f),captureSha256:f.capture.captureSha256}),stale);
+    await version(f,true,inode);
+  }
+  async function common(f,lock,pid) {
+    const lease = lock.common_lease,bytes = await fs.readFile(f.roots.lockPath),record = JSON.parse(bytes);
+    assert.ok(lock.state==='active' && lock.hostname===os.hostname() && lock.pid===pid
+      && lease.pid===pid && lease.hostname===lock.hostname && lease.lockPath===f.roots.lockPath
+      && lease.executionRoot===f.execution && sameId(lease.parentIdentity,await identity(f.roots.leaseParent))
+      && sameId(lease.identity,await identity(f.roots.lockPath)) && lease.sha256===digest(bytes)
+      && record.pid===pid && record.token===lease.token && record.executionRoot===f.execution);
+  }
+  async function phase(f,pid,promoted,cleaning=false) {
+    const {lifecycleJournal,lifecycleLock,materialRoot} = f.roots;
+    const journal = await json(lifecycleJournal),lock = await json(lifecycleLock);
+    const tx = journal.transaction_id;
+    const sidecar = path.join(materialRoot,'.'+path.basename(f.target)+'.lifecycle-ownership-'+tx+'.json');
+    const {document_cleanup:cleanup,document_transfers:chain,...owner} = await json(sidecar);
+    const binding = owner.document_binding,authority = seal(owner);
+    assert.ok(!chain && !await exists(successorPath(f)) && !await exists(f.manifest));
+    assert.ok(lock.version===2 && lock.transaction_id && journal.observed_source_snapshot_sha256===null);
+    assert.ok(tx && lock.transaction_id===tx && owner.transaction_id===tx && journal.mode==='RESUME'
+      && owner.mode===journal.mode && owner.stage===journal.stage && owner.backup===journal.backup
+      && owner.target===journal.target && journal.target===path.basename(f.target)
+      && journal.phase===(cleaning?'committed':'prepared') && journal.document_owner_sha256===authority
+      && same(journal.filesystem_context,owner.filesystem_context));
+    const previous = {payload:lock,identity:await identity(lifecycleLock)};
+    await common(f,lock,pid);
+    assert.ok(binding.format==='stnl-initial-document-v1' && binding.owner===seal(lock)
+      && sameId(binding.lockIdentity,previous.identity) && binding.manifestDigest===f.manifestHash
+      && binding.candidate===f.candidate && sameId(owner.source_identity,f.before.spec)
+      && sameId(binding.before.root.identity,f.before.spec) && sameId(binding.before.feature.identity,f.original)
+      && sameId(binding.after.root.identity,await identity(f.candidate))
+      && sameId(binding.after.feature.identity,await identity(f.proposal))
+      && binding.before.feature.sha256===digest(f.a) && binding.after.feature.sha256===digest(f.b)
+      && binding.before.authority===f.requirementsAuthority && binding.after.authority!==binding.before.authority
+      && binding.before.snapshot===journal.source_snapshot_sha256 && binding.after.snapshot===journal.candidate_snapshot_sha256
+      && owner.source_snapshot_sha256===binding.before.snapshot && owner.candidate_snapshot_sha256===binding.after.snapshot);
+    const stage = path.join(materialRoot,owner.stage);
+    assert.ok(sameId(await identity(stage),owner.stage_identity) && !await exists(path.join(materialRoot,owner.backup)));
+    assert.ok(same((await fs.readdir(stage)).sort(),cleaning?[]:promoted?['prior']:['next','prior']));
+    if (cleaning) {
+      const {digest:proof,...cursor} = cleanup;
+      assert.ok(cursor.phase==='committed' && cursor.step==='prior'
+        && proof===seal({authority,transfers:[],carrier:await identity(sidecar),cleanup:cursor}));
+    } else {
+      const prior = path.join(stage,'prior');
+      assert.ok(!cleanup && sameId(await identity(prior),owner.backup_identity) && await fs.readFile(prior,'utf8')===f.a);
+    }
+    const next = promoted?f.specPath:path.join(stage,'next');
+    assert.ok(sameId(await identity(next),owner.promoted_identity) && await fs.readFile(next,'utf8')===f.b);
+    const inode = promoted?owner.promoted_identity:f.original;
+    assert.ok(await version(f,promoted,inode)===(promoted?binding.after:binding.before).authority);
+    return {previous,sidecar,authority,journal,binding,inode,stage:await inventory(stage),next:owner.promoted_identity};
+  }
+  async function succession(f,base,pid,connected) {
+    const {document_transfers:chain,...original} = await json(base.sidecar);
+    const previous = {payload:await json(f.roots.lifecycleLock),identity:await identity(f.roots.lifecycleLock)};
+    const successor = {payload:await json(successorPath(f)),identity:await identity(successorPath(f))};
+    const first = previous.payload,last = successor.payload;
+    dead(first.pid);
+    dead(pid);
+    assert.ok(same(await json(f.roots.lifecycleJournal),base.journal) && seal(original)===base.authority
+      && same(original.document_binding,base.binding) && same(previous,base.previous)
+      && sameId(previous.identity,base.binding.lockIdentity) && !sameId(previous.identity,successor.identity)
+      && first.transaction_id===last.transaction_id && pid!==first.pid && first.owner_id!==last.owner_id
+      && first.operation_id!==last.operation_id && first.common_lease.token!==last.common_lease.token
+      && same(await inventory(path.join(f.roots.materialRoot,original.stage)),base.stage));
+    await common(f,last,pid);
+    if (connected) {
+      assert.ok(chain?.length===1 && same(chain.at(-1),{previous,digest:seal({authority:base.authority,previous,successor})}),
+        'recorded transfer must seal both physical witnesses');
+    } else assert.ok(!Object.hasOwn(await json(base.sidecar),'document_transfers'),'unrecorded proposal');
+    await version(f,true,base.inode);
+  }
+  async function blocked(f,reason) {
+    const before = await recoverySnapshot(f,1);
+    close(f,reason);
+    assert.ok(await recoverySnapshot(f,1)===before,'refusal changed private state');
+  }
+  const scenario = (name,fn)=>t.test(name,async child=>safe(name,()=>fn(child)));
+  await scenario('usage, quiet captured draft and admissible absent execution',async child=>{
+    const f = await initial(child);
+    const before = seal([await inventory(f.base),await inventory(f.manifest)]);
+    close(f,/CLOSE requires target only; omit external candidate/u,true);
+    assert.ok(seal([await inventory(f.base),await inventory(f.manifest)])===before);
+    close(f,discard);
+    assert.ok(seal([await inventory(f.base),await inventory(f.manifest)])===before);
+    await assertCaptureUsable(f,false);
+    const target = path.join(f.product,'docs','ready-control');
+    await copyTree(READY_FIXTURE,target);
+    assert.ok(!await exists(path.join(target,'execution')));
+    const result = JSON.parse(await cli(PUBLISHER_CLI,['CLOSE',target]));
+    assert.ok(result.publication==='confirmed' && result.cleanup==='complete'
+      && result.sourceExecutionDisposition.kind==='absent' && validateWorkspace(target).closed);
+    await version(f,false,f.original);
+    const isolated = path.join(f.base,'distribution');
+    await copyTree(SKILL_ROOT,isolated);
+    const copy = async directory=>(await inventory(directory)).filter(row=>row.data!==null)
+      .map(({name,mode,links,data})=>({name,mode,links,data}));
+    const files = await copy(SKILL_ROOT);
+    assert.ok(files.length===85 && same(files,await copy(isolated)),'isolated publisher bytes and modes');
+    const isolatedCli = path.join(isolated,'runtime/publish-spec-lifecycle.mjs');
+    assert.ok((await cli(isolatedCli,publishArgs(f))).startsWith('PASS: RESUME published'));
+    await verifyReuse(f);
+    assert.ok(same(files,await copy(isolated)) && same(files,await copy(SKILL_ROOT)));
+  });
+  for (const point of ['DOCUMENT_BEFORE_RENAME','STAGE_TO_TARGET_RENAMED','DOCUMENT_CLEANING'])
+    await scenario(point+' then public CLOSE',async child=>{
+      const f = await initial(child),pid = crash(f,point),promoted = point!=='DOCUMENT_BEFORE_RENAME';
+      const state = await phase(f,pid,promoted,point==='DOCUMENT_CLEANING');
+      dead(pid);
+      close(f,discard);
+      await settled(f,promoted,state.inode);
+    });
+  await scenario('live publisher retains its leases until it promotes the document',async child=>{
+    const f = await initial(child);
+    let next;
+    await publish(f,{afterJournalPrepared:async({transactionId})=>{
+      const state = await phase(f,process.pid,false);
+      assert.ok(state.journal.transaction_id===transactionId && process.kill(process.pid,0));
+      await blocked(f,/proven-dead local owner/u);
+      next = state.next;
+    }});
+    assert.ok(next);
+    await settled(f,true,next);
+  });
+  for (const kind of ['staged','prepared','ambiguous']) await scenario('dead successor: '+kind,async child=>{
+    const f = await initial(child),original = await interruptedDocument(f);
+    const base = await phase(f,original.lock.pid,true);
+    assert.ok(same(base.binding,original.binding) && sameId(base.inode,original.promoted));
+    const connected = kind!=='staged';
+    const pid = crash(f,connected?'DOCUMENT_SUCCESSION_PREPARED':'DOCUMENT_SUCCESSION_STAGED',true);
+    await succession(f,base,pid,connected);
+    if (kind==='prepared') {
+      close(f,discard);
+      await settled(f,true,base.inode);
+      return;
+    }
+    if (kind==='ambiguous') {
+      const source = successorPath(f),duplicate = source+'.duplicate';
+      await fs.copyFile(source,duplicate,fs.constants.COPYFILE_EXCL);
+      assert.ok(!sameId(await identity(source),await identity(duplicate))
+        && (await fs.readFile(source)).equals(await fs.readFile(duplicate)));
+      await succession(f,base,pid,true);
+    }
+    await blocked(f,connected?/ambiguous document lifecycle/u:/foreign document lease/u);
+    assert.ok(await version(f,true,base.inode)!==f.requirementsAuthority);
+  });
+});
 }
 
 async function skillFiles(directory,prefix='') {
