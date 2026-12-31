@@ -2340,7 +2340,7 @@ async function inspectCloseQaMaterial(file, role, approved, byteQaDigests=new Ma
   }
 }
 
-async function captureCloseOperationalInventory(target,transactionId,{historicalNames=[]}={}){
+async function captureCloseOperationalInventory(target,transactionId){
   await assertPhysicalRoles();
   const names=(await fs.readdir(materialParent(target))).sort(compareCodePoints);
   const own=new Set([path.basename(lockPath(target)),path.basename(journalPath(target)),
@@ -2348,6 +2348,7 @@ async function captureCloseOperationalInventory(target,transactionId,{historical
   const selected=names.filter(name=>!own.has(name));
   const image=await lexists(path.join(target,'execution'))?await captureCurrentExecution(path.join(target,'feature_spec.md')):null;
   if(image!==null&&image.inspection.state!=='COMPLETE')fail('CLOSE retirement requires current integral COMPLETE',target);
+  const historicalNames=[];
   const byteQaHistory=new Map();
   const repairNames=selected.filter(name=>/^final-qa-(?:repair|review)-/u.test(name));
   let repairArtifacts=new Map();
@@ -2549,7 +2550,7 @@ async function captureCloseOperationalInventory(target,transactionId,{historical
   for(const [name,sha256] of [...repairArtifacts,...byteQaHistory])if(!rows.some(row=>row.path===name&&row.kind==='file'&&row.sha256===sha256))
     fail('CLOSE Final QA repair bytes changed during inventory',path.join(materialParent(target),name));
   if(compactAsciiJson(names)!==compactAsciiJson((await fs.readdir(materialParent(target))).sort(compareCodePoints)))fail('CLOSE retirement namespace changed during inventory',materialParent(target));
-  return rows;
+  return {historicalNames,operationalInventory:rows,image};
 }
 
 async function closeRequirementsAuthority(target) {
@@ -2574,7 +2575,7 @@ function closePublicationResult(target,transaction,{diagnostics=[]}={}) {
 
 async function prepareCloseTerminalRetirement(target,transaction,ownership,executionLease){
   const {backup}=await transactionPaths(target,transaction);
-  await verifyLifecycleCloseArchive(roots,transaction.transactionId,transaction.closeBinding.historicalArchive,transaction.closeBinding.operationalInventory);
+  await verifyLifecycleCloseArchive(roots,transaction.transactionId,transaction.closeBinding.historicalArchive,transaction.closeBinding.operationalInventory,transaction.closeBinding.sourceExecutionDisposition);
   await validateSourceIdentity(backup,transaction,ownership);
   await validateCandidateIdentity(target,transaction,ownership);
   const selected=new Set(transaction.closeBinding.operationalInventory.map(row=>row.path.split('/')[0]));
@@ -2627,14 +2628,11 @@ function terminalPublicationResult(witness,cleanup){
 async function cleanupTerminalRetirement(executionLease,witness){
   try{
     await validateTerminalPublisherState(witness);
-    await assertLifecycleTerminalRetirementState(executionLease);
+    const {remaining}=await assertLifecycleTerminalRetirementState(executionLease);
     // All remaining roles/extras are proved before the first removal. Deeper
     // children leave first; only the journal, ownership and lifecycle lease stay
     // until the source material has gone. The external witness owns both passes.
-    const finalControls=new Set([path.basename(journalPath(roots.specRoot)),path.basename(lockPath(roots.specRoot)),path.basename(ownershipPath(roots.specRoot,witness.transactionId))]);
-    const order=(a,b)=>b.path.split('/').length-a.path.split('/').length||compareCodePoints(a.path,b.path);
-    for(const row of witness.roles.filter(row=>!finalControls.has(row.path)).sort(order))await removeLifecycleTerminalRetirementRole(executionLease,row.path);
-    for(const row of witness.roles.filter(row=>finalControls.has(row.path)).sort(order))await removeLifecycleTerminalRetirementRole(executionLease,row.path);
+    for(const row of remaining)await removeLifecycleTerminalRetirementRole(executionLease,row.path);
     testOnlyCheckpoint('TERMINAL_LAST_CONTROL_REMOVED');
     await removeLifecycleTerminalRetirementNamespace(executionLease);
     testOnlyCheckpoint('TERMINAL_NAMESPACE_REMOVED');
@@ -4498,10 +4496,11 @@ async function publishCandidateLocked(mode, target, candidate, {
       }
       let closeBinding=null;
       if(mode==='CLOSE'){
-        const historicalNames=[],operationalInventory=await captureCloseOperationalInventory(targetPath,transactionId,{historicalNames});
+        // Use the same authenticated bytes that admitted the operational owners.
+        const {historicalNames,operationalInventory,image}=await captureCloseOperationalInventory(targetPath,transactionId);
         let executionSnapshot=null;
-        if(closeDisposition.kind==='discard-current-complete'){
-          const image=await captureCurrentExecution(path.join(targetPath,'feature_spec.md'));
+        if((image!==null)!==(closeDisposition.kind==='discard-current-complete'))fail('CLOSE historical execution changed',targetPath);
+        if(image!==null){
           const activation=parseStrictJson(Buffer.from(image.activationBytes).toString('utf8'));
           if(image.inspection.state!=='COMPLETE'||image.requirementsAuthority!==closeDisposition.requirementsAuthority
             ||activation.activationId!==closeDisposition.activationId
@@ -4510,10 +4509,10 @@ async function publishCandidateLocked(mode, target, candidate, {
           const files=new Map(image.files);files.set('activation.json',image.activationBytes);
           executionSnapshot={requirementsAuthority:image.requirementsAuthority,activationId:activation.activationId,
             files:[...files].sort(([a],[b])=>compareCodePoints(a,b)).map(([name,bytes])=>({path:name,
-              sha256:'sha256:'+createHash('sha256').update(Buffer.from(bytes)).digest('hex'),bytesBase64:Buffer.from(bytes).toString('base64')}))};
+              sha256:'sha256:'+createHash('sha256').update(bytes).digest('hex'),bytes}))};
         }
         const historicalArchive=historicalNames.length||executionSnapshot!==null
-          ?await createLifecycleCloseArchive(roots,transactionId,historicalNames,operationalInventory,executionSnapshot):null;
+          ?await createLifecycleCloseArchive(roots,transactionId,historicalNames,operationalInventory,executionSnapshot,closeDisposition):null;
         testOnlyCheckpoint('CLOSE_HISTORY_DURABLE');
         closeBinding=validateCloseBinding({format:'stnl-lifecycle-close-binding-v1',sourceIdentity:ownership.sourceIdentity,
           requirementsAuthority:await closeRequirementsAuthority(targetPath),sourceExecutionDisposition:closeDisposition,operationalInventory,
@@ -4653,9 +4652,9 @@ async function publishCandidateLocked(mode, target, candidate, {
         await validateSourceIdentity(targetPath, transaction, ownership);
         await testOnlyMutateSourceBeforeBackupRename(targetPath);
         if(mode==='CLOSE'){
-          await verifyLifecycleCloseArchive(roots,transactionId,transaction.closeBinding.historicalArchive,transaction.closeBinding.operationalInventory);
+          await verifyLifecycleCloseArchive(roots,transactionId,transaction.closeBinding.historicalArchive,transaction.closeBinding.operationalInventory,transaction.closeBinding.sourceExecutionDisposition);
           if(compactAsciiJson(await deriveCloseExecutionDisposition(targetPath))!==compactAsciiJson(closeDisposition))fail('CLOSE execution disposition changed at publication barrier');
-          if(compactAsciiJson(await captureCloseOperationalInventory(targetPath,transactionId))!==compactAsciiJson(transaction.closeBinding.operationalInventory))fail('CLOSE operational inventory changed at publication barrier');
+          if(compactAsciiJson((await captureCloseOperationalInventory(targetPath,transactionId)).operationalInventory)!==compactAsciiJson(transaction.closeBinding.operationalInventory))fail('CLOSE operational inventory changed at publication barrier');
           if(compactAsciiJson(await verifyRequiredStructuredReview(targetPath,structuredReview))!==compactAsciiJson(provedReview))fail('CLOSE Final QA or structured review changed at publication barrier');
         }
         await durableReplace(targetPath, backup);
