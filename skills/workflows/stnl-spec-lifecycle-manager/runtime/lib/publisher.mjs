@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import {
+  registeredInitialExecutionDraft, captureExecutionTree, assertOwnedPreparationCandidate, initialMetadata, specDraftClaimPath,
   withExecutionPublicationLock, withLifecycleRecoveryPublicationLock,
   lifecycleCommonLeaseBinding, validateLifecycleCommonLeaseBinding, resolveExecutionFilesystemRoots,
   captureLifecycleRecoveryControl, readOwnedFile, assertLifecycleExecutionUnowned, executionLockIdentity, ensureExecutionMaterialRoot, validateLifecycleLockPayload, assertNoLegacyExecutionControls, assertNoPendingExecutionPublication,validateCurrentOperationAllocationBinding,validateCurrentOperationRetirementRecord,parseStrictJson,validatePreparationRegistry,validateLifecycleRetirementManifest,beginLifecycleTerminalRetirement,validateLifecycleCloseBinding,captureLifecycleRetirementRoles,createLifecycleCloseArchive,verifyLifecycleCloseArchive,
@@ -94,6 +95,13 @@ export const TEST_ONLY_CHECKPOINTS = new Set([
   "BEFORE_BACKUP_REMOVAL",
   "AFTER_ATTESTATION_REMOVAL",
   "DURING_ROLLBACK",
+  "DOCUMENT_BEFORE_RENAME", "DOCUMENT_PARENTS_SYNCED", "DOCUMENT_BEFORE_CONFIRM",
+  "DOCUMENT_CONFIRMED", "DOCUMENT_CLEANING", "DOCUMENT_CLEANED",
+  "DOCUMENT_PRIOR_STAGED", "DOCUMENT_CLEANUP_READY", "DOCUMENT_CLEANUP_QUARANTINED",
+  "DOCUMENT_CLEANUP_CLAIMED", "DOCUMENT_CLEANUP_SEALED", "DOCUMENT_CLEANUP_BUILD",
+  "DOCUMENT_PRIOR_UNLINKED", "DOCUMENT_NEXT_UNLINKED", "DOCUMENT_STAGE_REMOVED",
+  "DOCUMENT_STAGE_SYNCED", "DOCUMENT_JOURNAL_REMOVED", "DOCUMENT_OWNERSHIP_REMOVED",
+  "DOCUMENT_SUCCESSION_STAGED", "DOCUMENT_SUCCESSION_PREPARED", "DOCUMENT_SUCCESSION_INSTALLED",
   "STAGE_ALLOCATED",
   "LOCK_TEMP_WRITTEN",
   "LOCK_CLAIM_LINKED",
@@ -407,6 +415,7 @@ function queryLifecycleGitIgnore(productRoot, ignoredPath) {
 
 // One immutable operation context, local to this invocation. No global registry,
 // async-local state, alternate target or cached locator is used.
+const syncDirectoryLegacy = fsyncDirectory;
 function lifecyclePublisher(roots,{legacyInspection=false}={}) {
   const policy={productRoot:roots.productRoot,temporaryRoot:roots.temporaryRoot,excludedRoots:roots.excludedRoots};
   const workspace={specRoot:roots.specRoot,executionRoot:roots.executionRoot,filesystemContext:policy};
@@ -431,6 +440,554 @@ function lifecyclePublisher(roots,{legacyInspection=false}={}) {
         if(JSON.stringify(current[field])!==JSON.stringify(roots[field]))fail('lifecycle physical role changed: '+field);
     }catch(error){error.retainExecutionLock=true;throw error;}
   }
+// A registered Initial PLAN owns execution in place. An identical copy is
+// deliberately not interchangeable with the directory the planner allocated.
+const documentHash = bytes => createHash("sha256").update(bytes).digest("hex");
+const canonicalDocument = value => compactAsciiJson(sortedJsonValue(value));
+const seal = value => documentHash(canonicalDocument(value));
+const matches = (left, right) => canonicalDocument(left) === canonicalDocument(right);
+const documentName = "feature_spec.md";
+const draftWorkspace = { ...workspace, kind: "lifecycle", authorityPath: path.join(roots.specRoot, documentName) };
+const claimFile = specDraftClaimPath(path.join(roots.materialRoot, "candidate"), draftWorkspace.authorityPath);
+let strictDocumentSync = false;
+const documentNext = path.join(roots.materialRoot,"lifecycle.document-next");
+let documentRecovery = null;
+
+// Local to this publisher instance. Ordinary transactions retain their
+// established directory-sync portability policy, including during recovery.
+async function fsyncDirectory(directory) {
+  if (!strictDocumentSync) return syncDirectoryLegacy(directory);
+  const handle = await fs.open(directory, FS_CONSTANTS.O_RDONLY | (FS_CONSTANTS.O_DIRECTORY ?? 0) |
+    (FS_CONSTANTS.O_NOFOLLOW ?? 0));
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isDirectory() || !sameInode(stat, await fs.lstat(directory, { bigint: true })))
+      fail("document sync directory changed", directory);
+    await handle.sync();
+  } finally { await handle.close(); }
+}
+
+async function directoryWitness(directory) {
+  const stat = await fs.lstat(directory, { bigint: true });
+  if (!stat.isDirectory() || await fs.realpath(directory) !== directory)
+    fail("document directory is not physical", directory);
+  return { identity: filesystemIdentity(stat), mode: Number(stat.mode & 0o7777n) };
+}
+
+async function documentTree(directory) {
+  const root = await directoryWitness(directory);
+  const rows = await captureLifecycleRetirementRoles(directory);
+  for (const row of rows) {
+    const file = path.join(directory, row.path);
+    const stat = await fs.lstat(file, { bigint: true });
+    if (!sameFilesystemIdentity(stat, row.identity) || row.kind === "symlink" ||
+        (row.kind === "file" && stat.nlink !== 1n) || Number(stat.mode & 0o7777n) !== row.mode)
+      fail("document transaction requires unchanged single-link files and real directories", file);
+  }
+  if (!matches(root, await directoryWitness(directory))) fail("document directory changed", directory);
+  return { root, rows };
+}
+
+async function initialDraftPresent() {
+  const names = await fs.readdir(roots.materialRoot);
+  const registry = await lexists(roots.preparationRegistry)
+    ? validatePreparationRegistry(parseStrictJson((await readOwnedFile(roots.preparationRegistry)).bytes.toString("utf8")), draftWorkspace)
+    : null;
+  const trace = names.some(name => /^stnl-preparation-/iu.test(name)) ||
+    await lexists(claimFile) || await lexists(roots.materialRoot + "-drafts");
+  if (!registry?.allocations.length && !trace) return false;
+  // An installed current image has its own lifecycle semantics. A loose
+  // activation file cannot disarm the registered draft guard.
+  if (await lexists(path.join(roots.executionRoot, "activation.json"))) {
+    const image = await captureCurrentExecution(draftWorkspace.authorityPath);
+    if (!image.inspection.activationId) fail("unproved activation beside Initial draft");
+    return false;
+  }
+  if (registry?.allocations.length !== 1) fail("missing or ambiguous Initial preparation registry");
+  return true;
+}
+
+async function documentDraft(authority) {
+  await assertPhysicalRoles();
+  await assertNoPendingExecutionPublication(draftWorkspace);
+  if (await lexists(roots.operationRegistry) || await lexists(roots.readinessAttestation))
+    fail("concurrent execution or promotion control beside Initial draft");
+  const tree = await captureExecutionTree(roots.executionRoot);
+  const draft = await registeredInitialExecutionDraft(draftWorkspace, tree);
+  if (!draft || draft.initializing) fail("Initial draft registration or physical identity differs or is initializing");
+  const { candidate } = draft;
+  const owned = await assertOwnedPreparationCandidate({ candidateExecutionRoot: candidate,
+    resolveWorkspace: async () => draftWorkspace });
+  if (owned.retryRoot || owned.marker.specPath !== draftWorkspace.authorityPath ||
+      owned.marker.operation !== "PLAN" || owned.root !== candidate)
+    fail("Initial draft owner differs");
+  const entries = (await fs.readdir(roots.materialRoot)).filter(name => /^stnl-preparation-/iu.test(name)).sort();
+  const leaf = path.basename(candidate);
+  if (!matches(entries, [leaf, leaf + ".owner.json"])) fail("ambiguous Initial preparation material");
+  const controls = roots.materialRoot + "-drafts";
+  const prefix = leaf + ".draft";
+  const names = (await fs.readdir(controls)).sort();
+  const files = ["owner", "capture", "approval"].map(name => prefix + "." + name + ".json");
+  if (names.some(name => !files.includes(name)) || !names.includes(files[0]))
+    fail("Initial draft contains pending or foreign controls", controls);
+  const witnesses = [];
+  async function control(file) {
+    const item = await readOwnedFile(file);
+    witnesses.push({ file, identity: item.identity, mode: item.mode, digest: documentHash(item.bytes) });
+    return parseStrictJson(item.bytes.toString("utf8"));
+  }
+  const claim = await control(claimFile);
+  if (!matches(claim, { format: "stnl-spec-draft-directory-v1", specPath: draftWorkspace.authorityPath,
+    draftIdentity: (await directoryWitness(roots.specRoot)).identity })) fail("Initial SPEC directory claim differs");
+  await control(roots.preparationRegistry);
+  await control(candidate + ".owner.json");
+  const binding = await control(path.join(controls, files[0]));
+  const technical = await documentTree(candidate);
+  if (technical.rows.some(row => row.kind === "directory" ? !["plans", "tasks"].includes(row.path) :
+      !/^(?:(?:plan|tasks)\.md|(?:plans|tasks)\/slice-[0-9]{2,}\.md)$/u.test(row.path)))
+    fail("Initial installation or foreign technical file beside draft");
+  if (names.includes(files[1])) {
+    const snapshot = await control(path.join(controls, files[1]));
+    const captureSha256 = "sha256:" + witnesses.at(-1).digest;
+    const sourceArtifacts = tree.files.filter(row => row.type === "file" && !initialMetadata(row))
+      .map(({path, sha256}) => ({path, sha256})).sort((a,b) => compareCodePoints(a.path,b.path));
+    const artifacts = [];
+    for (const row of technical.rows.filter(row => row.kind === "file")) {
+      const { bytes } = await readOwnedFile(path.join(candidate, row.path));
+      artifacts.push({path: row.path, sha256: "sha256:" + documentHash(bytes), utf8: bytes.toString("utf8")});
+    }
+    if (!artifacts.length || !matches(snapshot, {...binding, format:"stnl-draft-capture-v1",
+      requirementsAuthority:authority, artifacts, sourceArtifacts}))
+      fail("Initial draft capture is stale or inconsistent; preserve proof and revise before RESUME");
+    if (names.includes(files[2])) {
+      const approval = await control(path.join(controls, files[2]));
+      if (!matches(approval, {format:"stnl-user-draft-approval-v1", captureSha256}))
+        fail("Initial approval differs from capture");
+    }
+  } else if (names.includes(files[2])) fail("Initial approval without capture");
+  return seal({ allocationId: owned.marker.allocationId, tree, technical, controls:await directoryWitness(controls), witnesses });
+}
+
+async function documentImage(directory) {
+  const {root, rows} = await documentTree(directory);
+  const feature = rows.find(row => row.path === documentName);
+  if (feature?.kind !== "file" || validateWorkspace(directory).status !== "ready")
+    fail("registered Initial draft requires ready to ready RESUME", directory);
+  const other = rows.filter(row => row !== feature);
+  return { root, feature, other:seal(other), content:seal(other.map(({identity, ...row}) => row)),
+    authority:await closeRequirementsAuthority(directory), snapshot:await snapshotDigest(directory) };
+}
+
+async function prepareDocument(target, candidate, manifest, manifestIdentity) {
+  if (!manifest || process.platform === "win32") fail("document RESUME requires a manifest and atomic POSIX replacement");
+  strictDocumentSync = true;
+  const before = await documentImage(target), after = await documentImage(candidate);
+  if (before.root.identity.dev !== roots.materialRootIdentity.dev || before.feature.identity.dev !== before.root.identity.dev ||
+      after.root.identity.dev !== before.root.identity.dev || after.feature.identity.dev !== before.root.identity.dev)
+    fail("document RESUME requires a single filesystem");
+  if (before.content !== after.content || before.feature.mode !== after.feature.mode ||
+      before.feature.sha256 === after.feature.sha256 || before.authority === after.authority)
+    fail("registered Initial draft permits only a material feature_spec.md content change");
+  const draft = await documentDraft(before.authority);
+  validateResumeTransition(target, candidate, manifest);
+  const intent = parseStrictJson((await readOwnedFile(manifest)).bytes.toString("utf8"));
+  if (!intent.allowed_feature_sections.length || ["allowed_existing_ids","allowed_new_ids",
+      "allowed_status_transitions","allowed_record_status_transitions"].some(key => intent[key].length))
+    fail("document RESUME manifest may authorize only the changed feature sections");
+  await assertEphemeralFileIdentity(manifest, manifestIdentity, "RESUME manifest");
+  await fsyncDirectory(target);
+  await fsyncDirectory(roots.materialRoot);
+  return {before, after, candidate, draft, manifestDigest:manifestIdentity.digest};
+}
+
+// The original publication roles remain immutable throughout recovery.
+function parseDocumentBinding(value, file) {
+  const physical = Object.hasOwn(value,"lockIdentity");
+  exactKeys(value, ["format","owner","before","after","candidate","draft","manifestDigest",
+    ...(physical ? ["lockIdentity"] : [])], "document binding", file);
+  if (physical && !parseIdentity(value.lockIdentity,"document lock",file)) fail("missing document lock identity",file);
+  if (value.format !== "stnl-initial-document-v1" || !path.isAbsolute(value.candidate) ||
+      ![value.owner,value.draft,value.manifestDigest].every(x => typeof x === "string" && DIGEST_PATTERN.test(x)))
+    fail("invalid document binding", file);
+  for (const image of [value.before,value.after]) {
+    exactKeys(image, ["root","feature","other","content","authority","snapshot"], "document image", file);
+    exactKeys(image.root, ["identity","mode"], "document root", file);
+    if (!parseIdentity(image.root.identity,"root",file) || !Number.isInteger(image.root.mode) ||
+        ![image.other,image.content,image.snapshot].every(x => typeof x === "string" && DIGEST_PATTERN.test(x)) ||
+        !/^sha256:[a-f0-9]{64}$/u.test(image.authority)) fail("invalid document image", file);
+    validateLifecycleRetirementManifest([image.feature]);
+    if (image.feature.kind !== "file" || image.feature.path !== documentName) fail("invalid document role", file);
+  }
+  if (value.before.content !== value.after.content || value.before.feature.mode !== value.after.feature.mode ||
+      value.before.authority === value.after.authority || value.before.feature.sha256 === value.after.feature.sha256)
+    fail("inconsistent document change", file);
+  strictDocumentSync = true;
+  return value;
+}
+
+function documentJournalFields(payload, file) {
+  if (!Object.hasOwn(payload,"document_owner_sha256")) return {};
+  if (payload.mode !== "RESUME" || payload.observed_source_snapshot_sha256 !== null ||
+      ![PHASE_PREPARED,PHASE_COMMITTED,PHASE_ROLLBACK_REQUIRED].includes(payload.phase) ||
+      typeof payload.document_owner_sha256 !== "string" || !DIGEST_PATTERN.test(payload.document_owner_sha256))
+    fail("invalid document journal", file);
+  strictDocumentSync = true;
+  return {documentOwnerSha256:payload.document_owner_sha256};
+}
+
+// The journal seals the immutable publication, including the original lock.
+// Each additional sidecar entry binds the actual predecessor to the complete
+// successor (including its new common lease) and both physical lock files.
+// The existing bounded sidecar writer makes that intent durable before rename.
+function documentAuthority(ownership) {
+  const {documentTransfers, documentCleanup, ...original} = ownership;
+  return seal(ownershipPayload(original));
+}
+
+function lockWitness(observed) {
+  return {payload:lockPayload(observed.record), identity:filesystemIdentity(observed.metadata)};
+}
+
+function documentTransfer(authority, previous, successor) {
+  return {previous, digest:seal({authority,previous,successor})};
+}
+
+function assertDocumentLineage(ownership, observed) {
+  const transfers = ownership.documentTransfers ?? [];
+  const authority = documentAuthority(ownership);
+  let tip = lockWitness(observed);
+  const owners = new Set(), operations = new Set(), leases = new Set();
+  for (let i = transfers.length; i >= 0; i--) {
+    const record = parseLockPayload(roots.lifecycleLock,tip.payload);
+    const common = record.commonLease;
+    if (record.state !== "active" || record.transactionId !== ownership.transactionId ||
+        !common || common.executionRoot !== roots.executionRoot || common.lockPath !== roots.lockPath ||
+        !matches(common.parentIdentity,roots.leaseParentIdentity) || record.hostname !== os.hostname() ||
+        owners.has(record.ownerId) || operations.has(record.operationId) || leases.has(common.token))
+      fail("foreign document lease or operation");
+    owners.add(record.ownerId);
+    operations.add(record.operationId);
+    leases.add(common.token);
+    if (i === 0) break;
+    const entry = transfers[i-1];
+    if (!entry?.previous?.payload || !parseIdentity(entry.previous.identity,"document predecessor",roots.lifecycleLock) ||
+        matches(entry.previous.identity,tip.identity) ||
+        !matches(entry,documentTransfer(authority,entry.previous,tip)))
+      fail("invalid document lease succession");
+    exactKeys(entry.previous,["payload","identity"],"document predecessor",roots.lifecycleLock);
+    tip = entry.previous;
+  }
+  const original = ownership.documentBinding;
+  if (seal(tip.payload) !== original.owner || (original.lockIdentity && !matches(tip.identity,original.lockIdentity)))
+    fail("foreign document lease or operation");
+}
+
+async function documentLockState(ownership) {
+  const current = await readLockRecord(roots.lifecycleLock);
+  const next = await readLockRecord(documentNext);
+  if (!current) fail("missing document lifecycle lock");
+  const tip = next ?? current;
+  assertDocumentLineage(ownership,tip);
+  if (next && !matches(ownership.documentTransfers?.at(-1)?.previous ?? null,lockWitness(current)))
+    fail("unbound document successor or predecessor");
+  return {current,next,tip};
+}
+
+async function assertDocumentCommon(binding) {
+  const common = await readOwnedFile(roots.lockPath);
+  if (!matches(common.identity,binding.identity) || "sha256:"+documentHash(common.bytes) !== binding.sha256)
+    fail("document common lease changed");
+}
+
+async function installDocumentLock(ownership, commonLease) {
+  await assertPhysicalRoles();
+  await assertDocumentCommon(commonLease);
+  const state = await documentLockState(ownership);
+  if (!state.next) return state.current;
+  // POSIX, one directory. Never expose a missing or transaction-less lock.
+  await fs.rename(documentNext,roots.lifecycleLock);
+  await fsyncDirectory(roots.materialRoot);
+  const installed = await documentLockState(ownership);
+  if (installed.next || !sameInode(installed.current.metadata,state.next.metadata) ||
+      !installed.current.bytes.equals(state.next.bytes)) fail("document successor changed at promotion");
+  return installed.current;
+}
+
+async function transferDocumentLock(target, record) {
+  // Only the common kernel can grant this lease, after checking the dead
+  // bound owner and the complete control set. Settle any earlier intent first.
+  const {ownership,tip} = documentRecovery;
+  const held = await readOwnership(target,ownership.transactionId);
+  if (!held || !ownershipRecordsEqual(held,ownership)) fail("document recovery ownership changed");
+  await fsyncDirectory(roots.leaseParent);
+  const previous = await installDocumentLock(held,record.commonLease);
+  if (!matches(lockWitness(previous),tip) || !ownerIsProvablyDead(previous.record))
+    fail("document recovery predecessor changed");
+  const successor = {...record,transactionId:held.transactionId};
+  const bytes = Buffer.from(prettySortedAsciiJson(lockPayload(successor)));
+  const handle = await fs.open(documentNext,"wx",0o600);
+  let metadata;
+  try {
+    await handle.writeFile(bytes);
+    await handle.sync();
+    metadata = await handle.stat({bigint:true});
+  } finally { await handle.close(); }
+  await fsyncDirectory(roots.materialRoot);
+  const next = await readLockRecord(documentNext);
+  if (!next || !sameInode(metadata,next.metadata) || !next.bytes.equals(bytes))
+    fail("document successor changed before recording");
+  // A staged file alone is never authority to take over the common lease.
+  testOnlyCheckpoint("DOCUMENT_SUCCESSION_STAGED");
+  const entry = documentTransfer(documentAuthority(held),tip,lockWitness(next));
+  const updated = {...held,documentTransfers:[...(held.documentTransfers ?? []),entry]};
+  assertDocumentLineage(updated,next);
+  await writeOwnership(target,updated);
+  testOnlyCheckpoint("DOCUMENT_SUCCESSION_PREPARED");
+  const installed = await installDocumentLock(updated,record.commonLease);
+  testOnlyCheckpoint("DOCUMENT_SUCCESSION_INSTALLED");
+  return installed;
+}
+
+async function checkDocumentLease(target, ownership, lease) {
+  const {current,next} = await documentLockState(ownership);
+  if (next) fail("unexpected pending document successor");
+  if (!lockRecordsEqual(current.record,lease.record) || !sameFilesystemIdentity(current.metadata,lease.identity))
+    fail("document lifecycle lease changed");
+  await assertDocumentCommon(current.record.commonLease);
+  const control = await readOwnership(target, ownership.transactionId);
+  if (!control || !ownershipRecordsEqual(control, ownership)) fail("document sidecar changed");
+}
+
+async function checkOfficialDocument(target, ownership) {
+  const {before,after,draft} = ownership.documentBinding;
+  const image = await documentImage(target);
+  const promoted = matches(image.feature.identity, ownership.promotedIdentity);
+  const expected = promoted ? {...before, feature:{...after.feature,identity:ownership.promotedIdentity},
+    authority:after.authority, snapshot:after.snapshot} : before;
+  if (!matches(expected,image) || !matches(ownership.sourceIdentity,before.root.identity) ||
+      ownership.sourceSnapshotSha256 !== before.snapshot || ownership.candidateSnapshotSha256 !== after.snapshot ||
+      await documentDraft(before.authority) !== draft) fail("document authority, identity or Initial draft changed", target);
+  return promoted;
+}
+
+// The immutable authority stays identical through succession and cleanup. The
+// physical sidecar seals one pending removal, never blanket permission to lose
+// files. A successor re-seals the same cursor on its own inode and lease chain.
+const BEFORE_INTENT = "before-intent";
+function cleanupSteps(ownership, promoted) {
+  return [...(ownership.backupIdentity ? ["prior"] : []),
+    ...(!promoted && ownership.promotedIdentity ? ["next"] : []),
+    ...(ownership.stageIdentity ? ["stage"] : []), "done"];
+}
+
+function cleanupSeal(ownership, metadata) {
+  return seal({authority:documentAuthority(ownership), transfers:ownership.documentTransfers ?? [],
+    carrier:filesystemIdentity(metadata), cleanup:ownership.documentCleanup});
+}
+
+function checkCleanupPhase(ownership, transaction, promoted) {
+  const proof = ownership.documentCleanup;
+  if (transaction) {
+    if (transaction.phase !== PHASE_PREPARED && promoted !== (transaction.phase === PHASE_COMMITTED))
+      fail("document recovery phase differs");
+    if (proof && proof.phase !== transaction.phase) fail("document cleanup contradicts journal");
+  } else if (proof && proof.phase !== BEFORE_INTENT) {
+    if (proof.step !== "done" || promoted !== (proof.phase === PHASE_COMMITTED))
+      fail("document cleanup lacks its journal");
+  } else if (promoted) fail("document promotion without durable intent");
+}
+
+async function documentStage(target, ownership, promoted, {partial=false, pending=false}={}) {
+  const {stage,backup} = await transactionPaths(target,ownership);
+  if (await lexists(backup)) fail("unexpected document backup directory", backup);
+  const {stageIdentity,backupIdentity,promotedIdentity,documentCleanup:proof} = ownership;
+  if ((!stageIdentity && (backupIdentity || promotedIdentity)) || (!backupIdentity && promotedIdentity) ||
+      (!partial && !promotedIdentity)) fail("inconsistent document stage identities",stage);
+  const steps = cleanupSteps(ownership,promoted);
+  const cursor = proof ? steps.indexOf(proof.step) : 0;
+  if (cursor < 0) fail("invalid document cleanup step",stage);
+  if (!await lexists(stage)) {
+    if (!stageIdentity || (!pending && proof?.step === "stage") || proof?.step === "done") return;
+    fail("missing document stage",stage);
+  }
+  if (proof?.step === "done") fail("document stage reappeared",stage);
+  await validateOwnedDirectory(stage,stageIdentity,null,"document stage");
+  const names = await fs.readdir(stage);
+  const {before,after} = ownership.documentBinding;
+  const roles = [["prior",backupIdentity,before.feature],["next",promotedIdentity,after.feature]];
+  if (names.some(name => !roles.some(([role]) => role === name))) fail("foreign document stage entry",stage);
+  for (const [name,id,feature] of roles) {
+    const file = path.join(stage,name);
+    const required = steps.indexOf(name) >= cursor;
+    if (!names.includes(name)) {
+      if (!required || (!pending && proof?.step === name)) continue;
+      fail("missing document stage file",file);
+    }
+    if (!required) fail("unexpected or reappearing document stage file",file);
+    const item = await readOwnedFile(file);
+    if (!id || !matches(item.identity,id) || item.mode !== feature.mode ||
+        "sha256:"+documentHash(item.bytes) !== feature.sha256)
+      fail("document stage identity, mode or bytes differ",file);
+  }
+}
+
+async function writeDocumentRole(target, stage, ownership, name, source, feature, key) {
+  const original = await readOwnedFile(source);
+  if (!matches(original.identity,feature.identity) || "sha256:"+documentHash(original.bytes) !== feature.sha256)
+    fail("document changed before staging",source);
+  const handle = await fs.open(path.join(stage,name),"wx",feature.mode);
+  try {
+    const stat = await handle.stat({bigint:true});
+    if (!stat.isFile() || stat.nlink !== 1n || stat.dev.toString() !== feature.identity.dev ||
+        Number(stat.mode & 0o7777n) !== feature.mode) fail("unsupported natural document mode or filesystem");
+    ownership = {...ownership,[key]:filesystemIdentity(stat)};
+    await writeOwnership(target,ownership);
+    await handle.writeFile(original.bytes);
+    await handle.sync();
+  } finally { await handle.close(); }
+  return ownership;
+}
+
+async function finishDocument(target, transaction, ownership, lease, {afterCandidateValidated,beforeCommittedCleanup}={}) {
+  await checkDocumentLease(target,ownership,lease);
+  await assertOwnedJournal(target,transaction);
+  const promoted = await checkOfficialDocument(target,ownership);
+  const stage = path.join(roots.materialRoot,ownership.stageName);
+  const cleaning = transaction.phase !== PHASE_PREPARED;
+  checkCleanupPhase(ownership,transaction,promoted);
+  await documentStage(target,ownership,promoted);
+  if (promoted) {
+    await fsyncDirectory(target);
+    if (await lexists(stage)) await fsyncDirectory(stage);
+    await fsyncDirectory(roots.materialRoot);
+    testOnlyCheckpoint("DOCUMENT_PARENTS_SYNCED");
+    if (afterCandidateValidated) await afterCandidateValidated({target,stage,transactionId:transaction.transactionId});
+  }
+  if (!cleaning) {
+    await checkDocumentLease(target,ownership,lease);
+    if (await checkOfficialDocument(target,ownership) !== promoted) fail("document changed before confirmation");
+    await documentStage(target,ownership,promoted);
+    testOnlyCheckpoint("DOCUMENT_BEFORE_CONFIRM");
+    transaction = await advance(target,transaction,promoted ? PHASE_COMMITTED : PHASE_ROLLBACK_REQUIRED);
+    testOnlyCheckpoint("DOCUMENT_CONFIRMED");
+  }
+  if (beforeCommittedCleanup && promoted) await beforeCommittedCleanup({target,stage,transactionId:transaction.transactionId});
+  await assertOwnedJournal(target,transaction);
+  await checkDocumentLease(target,ownership,lease);
+  if (await checkOfficialDocument(target,ownership) !== promoted) fail("document changed before cleanup");
+  ownership = await cleanDocumentStage(target,ownership,promoted,lease,transaction);
+  await removeJournal(target,transaction);
+  testOnlyCheckpoint("DOCUMENT_JOURNAL_REMOVED");
+  await retireDocument(target,ownership,lease);
+  testOnlyCheckpoint("DOCUMENT_CLEANED");
+  return promoted;
+}
+
+async function retireDocument(target, ownership, lease) {
+  await checkDocumentLease(target,ownership,lease);
+  if (ownership.documentCleanup?.step !== "done" || await settleJournalState(target,{validateOnly:true}))
+    fail("document cleanup incomplete");
+  assertDocumentResidues(target,await fs.readdir(roots.materialRoot),ownership);
+  const promoted = await checkOfficialDocument(target,ownership);
+  checkCleanupPhase(ownership,null,promoted);
+  await documentStage(target,ownership,promoted,{partial:true});
+  await fsyncDirectory(roots.materialRoot);
+  await removeOwnership(target,ownership);
+  await fsyncDirectory(roots.materialRoot);
+  testOnlyCheckpoint("DOCUMENT_OWNERSHIP_REMOVED");
+  await lease.clearTransactionId();
+}
+
+async function cleanDocumentStage(target, ownership, promoted, lease, transaction) {
+  const stage = path.join(roots.materialRoot,ownership.stageName);
+  const phase = transaction?.phase ?? BEFORE_INTENT;
+  const validate = async () => {
+    assertDocumentResidues(target,await fs.readdir(roots.materialRoot),ownership);
+    await checkDocumentLease(target,ownership,lease);
+    if (transaction) await assertOwnedJournal(target,transaction);
+    else if (await settleJournalState(target,{validateOnly:true})) fail("unexpected document intent");
+    if (await checkOfficialDocument(target,ownership) !== promoted) fail("document changed during cleanup");
+    checkCleanupPhase(ownership,transaction,promoted);
+    await documentStage(target,ownership,promoted,{partial:!transaction});
+  };
+  await validate();
+  const steps = cleanupSteps(ownership,promoted);
+  const start = ownership.documentCleanup ? steps.indexOf(ownership.documentCleanup.step) : 0;
+  for (const step of steps.slice(start)) {
+    if (ownership.documentCleanup?.step !== step) {
+      ownership = {...ownership,documentCleanup:{phase,step}};
+      await writeOwnership(target,ownership);
+      testOnlyCheckpoint("DOCUMENT_CLEANUP_SEALED");
+    }
+    // Also after settlement of a prior interrupted claim. No unlink until
+    // the exclusive file write, close, parent sync and readback have succeeded.
+    await fsyncDirectory(roots.materialRoot);
+    await validate();
+    if (step === "done") return ownership;
+    const directory = step === "stage";
+    const file = directory ? stage : path.join(stage,step);
+    const removing = await lexists(file);
+    if (removing) {
+      if (directory) await fs.rmdir(stage);
+      else await fs.unlink(file);
+      testOnlyCheckpoint(directory ? "DOCUMENT_STAGE_REMOVED" :
+        step === "prior" ? "DOCUMENT_PRIOR_UNLINKED" : "DOCUMENT_NEXT_UNLINKED");
+    }
+    // Absence may mean the prior holder died between unlink and sync.
+    await fsyncDirectory(directory ? roots.materialRoot : stage);
+    if (removing) testOnlyCheckpoint(directory ? "DOCUMENT_STAGE_SYNCED" : "DOCUMENT_CLEANING");
+    if (await lexists(file)) fail("document cleanup entry reappeared",file);
+  }
+  fail("invalid document cleanup progress");
+}
+
+async function publishDocument(target, proof, lease, hooks, consumeManifest) {
+  try {
+    const allocated = await allocateTransactionPaths(target,"RESUME",lease,proof);
+    const {stage,transactionId} = allocated;
+    let {ownership} = allocated;
+    const {before,after,candidate} = proof;
+    const live = path.join(target,documentName);
+    ownership = await writeDocumentRole(target,stage,ownership,"prior",live,before.feature,"backupIdentity");
+    testOnlyCheckpoint("DOCUMENT_PRIOR_STAGED");
+    ownership = await writeDocumentRole(target,stage,ownership,"next",path.join(candidate,documentName),after.feature,"promotedIdentity");
+    await fsyncDirectory(stage);
+    await fsyncDirectory(roots.materialRoot);
+    testOnlyCheckpoint("CANDIDATE_STAGED");
+    if (hooks.beforePublish) await hooks.beforePublish({target,stage,transactionId,lock:lockPath(target)});
+    await consumeManifest();
+    const recheck = async () => {
+      await checkDocumentLease(target,ownership,lease);
+      if (!matches(after,await documentImage(candidate))) fail("document candidate changed after validation");
+      await documentStage(target,ownership,false);
+      if (await checkOfficialDocument(target,ownership)) fail("unexpected early document promotion");
+    };
+    await recheck();
+    const transaction = {mode:"RESUME",targetName:path.basename(target),stageName:ownership.stageName,
+      backupName:ownership.backupName,phase:PHASE_PREPARED,transactionId,
+      sourceSnapshotSha256:before.snapshot,candidateSnapshotSha256:after.snapshot,
+      observedSourceSnapshotSha256:null,documentOwnerSha256:seal(ownershipPayload(ownership))};
+    await writeJournal(target,transaction);
+    testOnlyCheckpoint("JOURNAL_PREPARED");
+    if (hooks.afterJournalPrepared) await hooks.afterJournalPrepared({target,stage,transactionId});
+    await recheck();
+    await assertOwnedJournal(target,transaction);
+    await checkDocumentLease(target,ownership,lease);
+    const current = await readOwnedFile(live);
+    if (!matches(current.identity,before.feature.identity) || current.mode !== before.feature.mode ||
+        "sha256:" + documentHash(current.bytes) !== before.feature.sha256) fail("document CAS differs",live);
+    testOnlyCheckpoint("DOCUMENT_BEFORE_RENAME");
+    // Sole decision point. Never unlink the live file or move either root.
+    await fs.rename(path.join(stage,"next"),live);
+    testOnlyCheckpoint("STAGE_TO_TARGET_RENAMED");
+    if (!await finishDocument(target,transaction,ownership,lease,hooks)) fail("document replacement was not observed");
+    return target;
+  } catch (error) {
+    error.retainExecutionLock = true;
+    throw error;
+  }
+}
+
 async function durableReplace(source, destination) {
   await assertPhysicalRoles();
   const sourceParent=path.dirname(source),destinationParent=path.dirname(destination);
@@ -571,7 +1128,7 @@ async function requireCandidateSnapshot(filePath, expectedDigest, mode, mismatch
   if ((await snapshotDigest(filePath)) !== expectedDigest) fail(mismatch, filePath);
 }
 
-async function captureEphemeralFileIdentity(filePath, label) {
+async function captureEphemeralFileIdentity(filePath, label, inspectBytes = null) {
   const before = await fs.lstat(filePath, { bigint: true });
   if (!before.isFile() || before.nlink !== 1n) fail(`${label} must remain a single-link regular file`, filePath);
   const handle = await fs.open(filePath, FS_CONSTANTS.O_RDONLY | (FS_CONSTANTS.O_NOFOLLOW ?? 0) | (FS_CONSTANTS.O_NONBLOCK ?? 0));
@@ -585,6 +1142,7 @@ async function captureEphemeralFileIdentity(filePath, label) {
     if (!sameInode(metadata, after) || after.nlink !== 1n) {
       fail(`${label} changed identity while being captured`, filePath);
     }
+    if (inspectBytes) inspectBytes(bytes);
     return { metadata, digest: createHash("sha256").update(bytes).digest("hex") };
   } finally {
     await handle.close();
@@ -605,18 +1163,22 @@ async function assertEphemeralFileIdentity(filePath, expected, label) {
 async function removeEphemeralFile(
   filePath,
   expected,
-  { label, retirementToken, afterQuarantine = null },
+  { label, retirementToken, afterQuarantine = null, checkLocation = null },
 ) {
-  await assertEphemeralFileIdentity(filePath, expected, label);
+  if (checkLocation) await checkLocation(filePath);
   const identity = filesystemIdentity(expected.metadata);
   const retired = path.join(
     path.dirname(filePath),
     `.${path.basename(filePath)}.${retirementToken}-${identity.dev}-${identity.ino}-${expected.digest}`,
   );
   if (await lexists(retired)) fail(`${label} quarantine already exists`, retired);
+  const current = await assertEphemeralFileIdentity(filePath, expected, label);
+  if (checkLocation) await checkLocation(filePath, current);
   await renameWithRetry(filePath, retired);
+  if (checkLocation) await checkLocation(retired);
   const moved = await captureEphemeralFileIdentity(retired, label);
   if (!sameInode(moved.metadata, expected.metadata) || moved.digest !== expected.digest) {
+    if (checkLocation) await checkLocation(retired);
     if (!(await lexists(filePath))) await renameWithRetry(retired, filePath);
     fail(`${label} changed identity during terminal quarantine`, filePath);
   }
@@ -625,6 +1187,7 @@ async function removeEphemeralFile(
   if (!sameInode(final.metadata, expected.metadata) || final.digest !== expected.digest) {
     fail(`${label} quarantine changed immediately before terminal removal`, retired);
   }
+  if (checkLocation) await checkLocation(retired, final);
   await fs.unlink(retired);
   await fsyncDirectory(path.dirname(filePath));
 }
@@ -650,10 +1213,62 @@ async function removeEphemeralAttestation(filePath, expected) {
   });
 }
 
+// An external manifest is disposable. PLAN inputs never are, even if a
+// different SPEC owns them or a file there contains valid RESUME JSON.
+async function rejectPlanManifestPath(file) {
+  const parts = pathComponents(file).map(filesystemComponentKey);
+  const name = parts.at(-1);
+  const reserved = parts.some((part, index) =>
+    (/^[a-f0-9]{64}(?:-drafts|\.lock)?$/u.test(part) &&
+      (parts[index - 1] === "sentinel" || isWithin(file, roots.temporaryRoot) || part.endsWith("-drafts"))) ||
+    /^draft-directory-[a-f0-9]{64}\.json/u.test(part) ||
+    /^(?:.*-planning-draft-)?stnl-preparation-/u.test(part));
+  if (reserved || name === "preparations.json" || name === "plan.md" || name === "tasks.md" ||
+      (["plans","tasks"].includes(parts.at(-2)) && /^slice-[0-9]{2,}\.md$/u.test(name)))
+    fail("RESUME manifest collides with protected PLAN material", file);
+  // Another SPEC's editable Initial tree is outside this target too.
+  for (let dir = path.dirname(file); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    if (filesystemComponentKey(path.basename(dir)) === "execution" &&
+        await lexists(path.join(path.dirname(dir), documentName)))
+      fail("RESUME manifest collides with protected PLAN material", file);
+  }
+}
+
+// A file can retain its inode and bytes across a parent replacement.
+// Bind the physical parent and recheck it on failure paths as well.
+async function manifestParent(file) {
+  const canonical = canonicalPathWithoutSymlinks(file, "RESUME manifest");
+  await rejectPlanManifestPath(canonical);
+  if (canonical !== file) fail("RESUME manifest changed physical path", file);
+  return directoryWitness(path.dirname(file));
+}
+
+async function captureManifest(file) {
+  const parent = await manifestParent(file);
+  const captured = await captureEphemeralFileIdentity(file, "RESUME manifest", bytes => {
+    // Recognize the role before accepting cleanup responsibility. The full
+    // transition validator still owns schema, pre-state and change authority.
+    let input;
+    try { input = parseStrictJson(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes)); }
+    catch (error) { fail("RESUME manifest is malformed JSON: " + error.message, file); }
+    if (input?.mode !== "RESUME" || input.schema_version !== 1 ||
+        typeof input.workspace_identity?.h1 !== "string" ||
+        !DIGEST_PATTERN.test(input.workspace_identity.pre_state_sha256))
+      fail("unrecognized RESUME manifest, preserving external file", file);
+  });
+  if (!matches(parent, await manifestParent(file))) fail("RESUME manifest parent changed", file);
+  return {...captured,parent};
+}
+
 async function removeEphemeralManifest(filePath, expected) {
   await removeEphemeralFile(filePath, expected, {
     label: "RESUME manifest",
     retirementToken: "lifecycle-manifest-retired",
+    async checkLocation(file, observed) {
+      if (!matches(expected.parent, await manifestParent(file)) ||
+          (observed && observed.metadata.mode !== expected.metadata.mode))
+        fail("RESUME manifest parent or mode changed before cleanup", file);
+    },
   });
 }
 
@@ -1388,6 +2003,9 @@ function journalTransitionCompatible(previous, next) {
     previous.backupName === next.backupName &&
     previous.sourceSnapshotSha256 === next.sourceSnapshotSha256 &&
     previous.candidateSnapshotSha256 === next.candidateSnapshotSha256 &&
+    previous.documentOwnerSha256 === next.documentOwnerSha256 &&
+    (!previous.documentOwnerSha256 || previous.phase === PHASE_PREPARED &&
+      [PHASE_COMMITTED,PHASE_ROLLBACK_REQUIRED].includes(next.phase)) &&
     compactAsciiJson(previous.closeBinding??null)===compactAsciiJson(next.closeBinding??null) &&
     (previous.phase !== next.phase ||
       previous.observedSourceSnapshotSha256 !== next.observedSourceSnapshotSha256);
@@ -1658,7 +2276,7 @@ function sameFilesystemIdentity(metadata, identity) {
     metadata.ino.toString() === identity.ino;
 }
 
-function ownershipPayload(ownership) {
+function ownershipPayload(ownership, metadata = null) {
   return {filesystem_context:filesystemProof,
     version: 1,
     mode: ownership.mode,
@@ -1672,6 +2290,10 @@ function ownershipPayload(ownership) {
     source_snapshot_sha256: ownership.sourceSnapshotSha256,
     backup_identity: ownership.backupIdentity,
     promoted_identity: ownership.promotedIdentity,
+    ...(ownership.documentBinding ? {document_binding:sortedJsonValue(ownership.documentBinding)} : {}),
+    ...(ownership.documentTransfers ? {document_transfers:sortedJsonValue(ownership.documentTransfers)} : {}),
+    ...(ownership.documentCleanup ? {document_cleanup:{...ownership.documentCleanup,
+      ...(metadata ? {digest:cleanupSeal(ownership,metadata)} : {})}} : {}),
     ...(ownership.mode==='CLOSE'?{close_binding:ownership.closeBinding??null}:{}),
   };
 }
@@ -1689,7 +2311,7 @@ function parseIdentity(value, field, filePath) {
   return { dev: value.dev, ino: value.ino };
 }
 
-function parseOwnership(target, transactionId, payload) {
+function parseOwnership(target, transactionId, payload, metadata) {
   assertFilesystemProof(payload?.filesystem_context);
   const filePath = ownershipPath(target, transactionId);
   if (payload === null || Array.isArray(payload) || typeof payload !== "object") {
@@ -1700,9 +2322,15 @@ function parseOwnership(target, transactionId, payload) {
     "version", "mode", "target", "stage", "backup", "transaction_id",
     "stage_identity", "candidate_snapshot_sha256", "source_identity",
     "source_snapshot_sha256", "backup_identity", "promoted_identity",
+    ...(payload.mode === "RESUME" && Object.hasOwn(payload,"document_binding") ? ["document_binding",
+      ...(Object.hasOwn(payload,"document_transfers") ? ["document_transfers"] : []),
+      ...(Object.hasOwn(payload,"document_cleanup") ? ["document_cleanup"] : [])] : []),
     ...(payload.mode==='CLOSE'?['close_binding']:[]),
   ], "transaction ownership", filePath);
   if (payload.version !== 1) fail("unsupported transaction ownership version", filePath);
+  if (Object.hasOwn(payload,"document_transfers") &&
+      (!Array.isArray(payload.document_transfers) || !payload.document_transfers.length))
+    fail("invalid document lease succession", filePath);
   if (!MUTABLE_MODES.has(payload.mode)) fail("transaction ownership has an invalid mode", filePath);
   if (payload.target !== path.basename(target) || payload.transaction_id !== transactionId) {
     fail("transaction ownership identity does not match the requested workspace", filePath);
@@ -1725,7 +2353,7 @@ function parseOwnership(target, transactionId, payload) {
        payload.backup_identity !== null)) {
     fail("INIT transaction ownership must not identify a source or backup", filePath);
   }
-  return {
+  const ownership = {
     mode: payload.mode,
     targetName: payload.target,
     stageName: payload.stage,
@@ -1737,8 +2365,23 @@ function parseOwnership(target, transactionId, payload) {
     sourceSnapshotSha256: payload.source_snapshot_sha256,
     backupIdentity: parseIdentity(payload.backup_identity, "backup_identity", filePath),
     promotedIdentity: parseIdentity(payload.promoted_identity, "promoted_identity", filePath),
+    ...(Object.hasOwn(payload,"document_binding") ? {documentBinding:parseDocumentBinding(payload.document_binding,filePath)} : {}),
+    ...(payload.document_transfers ? {documentTransfers:payload.document_transfers} : {}),
     ...(payload.mode==='CLOSE'?{closeBinding:validateCloseBinding(payload.close_binding,filePath,{nullable:payload.candidate_snapshot_sha256===null})}:{}),
   };
+  if (Object.hasOwn(payload,"document_cleanup")) {
+    const proof = payload.document_cleanup;
+    if (!proof || typeof proof !== "object" || Array.isArray(proof)) fail("invalid document cleanup proof",filePath);
+    exactKeys(proof,["phase","step","digest"],"document cleanup",filePath);
+    const {phase,step,digest} = proof;
+    ownership.documentCleanup = {phase,step};
+    if (![BEFORE_INTENT,PHASE_COMMITTED,PHASE_ROLLBACK_REQUIRED].includes(phase) ||
+        (phase === BEFORE_INTENT && !ownership.documentTransfers) ||
+        !cleanupSteps(ownership,phase===PHASE_COMMITTED).includes(step) ||
+        !metadata || cleanupSeal(ownership,metadata) !== digest)
+      fail("invalid document cleanup proof",filePath);
+  }
+  return ownership;
 }
 
 function ownershipRecordsEqual(left, right) {
@@ -1767,7 +2410,7 @@ async function readOwnershipRecord(target, transactionId, { allowLinkedClaim = f
       fail("transaction ownership changed identity after being read", filePath);
     }
     return {
-      ownership: parseOwnership(target, transactionId, parseJsonWithoutDuplicateKeys(text)),
+      ownership: parseOwnership(target, transactionId, parseJsonWithoutDuplicateKeys(text),metadata),
       metadata: after,
       bytes,
     };
@@ -1823,6 +2466,20 @@ function ownershipTransitionCompatible(previous, next) {
   for (const field of ["mode", "targetName", "stageName", "backupName", "transactionId"]) {
     if (compactAsciiJson(previous[field]) !== compactAsciiJson(next[field])) return false;
   }
+  if (!matches(previous.documentBinding ?? null,next.documentBinding ?? null)) return false;
+  if (!matches(previous.documentCleanup ?? null,next.documentCleanup ?? null)) {
+    const proof = next.documentCleanup, prior = previous.documentCleanup;
+    if (!proof || (prior && proof.phase !== prior.phase) ||
+        !matches(previous.documentTransfers ?? [],next.documentTransfers ?? []) ||
+        documentAuthority(previous) !== documentAuthority(next)) return false;
+    const steps = cleanupSteps(previous,proof.phase === PHASE_COMMITTED);
+    return steps.indexOf(proof.step) === (prior ? steps.indexOf(prior.step) + 1 : 0);
+  }
+  if (previous.documentTransfers || next.documentTransfers) {
+    const prior = previous.documentTransfers ?? [];
+    return next.documentTransfers?.length === prior.length + 1 &&
+      matches(prior,next.documentTransfers.slice(0,-1)) && documentAuthority(previous) === documentAuthority(next);
+  }
   const oldClose=previous.closeBinding??null,nextClose=next.closeBinding??null;
   if(oldClose!==null&&compactAsciiJson(oldClose)!==compactAsciiJson(nextClose))return false;
   let changed=compactAsciiJson(oldClose)!==compactAsciiJson(nextClose);
@@ -1869,6 +2526,7 @@ async function ownershipRoleRecords(target, transactionId) {
         target,
         transactionId,
         parseJsonWithoutDuplicateKeys(new TextDecoder("utf-8", { fatal: true }).decode(record.bytes)),
+        record.metadata,
       );
     } catch (error) {
       if (error instanceof ValidationError) throw error;
@@ -1968,6 +2626,7 @@ async function claimOwnershipNext(target, transactionId, next, previous) {
     throw error;
   }
   await fsyncDirectory(materialParent(target));
+  if (next.record.ownership.documentCleanup) testOnlyCheckpoint("DOCUMENT_CLEANUP_CLAIMED");
   testOnlyCheckpoint("OWNERSHIP_UPDATE_CLAIMED");
   await validateLinkedOwnershipClaim(target, transactionId, next);
   if (previous !== null) await removeOwnedOwnershipRole(previous, "previous transaction ownership");
@@ -2070,7 +2729,11 @@ async function readOwnership(target, transactionId) {
 async function writeOwnership(target, ownership) {
   await assertPhysicalRoles();
   const filePath = ownershipPath(target, ownership.transactionId);
-  const bytes=prettySortedAsciiJson(ownershipPayload(ownership));
+  const cleanup = ownership.documentCleanup;
+  // The on-disk digest is fixed width. Size the payload before allocation.
+  const payload = ownershipPayload(ownership);
+  if (cleanup) payload.document_cleanup.digest = "0".repeat(64);
+  const bytes = prettySortedAsciiJson(payload);
   if(Buffer.byteLength(bytes,'utf8')>MAX_JOURNAL_BYTES)fail("transaction ownership exceeds its safe size limit before write",filePath);
   await settleOwnershipClaim(target, ownership.transactionId);
   const existing = await readOwnershipRecord(target, ownership.transactionId);
@@ -2078,26 +2741,29 @@ async function writeOwnership(target, ownership) {
     materialParent(target),
     `${ownershipBuildPrefix(target)}${ownership.transactionId}-${randomIdentity()}`,
   );
+  const advancing = cleanup && !matches(existing?.ownership.documentCleanup ?? null,cleanup);
+  if (cleanup && (!existing || !ownershipTransitionCompatible(existing.ownership,ownership)))
+    fail("invalid document cleanup transition",filePath);
   const handle = await fs.open(build, "wx", 0o600);
+  let temp;
   try {
-    await handle.writeFile(bytes, "utf8");
+    const metadata = await handle.stat({bigint:true});
+    temp = ownershipRolePath(target,ownership.transactionId,existing === null ? "create" : "next",
+      filesystemIdentity(metadata),existing === null ? null : {
+        identity:filesystemIdentity(existing.metadata), digest:documentHash(existing.bytes),
+      });
+    // Give the proof its inode- and predecessor-bound role before writing.
+    // Unfinished bytes never authorize cleanup. Complete bytes can be settled
+    // by the existing claim protocol even if the writer dies before close.
+    if (cleanup) await renameWithRetry(build,temp);
+    const content = cleanup ? prettySortedAsciiJson(ownershipPayload(ownership,metadata)) : bytes;
+    await handle.writeFile(content, "utf8");
     await handle.sync();
+    if (advancing) testOnlyCheckpoint("DOCUMENT_CLEANUP_BUILD");
   } finally {
     await handle.close();
   }
-  const buildMetadata = await fs.lstat(build, { bigint: true });
-  const role = existing === null ? "create" : "next";
-  const temp = ownershipRolePath(
-    target,
-    ownership.transactionId,
-    role,
-    filesystemIdentity(buildMetadata),
-    existing === null ? null : {
-      identity: filesystemIdentity(existing.metadata),
-      digest: createHash("sha256").update(existing.bytes).digest("hex"),
-    },
-  );
-  await renameWithRetry(build, temp);
+  if (!cleanup) await renameWithRetry(build,temp);
   await fsyncDirectory(materialParent(target));
   const tempRecord = (await ownershipRoleRecords(target, ownership.transactionId))
     .find((entry) => entry.filePath === temp);
@@ -2133,6 +2799,7 @@ async function writeOwnership(target, ownership) {
     await fsyncDirectory(materialParent(target));
     await settleLinkedOwnershipClaim(target, ownership.transactionId, tempRecord);
   } else {
+    if (advancing) testOnlyCheckpoint("DOCUMENT_CLEANUP_READY");
     testOnlyCheckpoint("OWNERSHIP_UPDATE_READY");
     const rechecked = await readOwnershipRecord(target, ownership.transactionId);
     if (rechecked === null || !sameInode(rechecked.metadata, existing.metadata) ||
@@ -2155,6 +2822,7 @@ async function writeOwnership(target, ownership) {
     };
     const moved = await readOwnershipRecordAtRole(target, ownership.transactionId, previousRole);
     if (moved === null) fail("transaction ownership changed during update quarantine", previousPath);
+    if (advancing) testOnlyCheckpoint("DOCUMENT_CLEANUP_QUARANTINED");
     testOnlyCheckpoint("OWNERSHIP_UPDATE_QUARANTINED");
     if (process.env[TEST_ONLY_MUTATE_WINDOW_ENV] === "OWNERSHIP_UPDATE_CANONICAL_SWAP") {
       await fs.writeFile(filePath, "foreign ownership update sentinel\n", { flag: "wx", mode: 0o600 });
@@ -2196,7 +2864,7 @@ async function removeOwnership(target, ownership) {
   await cleanupRetiredOwnership(target, ownership.transactionId, ownership);
 }
 
-async function cleanupRetiredOwnership(target, transactionId, expected = null) {
+async function cleanupRetiredOwnership(target, transactionId, expected = null, {validateOnly=false}={}) {
   const canonical = ownershipPath(target, transactionId);
   const prefix = `${path.basename(canonical)}.retired-`;
   const names = (await fs.readdir(materialParent(target)))
@@ -2221,6 +2889,7 @@ async function cleanupRetiredOwnership(target, transactionId, expected = null) {
       target,
       transactionId,
       parseJsonWithoutDuplicateKeys(new TextDecoder("utf-8", { fatal: true }).decode(read.bytes)),
+      read.metadata,
     );
   } catch (error) {
     if (error instanceof ValidationError) throw error;
@@ -2232,6 +2901,7 @@ async function cleanupRetiredOwnership(target, transactionId, expected = null) {
   if (await lexists(canonical)) {
     fail("transaction ownership canonical path appeared during retired cleanup", canonical);
   }
+  if (validateOnly) return retiredOwnership;
   await testOnlySwapPrivateFile(
     filePath,
     "OWNERSHIP_CLEANUP_QUARANTINE_SWAP",
@@ -2263,6 +2933,7 @@ function validateOwnershipAgainstTransaction(target, ownership, transaction) {
       ownership.transactionId !== transaction.transactionId ||
       ownership.candidateSnapshotSha256 !== transaction.candidateSnapshotSha256 ||
       ownership.sourceSnapshotSha256 !== transaction.sourceSnapshotSha256 ||
+      (ownership.documentBinding ? documentAuthority(ownership) : undefined) !== transaction.documentOwnerSha256 ||
       compactAsciiJson(ownership.closeBinding??null)!==compactAsciiJson(transaction.closeBinding??null) ||
       (transaction.mode==='CLOSE'&&compactAsciiJson(transaction.closeBinding.sourceIdentity)!==compactAsciiJson(ownership.sourceIdentity)) ||
       ownership.stageIdentity === null ||
@@ -2660,6 +3331,7 @@ function transactionPayload(transaction) {
     source_snapshot_sha256: transaction.sourceSnapshotSha256,
     candidate_snapshot_sha256: transaction.candidateSnapshotSha256,
     observed_source_snapshot_sha256: transaction.observedSourceSnapshotSha256,
+    ...(transaction.documentOwnerSha256 ? {document_owner_sha256:transaction.documentOwnerSha256} : {}),
     transaction_id: transaction.transactionId,
     ...(transaction.mode==='CLOSE'?{close_binding:transaction.closeBinding}:{}),
   };
@@ -2708,6 +3380,7 @@ function parseJournal(target, payload) {
     "version", "mode", "target", "stage", "backup", "phase",
     "source_snapshot_sha256", "candidate_snapshot_sha256",
     "observed_source_snapshot_sha256", "transaction_id",
+    ...(Object.hasOwn(payload,"document_owner_sha256") ? ["document_owner_sha256"] : []),
     ...(payload.mode==='CLOSE'?['close_binding']:[]),
   ];
   exactKeys(payload, expectedKeys, "transaction journal", journal);
@@ -2770,6 +3443,7 @@ function parseJournal(target, payload) {
     sourceSnapshotSha256: payload.source_snapshot_sha256,
     candidateSnapshotSha256: payload.candidate_snapshot_sha256,
     observedSourceSnapshotSha256: payload.observed_source_snapshot_sha256,
+    ...documentJournalFields(payload,journal),
     transactionId: payload.transaction_id,
     ...(payload.mode==='CLOSE'?{closeBinding:validateCloseBinding(payload.close_binding,journal)}:{}),
   };
@@ -2926,6 +3600,8 @@ function ownerIsProvablyDead(record) {
 async function validateLockJournalRelationship(target, record) {
   const transaction = await readJournal(target);
   if (transaction === null) return;
+  if (transaction.documentOwnerSha256)
+    fail("document recovery requires a proved common lease transfer");
   if (record.transactionId === null || record.transactionId !== transaction.transactionId) {
     fail("workspace publication lock transaction identity does not match the recovery journal", lockPath(target));
   }
@@ -3523,6 +4199,7 @@ async function cleanupValidatedLockResidues(target, currentOwnerId) {
 
 async function acquireWorkspaceLock(target, commonLease) {
   await assertPhysicalRoles();
+  if (!documentRecovery && await lexists(documentNext)) fail("unbound document lock proposal");
   const operationId = randomIdentity();
   const record = {
     state: "active",
@@ -3536,12 +4213,14 @@ async function acquireWorkspaceLock(target, commonLease) {
   };
   for (let attempt = 0; attempt < 64; attempt += 1) {
     await settleLinkedLockClaim(target);
-    const created = await createExclusiveLock(target, record);
+    const created = documentRecovery ? await transferDocumentLock(target,record) :
+      await createExclusiveLock(target, record);
     if (created !== null) {
       let current = created;
       try {
         await cleanupValidatedLockResidues(target, current.record.ownerId);
       } catch (error) {
+        if (documentRecovery) throw error;
         const released = { ...current.record, state: "released" };
         try {
           await replaceOwnedLock(target, current, released);
@@ -3560,6 +4239,7 @@ async function acquireWorkspaceLock(target, commonLease) {
       }
       return {
         get record() { return current.record; },
+        get identity() { return filesystemIdentity(current.metadata); },
         async setTransactionId(transactionId) {
           if (!TRANSACTION_ID_PATTERN.test(transactionId)) fail("invalid publisher transaction identity");
           const next = { ...current.record, transactionId };
@@ -3607,6 +4287,7 @@ async function withWorkspaceLock(target, action, commonLease) {
   } catch (error) {
     actionError = error;
   }
+  if (actionError && documentRecovery) actionError.retainExecutionLock = true;
   if(actionError?.retainExecutionLock)throw actionError;
   if(result?.publication==='confirmed'&&['pending','complete'].includes(result.cleanup))return result;
   let releaseError = null;
@@ -3659,6 +4340,7 @@ async function cleanupAbandonedPreJournalTransaction(target, transactionId) {
     await cleanupRetiredOwnership(target, transactionId);
     return;
   }
+  if (ownership.documentBinding) fail("document cleanup requires its bound recovery lease");
   if (await lexists(backup)) {
     fail("pre-journal transaction unexpectedly has a backup residue", backup);
   }
@@ -4254,7 +4936,18 @@ async function recoverLocked(target, lease) {
   await assertPhysicalRoles();
   const transaction = await readJournal(target);
   await recoveryExecutionGuard(target, transaction);
-  if (transaction !== null) await lease.setTransactionId(transaction.transactionId);
+  if (documentRecovery) {
+    if (lease.record.transactionId !== documentRecovery.ownership.transactionId ||
+        (transaction && transaction.transactionId !== lease.record.transactionId))
+      fail("document recovery transaction changed");
+    if (!transaction) {
+      const held = await readOwnership(target,lease.record.transactionId);
+      await checkDocumentLease(target,held,lease);
+      const promoted = await checkOfficialDocument(target,held);
+      const cleaned = await cleanDocumentStage(target,held,promoted,lease,null);
+      await retireDocument(target,cleaned,lease);
+    }
+  } else if (transaction !== null) await lease.setTransactionId(transaction.transactionId);
   let ownership = null;
   if (transaction !== null) {
     ownership = await readOwnership(target, transaction.transactionId);
@@ -4263,6 +4956,12 @@ async function recoverLocked(target, lease) {
   }
   const journalTemps = await validateResidueSet(target, transaction);
   if (transaction === null) return null;
+  if (transaction.documentOwnerSha256) {
+    try {
+      await finishDocument(target,transaction,ownership,lease);
+      return transaction;
+    } catch (error) { error.retainExecutionLock = true; throw error; }
+  }
   const { stage, backup } = await transactionPaths(target, transaction);
   let outcome = { sourceConflict: false, restoredValidationError: null };
   if (transaction.mode === "INIT") {
@@ -4317,7 +5016,7 @@ async function validateCandidate(
   }
 }
 
-async function allocateTransactionPaths(target, mode, lease) {
+async function allocateTransactionPaths(target, mode, lease, document = null) {
   await assertPhysicalRoles();
   for (let attempt = 0; attempt < 16; attempt += 1) {
     const transactionId = randomIdentity();
@@ -4338,6 +5037,13 @@ async function allocateTransactionPaths(target, mode, lease) {
       sourceSnapshotSha256: null,
       backupIdentity: null,
       promotedIdentity: null,
+      ...(document ? {
+        documentBinding:parseDocumentBinding({...document,format:"stnl-initial-document-v1",
+          owner:seal(lockPayload(lease.record)),lockIdentity:lease.identity},target),
+        sourceIdentity:document.before.root.identity,
+        sourceSnapshotSha256:document.before.snapshot,
+        candidateSnapshotSha256:document.after.snapshot,
+      } : {}),
     };
     await writeOwnership(target, ownership);
     try {
@@ -4384,6 +5090,7 @@ async function preflightInputs(mode,targetPath,candidate,{manifestPath=null,read
     candidatePath,
   );
   validateStaticInputRelationships(targetPath, candidatePath, manifest, attestation);
+  if (manifest !== null) await rejectPlanManifestPath(manifest);
   return {candidatePath,manifest,attestation,readyPromotion};
 }
 
@@ -4446,14 +5153,33 @@ async function publishCandidateLocked(mode, target, candidate, {
     const provedReview=mode==='CLOSE'?await verifyRequiredStructuredReview(targetPath,structuredReview):null;
     const manifestIdentity = manifest === null
       ? null
-      : await captureEphemeralFileIdentity(manifest, "RESUME manifest");
-    let manifestConsumed = false;
+      : await captureManifest(manifest);
+    let manifestCleanupStarted = false;
     const consumeManifest = async () => {
-      if (manifestIdentity === null || manifestConsumed) return;
+      if (manifestIdentity === null || manifestCleanupStarted) return;
+      // Never retry an uncertain quarantine from catch or finally.
+      manifestCleanupStarted = true;
       await removeEphemeralManifest(manifest, manifestIdentity);
-      manifestConsumed = true;
     };
 
+    if (mode === "RESUME") {
+      try {
+        if (await initialDraftPresent()) {
+          const proof = await prepareDocument(targetPath,candidatePath,manifest,manifestIdentity);
+          return await publishDocument(targetPath,proof,lease,
+            {beforePublish,afterJournalPrepared,afterCandidateValidated,beforeCommittedCleanup},consumeManifest);
+        }
+      } catch (error) {
+        try { await consumeManifest(); }
+        catch (cleanupError) {
+          const combined = new AggregateError([error,cleanupError],"document publication and manifest cleanup failed",
+            {cause:error});
+          if (error.retainExecutionLock) combined.retainExecutionLock = true;
+          throw combined;
+        }
+        throw error;
+      }
+    }
     let allocated;
     try {
       allocated = await allocateTransactionPaths(targetPath, mode, lease);
@@ -4857,15 +5583,106 @@ async function recoveryExecutionGuard(target, transaction = null) {
   for (const root of roots.filter(Boolean)) await assertLifecycleExecutionUnowned(path.join(root, 'execution'));
 }
 
+// Before common takeover, admit only the exact roles already checked by
+// settleJournalState / settleOwnershipClaim. In particular, an unclaimed
+// build or a second stage is not a disposable part of this transaction.
+function assertDocumentResidues(target, names, ownership, retired = false) {
+  const id = ownership.transactionId;
+  const canonical = path.basename(ownershipPath(target,id));
+  const prefixes = [ownershipPrefix(target),stagePrefix(target),backupPrefix(target),
+    retiredTreePrefix(target),journalBuildPrefix(target),journalTempPrefix(target)].map(filesystemComponentKey);
+  for (const name of names) {
+    if (!prefixes.some(prefix => filesystemComponentKey(name).startsWith(prefix))) continue;
+    if (retired ? name.startsWith(canonical+".retired-") :
+        name === canonical || name === ownership.stageName || parseOwnershipRoleName(target,id,name) ||
+        parseJournalRoleName(target,name)?.transactionId === id) continue;
+    fail("unbound document transaction residue",name);
+  }
+}
+
+// A missing sidecar is legal before allocation and after retirement, but
+// neither window owns a tree. Check the entire role namespace even when
+// there is no transaction, journal or document binding left to select it.
+async function provedTreeNames(target, names, transaction, ownership) {
+  const allowed = new Set();
+  if (ownership) {
+    const id = ownership.transactionId;
+    allowed.add(path.basename(ownershipPath(target,id)));
+    // A tree transaction cannot adopt a document stage by losing its
+    // binding. Tree promotions preserve the directory identities.
+    if ((ownership.mode === "RESUME" && !transaction && await initialDraftPresent()) ||
+        (ownership.backupIdentity && !matches(ownership.backupIdentity,ownership.sourceIdentity)) ||
+        (ownership.promotedIdentity && !matches(ownership.promotedIdentity,ownership.stageIdentity)))
+      fail("tree ownership cannot authorize document recovery");
+    for (const [role,name,identity,digest] of [
+      ["stage",ownership.stageName,ownership.stageIdentity,ownership.candidateSnapshotSha256],
+      ["backup",ownership.backupName,ownership.sourceIdentity,ownership.sourceSnapshotSha256],
+    ]) {
+      if (!identity || !name || (role === "backup" && !transaction)) continue;
+      const quarantine = retiredTreePath(target,id,role,identity);
+      const original = path.join(materialParent(target),name);
+      const present = names.includes(name), moved = names.includes(path.basename(quarantine));
+      if (present && moved) fail("ambiguous transaction tree recovery");
+      if (present) {
+        // Legacy rollback adjudicates source conflicts under lock. Staging
+        // has a sealed digest once the initial copy has completed.
+        await validateOwnedDirectory(original,identity,role === "stage" ? digest : null,"transaction-owned "+role);
+        allowed.add(name);
+      }
+      if (moved) {
+        await validateOwnedDirectory(quarantine,identity,digest,"quarantined "+role+" during recovery");
+        allowed.add(path.basename(quarantine));
+      }
+    }
+  }
+  return allowed;
+}
+
+async function assertRecoveryResidues(target, names, record, transaction, ownership, retired) {
+  const id = record.transactionId;
+  const document = ownership?.documentBinding || retired?.documentBinding;
+  if (document) assertDocumentResidues(target,names,ownership ?? retired,!ownership);
+  const allowed = document ? null : await provedTreeNames(target,names,transaction,ownership);
+  const trees = [stagePrefix(target),backupPrefix(target),retiredTreePrefix(target)].map(filesystemComponentKey);
+  const controls = [ownershipPrefix(target),journalBuildPrefix(target),journalTempPrefix(target)].map(filesystemComponentKey);
+  const locks = [lockBuildPrefix(target),lockTempPrefix(target),lockRetiredPrefix(target)].map(filesystemComponentKey);
+  const fixed = [lockPath(target),journalPath(target),documentNext].map(file=>path.basename(file));
+  for (const name of names) {
+    const key = filesystemComponentKey(name);
+    if (fixed.some(file=>key===filesystemComponentKey(file) && name!==file) ||
+        (key.startsWith(filesystemComponentKey(path.basename(documentNext))) && name!==path.basename(documentNext)))
+      fail("ambiguous document lifecycle lock or journal alias");
+    if (locks.some(prefix=>key.startsWith(prefix))) {
+      const role = parseLockTempName(target,name);
+      if (document || !role) fail("ambiguous document lifecycle lock roles");
+      if (role.role === "create") {
+        if (id !== null || role.ownerId !== record.ownerId || role.operationId !== record.operationId)
+          fail("unbound lifecycle lock creation");
+        if (names.includes(path.basename(lockPath(target))))
+          await validateLinkedLockCreate(target,path.join(materialParent(target),name),record);
+      }
+    }
+    if (document || allowed.has(name)) continue;
+    if (trees.some(prefix=>key.startsWith(prefix))) {
+      if (!ownership) fail("transaction tree residue has no durable ownership record");
+      fail("transaction journal does not own publisher residues");
+    }
+    if (!controls.some(prefix=>key.startsWith(prefix))) continue;
+    if (retired && name.startsWith(path.basename(ownershipPath(target,id))+".retired-")) continue;
+    if (ownership && parseOwnershipRoleName(target,id,name)) continue;
+    if (transaction && parseJournalRoleName(target,name)?.transactionId === id) continue;
+    fail("transaction ownership or journal role is malformed or unbound");
+  }
+}
+
 async function lifecycleCommonRecoveryProof(target) {
   // Validate the existing atomic roles without settling any lifecycle control
   // before acquiring common ownership. The same validators own settlement later.
   const names = (await fs.readdir(materialParent(target))).sort(compareCodePoints);
-  const recoveryPaths = currentNames => [...new Set([lockPath(target), journalPath(target),
-    ...currentNames.filter(name => name.startsWith(lockTempPrefix(target)) || name.startsWith(journalTempPrefix(target))
-      || name.startsWith(ownershipPrefix(target)) || name.startsWith(ownershipTempPrefix(target)))
-      .map(name => path.join(materialParent(target), name))])];
-  const paths = recoveryPaths(names);
+  const proposal = name => filesystemComponentKey(name).startsWith(filesystemComponentKey(path.basename(documentNext)));
+  const paths = [...new Set([lockPath(target), journalPath(target), documentNext,
+    ...names.filter(name => proposal(name) || name.startsWith(lockTempPrefix(target)) || name.startsWith(journalTempPrefix(target))
+      || name.startsWith(ownershipPrefix(target))).map(name => path.join(materialParent(target), name))])];
   if (paths.length > 128) fail('lifecycle recovery controls exceed the bounded limit', target);
   const controls = [], absent = [];
   for (const file of paths) {
@@ -4893,23 +5710,57 @@ async function lifecycleCommonRecoveryProof(target) {
   if (transaction !== null && record.transactionId !== transaction.transactionId) {
     fail('workspace publication lock transaction identity does not match the recovery journal', lockPath(target));
   }
+  const ownership = record.transactionId === null ? null :
+    await settleOwnershipClaim(target, record.transactionId, { validateOnly: true });
+  if (transaction !== null) validateOwnershipAgainstTransaction(target, ownership, transaction);
+  const retired = record.transactionId !== null && !ownership && !transaction ?
+    await cleanupRetiredOwnership(target,record.transactionId,null,{validateOnly:true}) : null;
+  await assertRecoveryResidues(target,names,record,transaction,ownership,retired);
   if (record.transactionId !== null) {
-    const ownership = await settleOwnershipClaim(target, record.transactionId, { validateOnly: true });
-    if (transaction !== null) validateOwnershipAgainstTransaction(target, ownership, transaction);
+    if (retired?.documentBinding) {
+      const state = await documentLockState(retired);
+      if (state.next || !lockRecordsEqual(state.current.record,record) || retired.documentCleanup?.step !== "done")
+        fail("invalid retired document cleanup");
+      const promoted = await checkOfficialDocument(target,retired);
+      checkCleanupPhase(retired,null,promoted);
+      await documentStage(target,retired,promoted,{partial:true});
+    }
+    if (ownership?.documentBinding) {
+      const {current,next,tip} = await documentLockState(ownership);
+      if (!lockRecordsEqual(current.record,record) || !ownerIsProvablyDead(tip.record))
+        fail("document successor is foreign or not provably dead");
+      record = tip.record;
+      const promoted = await checkOfficialDocument(target,ownership);
+      checkCleanupPhase(ownership,transaction,promoted);
+      // An interrupted cursor update has not yet authorized the unlink.
+      // A pending lock transfer, by contrast, preserves the previous cursor.
+      const pending = !next && !!ownership.documentCleanup &&
+        names.some(name => parseOwnershipRoleName(target,record.transactionId,name)?.role === "next");
+      if (pending && !transaction && ownership.documentCleanup.phase !== BEFORE_INTENT)
+        fail("pending document cleanup lacks its journal");
+      await documentStage(target,ownership,promoted,{partial:!transaction,pending});
+      documentRecovery = {ownership,tip:lockWitness(tip)};
+    }
     if(transaction?.mode==='CLOSE'&&transaction.phase===PHASE_COMMITTED){
       const {backup}=await transactionPaths(target,transaction);
       if(!(await lexists(backup)))fail('CLOSE retained source backup is missing',backup);
       await validateSourceIdentity(backup,transaction,ownership);
     }
   }
+  if (!documentRecovery && await lexists(documentNext)) fail("orphan document successor");
   await recoveryExecutionGuard(target, transaction ?? (record.transactionId === null ? null : {
     stageName: `${stagePrefix(target)}${record.transactionId}`, backupName: `${backupPrefix(target)}${record.transactionId}`,
   }));
-  if (compactAsciiJson(paths) !== compactAsciiJson(recoveryPaths((await fs.readdir(materialParent(target))).sort(compareCodePoints)))) {
+  if (!matches(names,(await fs.readdir(materialParent(target))).sort(compareCodePoints))) {
     fail('lifecycle recovery control paths changed during validation', target);
   }
-  if (record.transactionId !== null && !paths.includes(ownershipPath(target, record.transactionId))) {
-    absent.push(ownershipPath(target, record.transactionId));
+  if (record.transactionId !== null) {
+    const id = record.transactionId;
+    if (!paths.includes(ownershipPath(target,id))) absent.push(ownershipPath(target,id));
+    // Keep negative witnesses through both common-kernel proof checks.
+    for (const prefix of [stagePrefix(target),backupPrefix(target)]) {
+      if (!names.includes(prefix+id)) absent.push(path.join(materialParent(target),prefix+id));
+    }
   }
   for (const expected of controls) {
     if (compactAsciiJson(await captureLifecycleRecoveryControl(expected.file)) !== compactAsciiJson(expected)) fail('lifecycle recovery control changed during validation', expected.file);
@@ -4967,16 +5818,25 @@ async function withCommonExecutionLock(target, action, { recovery = false, files
     if (!error.existingExecutionLock) throw error;
     if (recovery) {
       const proof = await lifecycleCommonRecoveryProof(specRoot);
-      return withLifecycleRecoveryPublicationLock(workspace, proof, run);
+      return withLifecycleRecoveryPublicationLock(workspace, proof, async lease => {
+        try { return await run(lease); }
+        catch (failure) {
+          if (documentRecovery) failure.retainExecutionLock = true;
+          throw failure;
+        }
+      });
     }
     // Only the lifecycle recovery entry can transfer the stale common lease.
     // Complete the existing transaction before considering this new candidate.
-    const recovered=await recoverIncompletePublication(specRoot,{filesystemContext});
+    // Recovery owns its succession witness and strict sync policy. Neither
+    // can authorize the new transaction, even after a pre-intent rollback.
+    const recovered=await lifecyclePublisher(roots).recoverIncompletePublication(specRoot,{filesystemContext});
     if(recovered?.publication==='confirmed'){
       if(mode==='CLOSE')return recovered;
       fail(`prior CLOSE publication is confirmed; cleanup is ${recovered.cleanup}; re-evaluate the new lifecycle intent against the closed document`,specRoot);
     }
     await proveLifecycleTemporaryExclusion(workspace, filesystemContext);
+    await assertPhysicalRoles();
     return withExecutionPublicationLock(workspace, run);
   }
 }
